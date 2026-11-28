@@ -79,6 +79,7 @@ flowchart LR
   end
 
   confluence[("Confluence space<br/>Central Brain")]
+  luna["OpenAI Responses<br/>optional Windows Codex ranking"]
   model["Local model server"]
   mcp["Configured MCP services"]
   worker["Control Plane Worker<br/>Cloudflare, pair loop admission"]
@@ -91,6 +92,7 @@ flowchart LR
   bootstrap -->|one resolved model snapshot| codex
   bootstrap -->|binds| githook
   runtimes --> brokers --> confluence
+  brokers -.->|approved public or synthetic payload| luna
   runtimes --> githubBroker --> github["GitHub.com public repository"]
   codex -->|validated native main-turn IDs, installed observer model, read-only filesystem| observationAdapter["Narrow observation MCP adapter"]
   observationAdapter -->|authority, journal, readback| brokers

@@ -50,13 +50,12 @@ test("Claude: the ranked numbers map back to inventory ids, prompt on stdin, tra
   assert.doesNotMatch(d.traces.join("\n"), /credential|Rotating/);
 });
 
-test("Codex fails closed until a tool-free Luna path exists: no gate process, no child, no request", async () => {
+test("Codex without a payload approval starts no gate, child or request", async () => {
   const child = fakeChild({ stdout: codexStream() });
   const gate = fakeGate();
   const { session, specs } = recordingSession();
-  const result = await modelProposals("credential", 3, deps({ runtime: "codex", spawn: child.spawn, gateExec: gate.exec, pool: pool(session),
-    selection: () => ({ model: "gpt-6-luna", effort: "medium" }) }));
-  assert.deepEqual(result, { titles: [], items: [], error: "semantic search did not run: no tool-free Luna path yet (issue #1020)" });
+  const result = await modelProposals("credential", 3, deps({ runtime: "codex", spawn: child.spawn, gateExec: gate.exec, pool: pool(session) }));
+  assert.deepEqual(result, { titles: [], items: [], error: "semantic search did not run: Luna payload approval is required for this exact public or synthetic request" });
   assert.deepEqual([child.runs.length, gate.calls.length, specs.length], [0, 0, 0]);
 });
 
@@ -80,7 +79,7 @@ test("golden rule 12 matrix: every failure has a distinct reason and none calls 
   await run("override unusable", { exists: () => false });
   await run("cli too old", { gateExec: fakeGate({ claude: "2.1.289" }).exec });
   await run("version unreadable", { gateExec: fakeGate({ fail: true }).exec });
-  await run("codex not tool-free", { runtime: "codex" });
+  await run("Codex payload unapproved", { runtime: "codex" });
   await run("cql refused", { pool: pool(refusingSession(403)) });
   await run("timed out", { spawn: fakeChild({ timedOut: true, code: null }).spawn });
   await run("exit code", { spawn: fakeChild({ code: 1, stdout: claudeEnvelope("", "claude-haiku-5-5", { is_error: true, subtype: "error_during_execution" }) }).spawn });
