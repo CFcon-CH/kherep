@@ -10,7 +10,7 @@ import test from "node:test";
 import { runCli as runCodexCli } from "./atl-confluence.mts";
 import { runCli as runClaudeCli } from "./atl-confluence-ccoder.mts";
 import type { ExecLike } from "./confluence-semantic.mts";
-import { semanticFor, semanticSearch, type SemanticDeps } from "./confluence-semantic.mts";
+import { semanticFor, semanticProposals, semanticSearch, type SemanticDeps } from "./confluence-semantic.mts";
 import { claudeEnvelope, fakeChild, fakeGate, PAGES, recordingSession } from "./semantic-model.fixture.mts";
 
 const BIN = path.join(tmpdir(), "fake-cli.exe");
@@ -34,27 +34,30 @@ function deps(over: Partial<SemanticDeps> = {}) {
   return { d, twg, child };
 }
 
-test("the Codex default ranks on Windows and uses only twg on macOS and Linux", async () => {
+test("Codex defaults to the model on every platform", async () => {
   for (const platform of ["win32", "darwin", "linux"]) {
-    const r = deps({ runtime: "codex", platform });
-    const result = await semanticSearch("credential", 3, r.d);
-    assert.equal(result.backend, platform === "win32" ? "model:codex" : "twg", platform);
-    assert.equal(r.twg.calls.length, platform === "win32" ? 0 : 1, platform);
+    const run = deps({ runtime: "codex", platform });
+    const result = await semanticSearch("credential", 3, run.d);
+    assert.equal(result.backend, "model:codex", platform);
+    assert.match(result.error ?? "", platform === "win32" ? /configured knowledge space/ : /no supported ChatGPT credential store/);
+    assert.equal(run.twg.calls.length + run.child.runs.length, 0, platform);
   }
 });
 
-test("the default follows the map of the bound runtime, both values injected", async () => {
-  for (const runtime of ["claude-code", "codex"] as const) {
-    const twgRun = deps({ runtime, defaults: { "claude-code": "twg", codex: "twg" } });
-    assert.equal((await semanticSearch("credential", 3, twgRun.d)).backend, "twg");
-    assert.equal(twgRun.twg.calls.length, 1);
-    assert.equal(twgRun.child.runs.length, 0, "twg never starts a model child");
-  }
-  const modelRun = deps({ runtime: "claude-code", defaults: { "claude-code": "model", codex: "twg" } });
+test("the default uses Claude ranking when bound and needs an explicit runtime otherwise", async () => {
+  const modelRun = deps({ runtime: "claude-code" });
   const result = await semanticSearch("credential", 3, modelRun.d);
   assert.equal(result.backend, "model:claude-code");
   assert.deepEqual(result.items?.map((i) => i.id), ["2"]);
-  assert.equal(modelRun.twg.calls.length, 0, "the model backend never runs twg");
+  assert.equal(modelRun.twg.calls.length, 0);
+
+  const unbound = deps();
+  assert.equal(semanticProposals, semanticSearch);
+  assert.deepEqual(await semanticProposals("credential", 3, unbound.d), {
+    titles: [], items: [], backend: "model",
+    error: "semantic search did not run: the model backend needs the runtime of the broker entry, and none was bound",
+  });
+  assert.equal(unbound.twg.calls.length + unbound.child.runs.length, 0);
 });
 
 test("KHEREP_SEMANTIC_BACKEND overrides both ways; any other value is an error; explicit env beats process.env", async () => {
@@ -64,7 +67,7 @@ test("KHEREP_SEMANTIC_BACKEND overrides both ways; any other value is an error; 
   assert.equal(failed.error, "semantic search did not run: Terra ranking is limited to the configured knowledge space");
   assert.equal(toModel.twg.calls.length, 0, "a model failure never falls back to twg");
   assert.equal(toModel.child.runs.length, 0, "no codex exec starts");
-  const toTwg = deps({ runtime: "claude-code", defaults: { "claude-code": "model", codex: "model" }, env: { KHEREP_SEMANTIC_BACKEND: "twg" } });
+  const toTwg = deps({ runtime: "claude-code", env: { KHEREP_SEMANTIC_BACKEND: "twg" } });
   assert.equal((await semanticSearch("credential", 3, toTwg.d)).backend, "twg");
   assert.equal(toTwg.child.runs.length, 0);
   const bad = deps({ runtime: "claude-code", env: { KHEREP_SEMANTIC_BACKEND: "rovo" } });
@@ -72,10 +75,10 @@ test("KHEREP_SEMANTIC_BACKEND overrides both ways; any other value is an error; 
     { titles: [], items: [], error: 'semantic search did not run: KHEREP_SEMANTIC_BACKEND "rovo" is not one of model, twg' });
   assert.equal(bad.twg.calls.length + bad.child.runs.length, 0);
   const saved = process.env.KHEREP_SEMANTIC_BACKEND;
-  process.env.KHEREP_SEMANTIC_BACKEND = "model";
+  process.env.KHEREP_SEMANTIC_BACKEND = "twg";
   try {
-    const explicit = deps({ runtime: "claude-code", env: {}, defaults: { "claude-code": "twg", codex: "twg" } });
-    assert.equal((await semanticSearch("credential", 3, explicit.d)).backend, "twg", "the injected env decides, not process.env");
+    const explicit = deps({ runtime: "claude-code", env: {} });
+    assert.equal((await semanticSearch("credential", 3, explicit.d)).backend, "model:claude-code", "the injected env decides, not process.env");
   } finally {
     if (saved === undefined) delete process.env.KHEREP_SEMANTIC_BACKEND; else process.env.KHEREP_SEMANTIC_BACKEND = saved;
   }

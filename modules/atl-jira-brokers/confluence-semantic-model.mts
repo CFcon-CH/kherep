@@ -168,7 +168,7 @@ async function codexScopeError(pool: SemanticPool, scope: CodexScope): Promise<s
 
 async function codexProposals(query: string, limit: number, deps: ModelDeps, fail: (reason: string) => Proposals): Promise<Proposals> {
   const { pool, codexScope } = deps;
-  if ((deps.platform ?? process.platform) !== "win32") return fail("the direct Terra route requires native Windows");
+  if ((deps.platform ?? process.platform) !== "win32") return fail("Codex model ranking has no supported ChatGPT credential store on this platform (native Windows required)");
   if (!pool || !codexScope) return fail(SCOPE_MISMATCH);
   const scopeError = await codexScopeError(pool, codexScope);
   if (scopeError) return fail(scopeError);

@@ -9,7 +9,7 @@
 // the result, so a caller can say "nothing matched" only when nothing matched.
 // No backend ever calls the other: a failure is reported, never papered over.
 import type { ConfluenceSession } from "./confluence-contract.mts";
-import { runtimeOf, type Runtime } from "./confluence-runtime-label.mts";
+import { runtimeOf } from "./confluence-runtime-label.mts";
 import { codexHome } from "./confluence-model-gates.mts";
 import { siteOrigin } from "./confluence-session.mts";
 import { modelProposals, type ModelDeps } from "./confluence-semantic-model.mts";
@@ -17,8 +17,7 @@ import { twgProposals, type TwgDeps } from "./confluence-semantic-twg.mts";
 import type { SpaceIndex } from "./confluence-space-index.mts";
 
 export { itemsFrom, resolveTwg, titlesFrom, twgProposals, type TwgDeps, type TwgLookup } from "./confluence-semantic-twg.mts";
-// The name every caller and test used before #1020. It stays the twg backend.
-export { twgProposals as semanticProposals } from "./confluence-semantic-twg.mts";
+export { semanticSearch as semanticProposals };
 
 // One search hit as the search returned it. The id is the Confluence page id
 // when the hit carried a readable one, else empty and the title decides; the
@@ -66,28 +65,21 @@ export interface SemanticOptions {
 
 export type SemanticBackend = "model" | "twg";
 
-// Codex has a protected app session on Windows. Other hosts use Rovo.
-export function selectSemanticBackend(runtime: Runtime | undefined, platform: string, override?: string,
-  defaults?: Readonly<Record<Runtime, SemanticBackend>>): SemanticBackend | undefined {
-  const chosen = override?.trim();
-  if (chosen) return chosen === "model" || chosen === "twg" ? chosen : undefined;
-  if (runtime && defaults) return defaults[runtime];
-  return runtime === "claude-code" || (runtime === "codex" && platform === "win32") ? "model" : "twg";
+export function selectSemanticBackend(override?: string): SemanticBackend | undefined {
+  const chosen = override?.trim() || "model";
+  return chosen === "model" || chosen === "twg" ? chosen : undefined;
 }
 
-export interface SemanticDeps extends TwgDeps, ModelDeps {
-  defaults?: Readonly<Record<Runtime, SemanticBackend>>;
-}
+export type SemanticDeps = TwgDeps & ModelDeps;
 
 export type SemanticSearch = (query: string, limit?: number, deps?: SemanticDeps) => Promise<Proposals>;
 
-// Precedence: an injected search (tests) never reaches here; then
-// KHEREP_SEMANTIC_BACKEND; then the default of the bound runtime. A call without
-// a bound runtime keeps the pre-#1020 behaviour, the twg backend.
+// An explicit backend overrides the model default. The model route checks
+// runtime binding and platform support separately from backend selection.
 export async function semanticSearch(query: string, limit = 25, deps: SemanticDeps = {}): Promise<Proposals> {
   const env = deps.env ?? process.env;
   const chosen = env.KHEREP_SEMANTIC_BACKEND?.trim();
-  const backend = selectSemanticBackend(deps.runtime, deps.platform ?? process.platform, chosen, deps.defaults);
+  const backend = selectSemanticBackend(chosen);
   if (!backend) {
     return { titles: [], items: [], error: `semantic search did not run: KHEREP_SEMANTIC_BACKEND "${chosen}" is not one of model, twg` };
   }

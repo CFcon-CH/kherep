@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { itemsFrom, resolveTwg, semanticProposals, titlesFrom, type ExecLike } from "./confluence-semantic.mts";
+import { itemsFrom, resolveTwg, twgProposals, titlesFrom, type ExecLike } from "./confluence-semantic.mts";
 
 function existing(...entries: string[]): (candidate: string) => boolean {
   const values = new Set(entries);
@@ -74,7 +74,7 @@ test("Windows looks for twg.exe on PATH, then in the documented install location
 test("the resolved path is what gets spawned", async () => {
   const calls: string[] = [];
   const exec: ExecLike = async (file) => { calls.push(file); return { stdout: "", stderr: "" }; };
-  const result = await semanticProposals("Orphan", 25, {
+  const result = await twgProposals("Orphan", 25, {
     ...MAC,
     env: { PATH: "/usr/bin" },
     exists: existing("/Users/test/.local/bin/twg"),
@@ -89,7 +89,7 @@ test("the resolved path is what gets spawned", async () => {
 
 test("a missing CLI is a search that did not run, never an empty result", async () => {
   let calls = 0;
-  const result = await semanticProposals("Orphan", 25, {
+  const result = await twgProposals("Orphan", 25, {
     ...MAC,
     env: { PATH: "/usr/bin" },
     exists: existing(),
@@ -129,7 +129,7 @@ function recorder() {
 
 test("the space key narrows the search and the joined query follows the -- separator", async () => {
   const { argv, deps } = recorder();
-  const result = await semanticProposals("Logon task. A scheduled task runs at logon.", 25, { ...deps, spaceKey: "KB" });
+  const result = await twgProposals("Logon task. A scheduled task runs at logon.", 25, { ...deps, spaceKey: "KB" });
   assert.deepEqual(argv, [["rovo", "search", "--app", "confluence", "--space", "KB", "--limit", "25", "-o", "json",
     "--output-file", "/tmp/out.json", "--", "Logon task. A scheduled task runs at logon."]]);
   assert.deepEqual(result.items, [{ id: "1", title: "T", snippet: "x" }]);
@@ -137,13 +137,13 @@ test("the space key narrows the search and the joined query follows the -- separ
 
 test("without a space key no --space is sent", async () => {
   const { argv, deps } = recorder();
-  await semanticProposals("Logon task", 25, deps);
+  await twgProposals("Logon task", 25, deps);
   assert.ok(!argv[0].includes("--space"));
 });
 
 test("a query that starts with a dash is refused before anything runs", async () => {
   const { argv, deps } = recorder();
-  const result = await semanticProposals("--space OTHER. topic", 25, { ...deps, spaceKey: "KB" });
+  const result = await twgProposals("--space OTHER. topic", 25, { ...deps, spaceKey: "KB" });
   assert.deepEqual(argv, []);
   assert.deepEqual(result.items, []);
   assert.match(String(result.error), /refused a query that starts with a dash/);
