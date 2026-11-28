@@ -254,6 +254,8 @@ cmp_file "project/tools/confluence-luna-http.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-luna-http.mts" "$WS/tools/confluence-luna-http.mts"
 cmp_file "project/tools/confluence-luna-responses.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-luna-responses.mts" "$WS/tools/confluence-luna-responses.mts"
+cmp_file "project/tools/confluence-luna-metadata.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-metadata.mts" "$WS/tools/confluence-luna-metadata.mts"
 cmp_file "project/tools/confluence-luna-auth.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-luna-auth.mts" "$WS/tools/confluence-luna-auth.mts"
 cmp_file "project/tools/confluence-luna-windows.mts" \
