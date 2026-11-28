@@ -138,6 +138,7 @@ export function fixedPairs(home: string, workspace: string): ManagedPair[] {
     { live: joinPathLike(workspace, "tools/confluence-semantic-model.mts"), source: "modules/atl-jira-brokers/confluence-semantic-model.mts" },
     { live: joinPathLike(workspace, "tools/confluence-luna-http.mts"), source: "modules/atl-jira-brokers/confluence-luna-http.mts" },
     { live: joinPathLike(workspace, "tools/confluence-luna-responses.mts"), source: "modules/atl-jira-brokers/confluence-luna-responses.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-luna-metadata.mts"), source: "modules/atl-jira-brokers/confluence-luna-metadata.mts" },
     { live: joinPathLike(workspace, "tools/confluence-luna-auth.mts"), source: "modules/atl-jira-brokers/confluence-luna-auth.mts" },
     { live: joinPathLike(workspace, "tools/confluence-luna-windows.mts"), source: "modules/atl-jira-brokers/confluence-luna-windows.mts" },
     { live: joinPathLike(workspace, "tools/confluence-semantic-twg.mts"), source: "modules/atl-jira-brokers/confluence-semantic-twg.mts" },
