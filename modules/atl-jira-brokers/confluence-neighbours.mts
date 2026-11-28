@@ -59,7 +59,7 @@ export interface RelatedResult {
 export async function findRelated(deps: NeighbourDeps, request: RelatedRequest): Promise<RelatedResult> {
   const index = await spaceIndex(deps.session, deps.spaceId);
   const query = topicQuery(request.title, request.topic);
-  const proposed = await deps.semantic(query, undefined, { spaceKey: deps.spaceKey, pool: { session: deps.session, spaceKey: deps.spaceKey, pages: index } });
+  const proposed = await deps.semantic(query, undefined, { spaceKey: deps.spaceKey, pool: { session: deps.session, spaceKey: deps.spaceKey, spaceId: deps.spaceId, pages: index } });
   const exact = await textSearch(deps.session, deps.spaceKey, request.title);
   const candidates = selectCandidates(index, { id: request.id, title: request.title }, proposalItems(proposed), exact.titles, request.limit ?? 3);
   const failed: string[] = [];

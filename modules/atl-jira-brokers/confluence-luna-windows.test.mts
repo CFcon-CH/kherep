@@ -9,7 +9,7 @@ test("the documented CLI has offline help and refuses arbitrary probe inputs", (
   const entry = path.join(import.meta.dirname, "confluence-luna-cli.mts");
   const help = spawnSync(process.execPath, [entry, "--help"], { encoding: "utf8" });
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /consent\|probe/);
+  assert.match(help.stdout, /consent \| probe/);
   const bad = spawnSync(process.execPath, [entry, "probe", "PRIVATE-MARKER"], { encoding: "utf8" });
   assert.equal(bad.status, 2, bad.stderr);
   assert.doesNotMatch(bad.stdout + bad.stderr, /PRIVATE-MARKER/);

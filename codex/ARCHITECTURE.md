@@ -225,6 +225,7 @@ flowchart TB
         CT --> AD
         MA -.->|independent target read| CB
         CB --> CS[Configured Confluence space]
+        CB -.->|verified site and space, separate app consent| OR[OpenAI Responses: Terra]
     end
 
     subgraph P[MCP projection]
@@ -278,9 +279,11 @@ The Central Brain Confluence space is the supported shared knowledge base. Confi
 
 ## Knowledge-space semantic ranking
 
-The Windows Codex broker uses `twg` by default. The explicit `model` selection enters the direct Luna branch before the shared broker's Claude process checks. A trusted caller must approve the exact public or synthetic request and its space before the branch opens protected credentials or sends traffic to OpenAI. The source CLI and observation adapter supply no corpus approval in this phase. A request first verifies Luna in the authorized account's model catalog, then sends one tool-free Responses request. The broker maps a valid terminal answer back to inventory candidates.
+The Codex broker defaults to `gpt-6.1-terra` through Kherep's separate ChatGPT app authorization on native Windows. The CLI and `related_candidates` share the same runtime binding. The Confluence session's origin must match the broker's configured Atlassian site, and the resolved key and ID must match `<CODEX_HOME>/kherep/confluence.json`. The standalone read-only CLI uses this scope independently of publication authority. The observation workflow retains its own authority gate.
 
-The Director's standalone consent entry uses the Windows browser and loopback OAuth callback. Its verified registration is separate from Codex desktop sign-in. Windows DPAPI and a serialized atomic update protect the registration's rotating tokens. The fixed synthetic probe shares the production transport. [Consent, probe and payload approval](../modules/atl-jira-brokers/README.md#codex-direct-luna-on-windows)
+The broker builds candidates locally from the resolved space. It checks the account's Terra catalog entry, then sends one Responses request with the query, numbered candidate titles and indexed excerpts, a fixed instruction, streaming and `store: false`. The broker accepts one validated tool-free completion and maps candidate numbers back to the inventory. A failure ends the attempt. Set `KHEREP_SEMANTIC_BACKEND=twg` explicitly to use Rovo, including on other hosts.
+
+Consent uses a Windows browser and loopback OAuth callback. DPAPI protects the separate app session and refresh updates it atomically. The fixed synthetic probe shares the production transport. The scoped observation updater recognizes changed broker files by their exact public predecessor digests. [Codex Terra authorization and probe](../modules/atl-jira-brokers/README.md#codex-terra-ranking-on-windows)
 
 ## Knowledge-space maintenance
 

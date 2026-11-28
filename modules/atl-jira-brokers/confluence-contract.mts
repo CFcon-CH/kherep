@@ -53,6 +53,7 @@ export interface ConfluenceResponse {
 }
 
 export interface ConfluenceSession {
+  readonly origin?: string;
   request(spec: RequestSpec): Promise<ConfluenceResponse>;
 }
 

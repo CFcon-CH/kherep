@@ -1,0 +1,13 @@
+{
+  "revision": "6546ad68b1c0383a21f23de915a44268f04aebf3",
+  "sha256": {
+    "modules/atl-jira-brokers/confluence-contract.mts": "987094abfe453d580d1f549d3353313872547495180c9b579c5983010d84fac4",
+    "modules/atl-jira-brokers/confluence-neighbours.mts": "f531164d44f0606f05bf8e3f85d1087ac3e51b0097ffc3f128d7f646f7922507",
+    "modules/atl-jira-brokers/confluence-semantic-model.mts": "59880cf7da7cb999913a301e43151f3b4e7e2b13db55c2bcd895ed8732184359",
+    "modules/atl-jira-brokers/confluence-semantic.mts": "b793e2f55f9df33c6adb7ffbc03c86cc6f51e0c89424725e3e96f639a67be880",
+    "modules/atl-jira-brokers/confluence-session.mts": "6ed8abaf1039e8ba6fbe1c590efb00c7d9647871e7299b6242825bb3a4417e24",
+    "modules/atl-jira-brokers/confluence-stitch.mts": "6812ba0b7366bbe601dcad75cfb8b53a5818616578fcbe6d242e78f8d497972c",
+    "modules/atl-jira-brokers/observation-broker.mts": "fd4e8a6ff6f49f910906b98b20afd3d4491f99a8304524c0ef6abaf6f3c2b8ab",
+    "modules/atl-jira-brokers/observation-linking.mts": "c4087b88ba71d7fcfa38a1ef1fcd32a55a8663c8a8f67461b5d89a42a930948b"
+  }
+}

@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { probeLuna } from "./confluence-luna-cli.mts";
-import { prepareLunaRanking } from "./confluence-semantic-model.mts";
-import { approval, binding, body, completed, delta, message, query, setup, sse, stream } from "./luna-responses.fixture.mts";
+import { binding, body, completed, delta, message, query, setup, sse, stream } from "./luna-responses.fixture.mts";
 
 test("the Codex broker binding sends one scoped direct Responses request and maps only candidate numbers", async () => {
   const f = setup(() => stream(delta("fragmented café") + completed([message('{"ranked":[1]}')])));
@@ -16,39 +15,23 @@ test("the Codex broker binding sends one scoped direct Responses request and map
   assert.equal(new Headers(f.calls[0].init.headers).get("authorization"), "Bearer synthetic-token");
   assert.deepEqual(JSON.parse(String(f.calls[1].init.body)), body);
   assert.doesNotMatch(String(f.calls[1].init.body), /AGENTS-MARKER|ENV-MARKER/);
-  assert.match(f.traces.join(" "), /model=gpt-6-luna.*input_tokens=100.*output_tokens=20/);
+  assert.match(f.traces.join(" "), /model=gpt-6.1-terra.*input_tokens=100.*output_tokens=20/);
   assert.doesNotMatch(f.traces.join(" "), /Synthetic|violet|café|synthetic-token/);
-});
-
-test("the offline review helper assembles the same outbound bytes and digest without authorization", () => {
-  assert.deepEqual(prepareLunaRanking(query, [{ id: "2", title: "Synthetic violet flower", excerpt: "Synthetic café." }], 3),
-    { body: JSON.stringify(body), sha256: approval.sha256 });
 });
 
 test("the probe sends the fixed sentinel input once and reports only its safe measurement", async () => {
   const f = setup(() => stream(completed([message("OK-1020")])));
   let elapsed = 10;
   const measurement = await probeLuna(f.deps.luna, () => elapsed++);
-  const expected = '{"model":"gpt-6-luna","input":[{"role":"user","content":"Reply with exactly OK-1020."}],"store":false,"stream":true}';
+  const expected = '{"model":"gpt-6.1-terra","input":[{"role":"user","content":"Reply with exactly OK-1020."}],"store":false,"stream":true}';
   assert.equal(f.calls.length, 2);
   assert.equal(f.calls[1].init.body, expected);
   assert.deepEqual(measurement, {
-    status: "pass", model: "gpt-6-luna", terminal: "response.completed", request_bytes: Buffer.byteLength(expected),
+    status: "pass", model: "gpt-6.1-terra", terminal: "response.completed", request_bytes: Buffer.byteLength(expected),
     tools: 0, input_tokens: 100, output_tokens: 20, wall_ms: 1, content_type: "event-stream", reasoning_parts: 0,
   });
   const whitespace = setup(() => stream(completed([message("OK-1020\n")])));
   assert.equal((await probeLuna(whitespace.deps.luna)).status, "unexpected-sentinel");
-});
-
-test("missing, wrong-space, changed-body and private payload approvals send nothing to OpenAI", async () => {
-  for (const lunaApproval of [undefined, { ...approval, spaceKey: "OTHER" }, { ...approval, sha256: "0".repeat(64) },
-    { ...approval, dataClass: "private" as "synthetic" }]) {
-    const f = setup(() => assert.fail("response request was sent"));
-    const answer = await binding(query, 3, { ...f.deps, lunaApproval });
-    assert.match(answer.error ?? "", /payload approval/);
-    assert.equal(f.calls.length + f.authorized(), 0);
-    if (lunaApproval === undefined) assert.equal(f.specs.length, 0);
-  }
 });
 
 test("[] is a valid ruling and malformed or unknown candidate numbers are unavailable", async () => {
@@ -71,7 +54,7 @@ test("premature, unsafe or rejected responses drop partial output and send no re
     [() => stream(partial + completed([{ type: "function_call" }])), /unsupported output/],
     [() => stream(partial + completed([{ ...message(""), content: [{ type: "refusal", refusal: "SECRET" }] }])), /refusal/],
     [() => stream(partial + sse({ type: "response.completed", response: {
-      model: "gpt-6-luna", status: "completed", error: { message: "SECRET" }, output: [message('{"ranked":[1]}')],
+      model: "gpt-6.1-terra", status: "completed", error: { message: "SECRET" }, output: [message('{"ranked":[1]}')],
     } })), /invalid completion status/],
     [() => stream(completed([message('{"ranked":[1]}')], "wrong-model")), /unexpected response model/],
     [() => new Response("x".repeat(530_000), { headers: { "content-type": "text/event-stream" } }), /stream size limit/],
@@ -87,9 +70,9 @@ test("premature, unsafe or rejected responses drop partial output and send no re
   }
 });
 
-test("catalog rejects an API project shape and a plan without Luna before inference", async () => {
+test("catalog rejects an API project shape and a plan without Terra before inference", async () => {
   for (const [listing, reason] of [
-    [{ data: [{ id: "gpt-6-luna" }] }, /invalid model catalog/],
+    [{ data: [{ id: "gpt-6.1-terra" }] }, /invalid model catalog/],
     [{ models: [{ slug: "another-model", visibility: "list" }] }, /model is unavailable/],
   ] as const) {
     const f = setup(() => assert.fail("POST ran"), () => Response.json(listing));
@@ -109,7 +92,7 @@ test("2xx non-stream responses report only safe status, MIME category and body p
   ] as const) {
     const f = setup(response);
     const result = await binding(query, 3, f.deps);
-    assert.equal(result.error, `semantic search did not run: Luna inference: expected an event stream (HTTP ${status}, content-type=${category}, body=${presence})`);
+    assert.equal(result.error, `semantic search did not run: Codex inference: expected an event stream (HTTP ${status}, content-type=${category}, body=${presence})`);
     assert.deepEqual(result.items, []);
     assert.equal(f.calls.length, 2);
   }
@@ -153,7 +136,7 @@ test("unsupported stream events disclose only recognized labels and fixed shape 
   ] as const) {
     const f = setup(() => stream(delta('{"ranked":[1]}') + sse(event) + completed([message('{"ranked":[1]}')]), false));
     const answer = await binding(query, 3, f.deps);
-    assert.equal(answer.error, `semantic search did not run: Luna inference: unsupported output event (${diagnostic})`);
+    assert.equal(answer.error, `semantic search did not run: Codex inference: unsupported output event (${diagnostic})`);
     assert.deepEqual(answer.items, []);
     assert.equal(f.calls.length, 2);
   }

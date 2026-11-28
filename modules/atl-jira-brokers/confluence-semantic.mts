@@ -10,6 +10,8 @@
 // No backend ever calls the other: a failure is reported, never papered over.
 import type { ConfluenceSession } from "./confluence-contract.mts";
 import { runtimeOf, type Runtime } from "./confluence-runtime-label.mts";
+import { codexHome } from "./confluence-model-gates.mts";
+import { siteOrigin } from "./confluence-session.mts";
 import { modelProposals, type ModelDeps } from "./confluence-semantic-model.mts";
 import { twgProposals, type TwgDeps } from "./confluence-semantic-twg.mts";
 import type { SpaceIndex } from "./confluence-space-index.mts";
@@ -51,6 +53,7 @@ export type ExecLike = (
 export interface SemanticPool {
   session: ConfluenceSession;
   spaceKey: string;
+  spaceId: string;
   pages: SpaceIndex;
 }
 
@@ -65,10 +68,8 @@ export type SemanticBackend = "model" | "twg";
 
 // The default per runtime. Each value is set from that runtime's comparison
 // against twg (issue #1020): passed = "model", not passed or not run = "twg".
-// Claude passed all five criteria on 2026-11-27 (N = 20, P3 38 vs 32); Codex
-// stays on twg pending the comparison.
-// Versioned and installed like every broker file; no host setting carries it.
-export const DEFAULT_BACKEND: Readonly<Record<Runtime, SemanticBackend>> = { "claude-code": "model", codex: "twg" };
+// Both runtime model comparisons passed (issue #1020).
+export const DEFAULT_BACKEND: Readonly<Record<Runtime, SemanticBackend>> = { "claude-code": "model", codex: "model" };
 
 export interface SemanticDeps extends TwgDeps, ModelDeps {
   defaults?: Readonly<Record<Runtime, SemanticBackend>>;
@@ -93,7 +94,20 @@ export async function semanticSearch(query: string, limit = 25, deps: SemanticDe
 
 // The broker entry file is the runtime (design section 3): each entry binds
 // its own credential variable here once. No environment sniffing.
-export function semanticFor(credEnv: string, env?: Record<string, string | undefined>): SemanticSearch {
+// Test I/O is supplied at construction, never through a CLI flag or MCP argument.
+export type SemanticIO = Pick<SemanticDeps, "platform" | "luna" | "trace" | "cli" | "exec" | "read" | "remove">;
+
+export function semanticFor(credEnv: string, env?: NodeJS.ProcessEnv, options: {
+  home?: string;
+  io?: SemanticIO;
+} = {}): SemanticSearch {
   const runtime = runtimeOf(credEnv);
-  return (query, limit, deps = {}) => semanticSearch(query, limit, { env, ...deps, runtime });
+  if (runtime === "claude-code") {
+    return (query, limit, deps = {}) => semanticSearch(query, limit, { env, ...deps, ...options.io, runtime });
+  }
+  const boundEnv = { ...env ?? process.env };
+  const siteBinding = { KHEREP_ATL_SITE: boundEnv.KHEREP_ATL_SITE };
+  const codexScope = { home: options.home ?? codexHome(boundEnv), origin: () => siteOrigin(siteBinding) };
+  return (query, limit, deps = {}) =>
+    semanticSearch(query, limit, { ...deps, ...options.io, env: boundEnv, runtime, codexScope });
 }

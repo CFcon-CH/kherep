@@ -82,20 +82,20 @@ const proposing = (...titles: string[]) => async (): Promise<Proposals> => ({ ti
 // A semantic search that always has more to offer than it is asked for.
 const plenty = async (_query: string, limit = 25): Promise<Proposals> => ({ titles: NOTES.slice(0, limit) });
 
-test("the Codex search CLI with model selected and no payload approval reports unavailable", {
+test("the Codex search CLI with model selected and no configured knowledge space reports unavailable", {
   skip: process.platform !== "win32",
 }, async () => {
   const { injected, out, err } = harness("KHEREP_ATL_CRED_FILE_CODEX", async () => assert.fail("custom semantic search ran"));
   const fetchConfluence = injected.fetch!;
   assert.equal(await runCodex(["search", "--space", "KB", "--query", "synthetic hook"], {
-    ...injected, semantic: undefined, env: { ...injected.env, KHEREP_SEMANTIC_BACKEND: "model" },
+    ...injected, semantic: undefined, env: { ...injected.env, CODEX_HOME: "/nowhere/kherep-terra-test", KHEREP_SEMANTIC_BACKEND: "model" },
     async fetch(url, init) {
       assert.doesNotMatch(url, /api\.openai\.com|\/rest\/api\/search\?/);
       return fetchConfluence(url, init);
     },
   }), 2);
   assert.deepEqual(out, ["status: unavailable"]);
-  assert.match(err[0] ?? "", /Luna payload approval/);
+  assert.match(err[0] ?? "", /configured knowledge space/);
 });
 
 for (const broker of BROKERS) {

@@ -6,7 +6,7 @@ import { createPage, findSpace, getPage, listChildren, listLabels } from './conf
 import { ensureRuntimeLabel } from './confluence-label-cli.mts';
 import { runtimeLabel } from './confluence-runtime-label.mts';
 import { requireResolvableAnchors } from './confluence-related.mts';
-import { semanticFor, type SemanticSearch } from './confluence-semantic.mts';
+import { semanticFor, type SemanticIO, type SemanticSearch } from './confluence-semantic.mts';
 import { SCOPES, v2, type ConfluenceSession } from './confluence-contract.mts';
 import type { ObservationBroker, Authority } from './observation-publisher.mts';
 import { ObservationLookupError } from './observation-lookup.mts';
@@ -15,7 +15,7 @@ import { observationLinking } from './observation-linking.mts';
 const CREDENTIAL = 'KHEREP_ATL_CRED_FILE_CODEX';
 // A broken collection must not become an empty successful search or child list.
 export function checkedSession(session: ConfluenceSession): ConfluenceSession {
-    return { async request(spec) {
+    return { get origin() { return session.origin; }, async request(spec) {
             const response = await session.request(spec);
             if (spec.method === 'GET' && /\/(?:pages|labels|children)(?:\?|$)|\/search\?/.test(spec.path)) {
                 const json = response.json as {
@@ -46,6 +46,7 @@ export function checkedSession(session: ConfluenceSession): ConfluenceSession {
 }
 export function observationBroker(home: string, context?: ConfluenceContext, options: {
     semantic?: SemanticSearch;
+    semanticIO?: SemanticIO;
 } = {}): ObservationBroker & { candidates(input: unknown): Promise<{ text: string; isError: boolean }> } {
     const ctx = context ?? { env: process.env, credEnv: CREDENTIAL, readFile: fs.readFile, fetch: boundedFetch, now: Date.now, session: {} };
     if (ctx.credEnv !== CREDENTIAL)
@@ -56,7 +57,7 @@ export function observationBroker(home: string, context?: ConfluenceContext, opt
         if (await fs.readFile(path.join(home, 'kherep', 'confluence.json'), 'utf8') !== authorityText)
             throw new Error('authority-unavailable');
     };
-    const linking = observationLinking({ session, home, semantic: options.semantic ?? semanticFor(CREDENTIAL, ctx.env), env: ctx.env,
+    const linking = observationLinking({ session, home, semantic: options.semantic ?? semanticFor(CREDENTIAL, ctx.env, { home, io: options.semanticIO }),
         authority: async () => JSON.parse(await fs.readFile(path.join(home, 'kherep', 'confluence.json'), 'utf8')) as Authority,
         assertAuthorityUnchanged });
     return {

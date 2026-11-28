@@ -28,14 +28,14 @@ function deps(over: Partial<SemanticDeps> = {}) {
     exec: twg.exec, read: twg.read, remove: async () => {}, outFile: "out.json", cli: "twg",
     env: { KHEREP_CLAUDE_BIN: BIN, KHEREP_CODEX_BIN: BIN }, exists: () => true, platform: "win32",
     gateExec: fakeGate().exec, spawn: child.spawn, tmp: mkdtempSync(path.join(tmpdir(), "kherep-dispatch-")),
-    workspace: path.join(tmpdir(), "no-workspace"), trace: () => {}, pool: { session: recordingSession().session, spaceKey: "KB", pages: PAGES },
+    workspace: path.join(tmpdir(), "no-workspace"), trace: () => {}, pool: { session: recordingSession().session, spaceKey: "KB", spaceId: "10", pages: PAGES },
     ...over,
   };
   return { d, twg, child };
 }
 
-test("the committed defaults: model for Claude (passed the comparison), twg for Codex (comparison pending)", () => {
-  assert.deepEqual(DEFAULT_BACKEND, { "claude-code": "model", codex: "twg" });
+test("the committed defaults: model for both configured runtimes", () => {
+  assert.deepEqual(DEFAULT_BACKEND, { "claude-code": "model", codex: "model" });
 });
 
 test("the default follows the map of the bound runtime, both values injected", async () => {
@@ -56,7 +56,7 @@ test("KHEREP_SEMANTIC_BACKEND overrides both ways; any other value is an error; 
   const toModel = deps({ runtime: "codex", env: { KHEREP_SEMANTIC_BACKEND: "model", KHEREP_CODEX_BIN: BIN } });
   const failed = await semanticSearch("credential", 3, toModel.d);
   assert.equal(failed.backend, "model:codex");
-  assert.equal(failed.error, "semantic search did not run: Luna payload approval is required for this exact public or synthetic request");
+  assert.equal(failed.error, "semantic search did not run: Terra ranking is limited to the configured knowledge space");
   assert.equal(toModel.twg.calls.length, 0, "a model failure never falls back to twg");
   assert.equal(toModel.child.runs.length, 0, "no codex exec starts");
   const toTwg = deps({ runtime: "claude-code", defaults: { "claude-code": "model", codex: "model" }, env: { KHEREP_SEMANTIC_BACKEND: "twg" } });
@@ -77,7 +77,7 @@ test("KHEREP_SEMANTIC_BACKEND overrides both ways; any other value is an error; 
 });
 
 test("a twg failure never starts a model child", async () => {
-  const run = deps({ runtime: "codex", exec: async () => { throw new Error("twg missing"); } });
+  const run = deps({ runtime: "codex", env: { KHEREP_SEMANTIC_BACKEND: "twg" }, exec: async () => { throw new Error("twg missing"); } });
   const result = await semanticSearch("credential", 3, run.d);
   assert.match(result.error ?? "", /^semantic search did not run: twg missing/);
   assert.equal(run.child.runs.length, 0);
@@ -88,8 +88,8 @@ test("semanticFor binds the runtime from the entry's credential variable", async
   await semanticFor("KHEREP_ATL_CRED_FILE_CLAUDE")("credential", 3, claude.d);
   assert.equal(claude.child.runs[0].args[0], "-p");
   const codex = deps({ env: { KHEREP_SEMANTIC_BACKEND: "model", KHEREP_CLAUDE_BIN: BIN, KHEREP_CODEX_BIN: BIN } });
-  const codexResult = await semanticFor("KHEREP_ATL_CRED_FILE_CODEX")("credential", 3, codex.d);
-  assert.deepEqual([codexResult.backend, codexResult.error, codex.child.runs.length], ["model:codex", "semantic search did not run: Luna payload approval is required for this exact public or synthetic request", 0]);
+  const codexResult = await semanticFor("KHEREP_ATL_CRED_FILE_CODEX", codex.d.env)("credential", 3, codex.d);
+  assert.deepEqual([codexResult.backend, codexResult.error, codex.child.runs.length], ["model:codex", "semantic search did not run: the configured knowledge space is unavailable or malformed", 0]);
   assert.throws(() => semanticFor("SOMETHING_ELSE"), /Cannot tell the runtime/);
   const unbound = await semanticSearch("credential", 3, { ...deps().d, env: { KHEREP_SEMANTIC_BACKEND: "model" } });
   assert.equal(unbound.error, "semantic search did not run: the model backend needs the runtime of the broker entry, and none was bound");
@@ -100,7 +100,7 @@ test("each entry file binds its own runtime: the Claude entry spawns claude, the
     .map((name) => import("node:fs/promises").then((fs) => fs.readFile(path.join(import.meta.dirname, name), "utf8"))));
   assert.match(sources[0], /semanticFor\(CRED_ENV, /);
   assert.match(sources[1], /semanticFor\(CRED_ENV, /);
-  assert.match(sources[2], /semanticFor\(CREDENTIAL, ctx\.env\)/);
+  assert.match(sources[2], /semanticFor\(CREDENTIAL, ctx\.env,/);
   assert.match(sources[0], /const CRED_ENV = "KHEREP_ATL_CRED_FILE_CODEX";/);
   assert.match(sources[1], /const CRED_ENV = "KHEREP_ATL_CRED_FILE_CLAUDE";/);
   assert.equal(typeof runCodexCli, "function");

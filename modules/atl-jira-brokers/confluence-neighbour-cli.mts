@@ -139,9 +139,9 @@ export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): 
     const limit = positive(args.limit, "--limit") ?? 3;
     const deps = await neighbourDeps(ctx, args);
     const index = await spaceIndex(deps.session, deps.spaceId);
-    // Issue #315: one ranked twg page of at most 100 proposals and no total.
+    // Issue #315: both backends use the 100-proposal cap of one ranked twg page.
     const asked = Math.min(Math.max(limit, 25), 100);
-    const proposed = await deps.semantic(query, asked, { pool: { session: deps.session, spaceKey: deps.spaceKey, pages: index } });
+    const proposed = await deps.semantic(query, asked, { spaceKey: deps.spaceKey, pool: { session: deps.session, spaceKey: deps.spaceKey, spaceId: deps.spaceId, pages: index } });
     if (proposed.error) {
       ctx.logError(proposed.error);
       throw new ConfluenceError("Nothing was searched, so nothing was found. This result is UNKNOWN, not zero.");
