@@ -116,7 +116,7 @@ test("search through each entry: the Claude entry runs claude, the Codex entry c
   assert.match(claude.err.join("\n"), /semantic search did not run: claude exited with code /);
   const codex = cli("KHEREP_ATL_CRED_FILE_CODEX", { CODEX_HOME: path.join(tmpdir(), "no-configured-space"), KHEREP_SEMANTIC_BACKEND: "model", KHEREP_TWG_BIN: twgTrap });
   assert.equal(await runCodex(["search", "--space", "KB", "--query", "credential rotation"], codex.injected), 2);
-  assert.match(codex.err.join("\n"), /semantic search did not run: (?:the configured knowledge space is unavailable or malformed|the direct Terra route requires native Windows)/);
+  assert.match(codex.err.join("\n"), /semantic search did not run: (?:the configured knowledge space is unavailable or malformed|Codex model ranking has no supported ChatGPT credential store)/);
   const missing = cli("KHEREP_ATL_CRED_FILE_CLAUDE", { KHEREP_SEMANTIC_BACKEND: "model", KHEREP_CLAUDE_BIN: path.join(tmpdir(), "absent", "claude.exe"), KHEREP_TWG_BIN: twgTrap });
   assert.equal(await runClaude(["search", "--space", "KB", "--query", "credential rotation"], missing.injected), 2);
   assert.match(missing.err.join("\n"), /KHEREP_CLAUDE_BIN is not an absolute path to an existing file/);

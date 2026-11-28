@@ -105,21 +105,24 @@ for (const backend of [undefined, "model"]) {
   });
 }
 
-test("the real Codex CLI defaults to twg on macOS and Linux without reading model scope", async (t) => {
+test("the real Codex CLI defaults to model but has no supported credential store on macOS and Linux", async (t) => {
   for (const platform of ["darwin", "linux"]) {
     const f = harness(t, { platform, scope: null });
-    assert.equal(await f.run(), 0, f.errors.join("\n"));
-    assert.deepEqual(f.providerCalls(), ["twg"]);
+    assert.equal(await f.run(), 2, f.errors.join("\n"));
+    assert.match(f.errors[0], /no supported ChatGPT credential store/);
+    assert.deepEqual(f.providerCalls(), []);
     assert.ok(!f.calls.some(call => call.endsWith("/search")));
   }
 });
 
 test("explicit twg uses only the existing backend with no trusted scope file or Windows requirement", async (t) => {
-  const f = harness(t, { backend: "twg", platform: "linux", scope: null });
-  assert.equal(await f.run(), 0, f.errors.join("\n"));
-  assert.deepEqual(f.providerCalls(), ["twg"]);
-  assert.deepEqual(f.twgArgs[0].slice(4, 6), ["--space", SPACE.key]);
-  assert.ok(!f.calls.some(call => call.endsWith("/search")));
+  for (const platform of ["darwin", "linux"]) {
+    const f = harness(t, { backend: "twg", platform, scope: null });
+    assert.equal(await f.run(), 0, f.errors.join("\n"));
+    assert.deepEqual(f.providerCalls(), ["twg"]);
+    assert.deepEqual(f.twgArgs[0].slice(4, 6), ["--space", SPACE.key]);
+    assert.ok(!f.calls.some(call => call.endsWith("/search")));
+  }
 });
 
 test("Codex model scope failures stop before CQL, app auth or inference", async (t) => {
@@ -172,6 +175,14 @@ test("Codex search refuses missing app authorization or malformed ranking withou
     assert.deepEqual(f.providerCalls(), sample.calls);
     assert.ok(f.output.includes("status: unavailable"));
     assert.doesNotMatch(f.errors.join("\n"), /sensitive-marker/);
+  }
+});
+
+test("the real observation candidate tool makes no ranking provider call on macOS or Linux by default", async (t) => {
+  for (const platform of ["darwin", "linux"]) {
+    const f = harness(t, { platform, publishing: true });
+    assert.deepEqual(await f.candidates(), { text: "OBS-CANDIDATES: failed related-unavailable", isError: true });
+    assert.deepEqual(f.providerCalls(), []);
   }
 });
 

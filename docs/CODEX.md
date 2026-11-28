@@ -246,11 +246,12 @@ other rule files are left alone. Its single `prefix_rule` allows exactly
 `["node", "<workspace>/tools/atl-confluence.mts", ["search", "get"]]`, with the
 workspace path in forward slashes. These two read-only knowledge lookup verbs run
 outside the sandbox without approval review. Codex `search` defaults to
-Terra on native Windows once Kherep has its own ChatGPT app authorization. The broker
-checks the resolved site and space against its host bindings before sending the query
-and candidate titles and excerpts. Codex defaults to Rovo under the local
-Teamwork Graph sign-in on macOS and Linux. `KHEREP_SEMANTIC_BACKEND=twg` selects Rovo
-on Windows. An unavailable provider ends the search. [Semantic search setup](INSTALLATION.md#semantic-search-backend-1020)
+model ranking on every host. Native Windows uses Terra once Kherep has its own
+ChatGPT app authorization. The broker checks the resolved site and space before
+sending the query and candidate titles and excerpts. Codex reports model ranking
+unavailable on macOS and Linux because those hosts lack a supported ChatGPT
+credential store. `KHEREP_SEMANTIC_BACKEND=twg` selects Rovo under the local Teamwork
+Graph sign-in. An unavailable backend ends the search. [Semantic search setup](INSTALLATION.md#semantic-search-backend-1020)
 The other broker verbs and the Claude broker `atl-confluence-ccoder.mts` do not
 match. A compound shell command such as `x && node ... search` does not match
 this rule; use the broker invocation on its own. The rule does not enable global

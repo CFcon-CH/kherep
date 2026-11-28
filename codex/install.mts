@@ -178,7 +178,7 @@ export async function installFromCli(options: InstallOptions, readCatalog: Model
   }
   const result = install({ ...options, codexHome, modelCatalog });
   const platform = options.platform || process.platform;
-  if (platform === "win32" && selectSemanticBackend("codex", platform, process.env.KHEREP_SEMANTIC_BACKEND) === "model"
+  if (platform === "win32" && selectSemanticBackend(process.env.KHEREP_SEMANTIC_BACKEND) === "model"
     && await windowsLunaGrantPresence(options.homeDir) === "missing") {
     const log = options.log ?? ((line) => process.stderr.write(line + "\n"));
     log("install: WARNING Codex Terra needs app authorization. From the Kherep source checkout, run " + CODEX_CONSENT_COMMAND
