@@ -1,15 +1,36 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { constants, lstatSync, realpathSync, type BigIntStats } from "node:fs";
+import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
 import { userInfo } from "node:os";
 import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 
-import type { LunaStore } from "./confluence-luna-auth.mts";
+import { lunaGrantPresence, type LunaStore } from "./confluence-luna-auth.mts";
 import { LunaError } from "./confluence-luna-http.mts";
 
 const MAX_BYTES = 96 * 1024;
+const grantName = "connection.dpapi";
+const lunaDirectory = (home: string) => path.join(home, ".kherep", "semantic-luna");
+const samePath = (left: string, right: string) => path.normalize(left).toLowerCase() === right.toLowerCase();
 const storageError = () => new LunaError("Luna authorization: protected Windows storage is unavailable");
 const errno = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code;
+
+// Atomic replacement lets the installer read a protected snapshot without locking or making changes.
+export async function windowsLunaGrantPresence(home?: string): Promise<"present" | "missing" | "unknown"> {
+  try {
+    const directory = lunaDirectory(home ?? userInfo().homedir);
+    if (!path.isAbsolute(directory)) return "unknown";
+    const canonical = realpathSync(directory);
+    if (!samePath(directory, canonical)) return "missing";
+    const file = path.join(canonical, grantName);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BYTES) return "missing";
+    return lunaGrantPresence(await load(file));
+  } catch (error) {
+    return errno(error) === "ENOENT" || errno(error) === "ENOTDIR" ? "missing" : "unknown";
+  }
+}
 
 function runPowerShell(script: string, bytes: Buffer, reason: () => LunaError): Promise<string> {
   const systemRoot = process.env.SystemRoot;
@@ -108,6 +129,53 @@ async function save(file: string, value: unknown) {
   }
 }
 
+// libuv uses this Win32 flag to open without sharing. Node does not export it.
+const EXLOCK = 0x10000000;
+const LOCK_WAIT_MS = 2_000;
+const isMarker = (stat: BigIntStats) => stat.isFile() && stat.size === 0n && stat.nlink === 1n;
+const sameMarker = (left: BigIntStats, right: BigIntStats) => left.dev === right.dev && left.ino === right.ino;
+
+async function verifyHeldMarker(file: string, handle: FileHandle, before?: BigIntStats): Promise<void> {
+  const [owned, named] = await Promise.all([handle.stat({ bigint: true }), lstat(file, { bigint: true })]);
+  if (!isMarker(owned) || !isMarker(named) || !sameMarker(owned, named) || (before && !sameMarker(owned, before)))
+    throw storageError();
+  const second = await open(file, "r").catch(error => {
+    if (errno(error) === "EBUSY") return undefined;
+    throw storageError();
+  });
+  if (second) {
+    await second.close();
+    throw storageError();
+  }
+}
+
+async function lockMarker(file: string, signal?: AbortSignal): Promise<FileHandle> {
+  const deadline = performance.now() + LOCK_WAIT_MS;
+  while (true) {
+    signal?.throwIfAborted();
+    try {
+      const before = await lstat(file, { bigint: true }).catch(error => {
+        if (errno(error) === "ENOENT") return undefined;
+        throw error;
+      });
+      if (before && !isMarker(before)) throw storageError();
+      const handle = await open(file, constants.O_CREAT | constants.O_RDWR | EXLOCK, 0o600);
+      try {
+        await verifyHeldMarker(file, handle, before);
+        return handle;
+      } catch {
+        await handle.close();
+        throw storageError();
+      }
+    } catch (error) {
+      if (errno(error) !== "EBUSY") throw storageError();
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new LunaError("Luna authorization: protected storage is busy");
+      await wait(Math.min(50, remaining), undefined, { signal });
+    }
+  }
+}
+
 // The OS account, independent of Codex home overrides, selects the credential
 // directory. The optional directory exists for synthetic Windows tests only.
 export function windowsLunaStore(testDirectory?: string): LunaStore {
@@ -115,29 +183,24 @@ export function windowsLunaStore(testDirectory?: string): LunaStore {
     async transaction(action, signal) {
       if (process.platform !== "win32") throw new LunaError("Luna authorization: Windows protected storage is required");
       signal?.throwIfAborted();
-      let file: string;
-      let lock: string;
-      let handle: Awaited<ReturnType<typeof open>>;
+      let canonical: string;
       try {
-        const directory = testDirectory ?? path.join(userInfo().homedir, ".kherep", "semantic-luna");
+        const directory = testDirectory ?? lunaDirectory(userInfo().homedir);
         if (!path.isAbsolute(directory)) throw storageError();
         await mkdir(directory, { recursive: true, mode: 0o700 });
-        const canonical = await realpath(directory);
-        if (path.normalize(directory).toLowerCase() !== canonical.toLowerCase()) throw storageError();
-        file = path.join(canonical, "connection.dpapi");
-        lock = path.join(canonical, "connection.lock");
-        handle = await open(lock, "wx", 0o600);
+        canonical = await realpath(directory);
+        if (!samePath(directory, canonical)) throw storageError();
       } catch (error) {
-        if (errno(error) === "EEXIST") throw new LunaError("Luna authorization: protected storage is busy");
         throw storageError();
       }
+      const file = path.join(canonical, grantName);
+      const handle = await lockMarker(path.join(canonical, "connection.lock"), signal);
       try {
         signal?.throwIfAborted();
         return await action({ load: () => load(file), save: (value) => save(file, value) });
       } finally {
         try {
           await handle.close();
-          await unlink(lock);
         } catch {
           throw storageError();
         }

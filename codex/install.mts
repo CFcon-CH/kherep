@@ -12,6 +12,9 @@ import { resolveTarget as resolveCredentialTarget } from "../bootstrap/atl-crede
 import { ATLASSIAN_MCP_SERVER, resolveTokenBinding, tokenBindingProblem } from "../lib/atlassian-mcp-binding.mts";
 import { mergeLocalInferenceConfig } from "../bootstrap/render-profile.mts";
 import { intercomValues, renderIntercom } from "../bootstrap/render-intercom.mts";
+import { CODEX_CONSENT_COMMAND } from "../modules/atl-jira-brokers/confluence-luna-auth.mts";
+import { windowsLunaGrantPresence } from "../modules/atl-jira-brokers/confluence-luna-windows.mts";
+import { selectSemanticBackend } from "../modules/atl-jira-brokers/confluence-semantic.mts";
 import * as registryBridgeModule from "../modules/mcp-auth-bridge/registry-http-wrapper.mts";
 import { setPluginEnabled } from "./lib/plugin-config.mts";
 import {
@@ -173,7 +176,15 @@ export async function installFromCli(options: InstallOptions, readCatalog: Model
     try { modelCatalog = await readCatalog({ codexHome }); }
     catch (error) { throw error instanceof CatalogReadError ? error : new CatalogReadError(); }
   }
-  return install({ ...options, codexHome, modelCatalog });
+  const result = install({ ...options, codexHome, modelCatalog });
+  const platform = options.platform || process.platform;
+  if (platform === "win32" && selectSemanticBackend("codex", platform, process.env.KHEREP_SEMANTIC_BACKEND) === "model"
+    && await windowsLunaGrantPresence(options.homeDir) === "missing") {
+    const log = options.log ?? ((line) => process.stderr.write(line + "\n"));
+    log("install: WARNING Codex Terra needs app authorization. From the Kherep source checkout, run " + CODEX_CONSENT_COMMAND
+      + ". Terra ranks the configured knowledge space using the query, candidate titles and indexed excerpts.");
+  }
+  return result;
 }
 
 // Issue #507, part 4 (lead decision 8). Codex skips a changed hook definition until it is

@@ -99,7 +99,7 @@ export async function runLunaCli(args: string[], probe = probeLuna): Promise<num
   const store = windowsLunaStore();
   try {
     if (consent) {
-      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new LunaError("Luna authorization: Director consent requires an interactive terminal");
+      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new LunaError("Luna authorization: consent requires an interactive terminal");
       console.log("Continue with ChatGPT in your browser and select the account and workspace for Kherep.");
       await authorizeLuna({ store, callback: loopbackCallback() });
       console.log("Codex authorization: granted and stored for this Windows account.");

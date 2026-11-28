@@ -92,8 +92,10 @@ workspace path uses forward slashes, including Windows paths. The file is fully
 managed and rewritten on every install; the same install transaction restores
 prior bytes or removes a newly created file on failure. Other rule files are
 untouched. Only these two read-only knowledge lookup verbs run outside the
-sandbox without approval review. Broker `search` also executes `twg rovo search`
-as a child under the local Teamwork Graph sign-in. The rule excludes all other
+sandbox without approval review. The Rovo backend executes `twg rovo search`
+as a child under the local Teamwork Graph sign-in. This is the Codex default on
+macOS and Linux. Windows defaults to Terra through Kherep's separately authorized
+ChatGPT app. The rule excludes all other
 verbs and `atl-confluence-ccoder.mts`. A compound shell command such as
 `x && node ... search` does not match this rule; other installed rules are
 evaluated separately.
@@ -281,9 +283,9 @@ The Central Brain Confluence space is the supported shared knowledge base. Confi
 
 The Codex broker defaults to `gpt-6.1-terra` through Kherep's separate ChatGPT app authorization on native Windows. The CLI and `related_candidates` share the same runtime binding. The Confluence session's origin must match the broker's configured Atlassian site, and the resolved key and ID must match `<CODEX_HOME>/kherep/confluence.json`. The standalone read-only CLI uses this scope independently of publication authority. The observation workflow retains its own authority gate.
 
-The broker builds candidates locally from the resolved space. It checks the account's Terra catalog entry, then sends one Responses request with the query, numbered candidate titles and indexed excerpts, a fixed instruction, streaming and `store: false`. The broker accepts one validated tool-free completion and maps candidate numbers back to the inventory. A failure ends the attempt. Set `KHEREP_SEMANTIC_BACKEND=twg` explicitly to use Rovo, including on other hosts.
+The broker builds candidates locally from the resolved space. It checks the account's Terra catalog entry, then sends one Responses request with the query, numbered candidate titles and indexed excerpts, a fixed instruction, streaming and `store: false`. The broker accepts one validated tool-free completion and maps candidate numbers back to the inventory. A failure ends the attempt. Rovo is the default on macOS and Linux. Set `KHEREP_SEMANTIC_BACKEND=twg` to use Rovo on Windows.
 
-Consent uses a Windows browser and loopback OAuth callback. DPAPI protects the separate app session and refresh updates it atomically. The fixed synthetic probe shares the production transport. The scoped observation updater recognizes changed broker files by their exact public predecessor digests. [Codex Terra authorization and probe](../modules/atl-jira-brokers/README.md#codex-terra-ranking-on-windows)
+Consent uses a Windows browser and loopback OAuth callback. DPAPI protects the separate app session and refresh updates it atomically. A Windows kernel-held file lock protects each store transaction. The browser wait happens outside the lock. The final exchange and save recheck the local account binding under the lock. The fixed synthetic probe shares the production transport. The scoped observation updater recognizes changed broker files by their exact public predecessor digests. [Codex Terra authorization and probe](../modules/atl-jira-brokers/README.md#codex-terra-ranking-on-windows)
 
 ## Knowledge-space maintenance
 

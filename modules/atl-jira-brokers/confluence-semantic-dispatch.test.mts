@@ -10,7 +10,7 @@ import test from "node:test";
 import { runCli as runCodexCli } from "./atl-confluence.mts";
 import { runCli as runClaudeCli } from "./atl-confluence-ccoder.mts";
 import type { ExecLike } from "./confluence-semantic.mts";
-import { DEFAULT_BACKEND, semanticFor, semanticSearch, type SemanticDeps } from "./confluence-semantic.mts";
+import { semanticFor, semanticSearch, type SemanticDeps } from "./confluence-semantic.mts";
 import { claudeEnvelope, fakeChild, fakeGate, PAGES, recordingSession } from "./semantic-model.fixture.mts";
 
 const BIN = path.join(tmpdir(), "fake-cli.exe");
@@ -34,8 +34,13 @@ function deps(over: Partial<SemanticDeps> = {}) {
   return { d, twg, child };
 }
 
-test("the committed defaults: model for both configured runtimes", () => {
-  assert.deepEqual(DEFAULT_BACKEND, { "claude-code": "model", codex: "model" });
+test("the Codex default ranks on Windows and uses only twg on macOS and Linux", async () => {
+  for (const platform of ["win32", "darwin", "linux"]) {
+    const r = deps({ runtime: "codex", platform });
+    const result = await semanticSearch("credential", 3, r.d);
+    assert.equal(result.backend, platform === "win32" ? "model:codex" : "twg", platform);
+    assert.equal(r.twg.calls.length, platform === "win32" ? 0 : 1, platform);
+  }
 });
 
 test("the default follows the map of the bound runtime, both values injected", async () => {

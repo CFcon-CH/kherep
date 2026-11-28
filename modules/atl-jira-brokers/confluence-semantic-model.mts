@@ -189,7 +189,7 @@ async function codexProposals(query: string, limit: number, deps: ModelDeps, fai
     // one-key JSON grammar, including [] and excluding duplicate keys.
     const grammar = /^[ \t\r\n]*\{[ \t\r\n]*"ranked"[ \t\r\n]*:[ \t\r\n]*\[[ \t\r\n]*(?:[1-9][0-9]*[ \t\r\n]*(?:,[ \t\r\n]*[1-9][0-9]*[ \t\r\n]*)*)?\][ \t\r\n]*\}[ \t\r\n]*$/;
     const ranked = grammar.test(answer.text) ? validateRanking(answer.text, built.entries.length) : null;
-    if (!ranked || ranked.length > limit) return fail("Codex inference: invalid ranking");
+    if (!ranked) return fail("Codex inference: invalid ranking");
     (deps.trace ?? console.error)(
       `semantic-trace\tbackend=model:codex\tmodel=${answer.model}\tcandidates=${built.entries.length}\tpool_ms=${pooled - started}`
       + `\tmodel_ms=${now() - pooled}\tinput_tokens=${answer.inputTokens ?? "unknown"}\toutput_tokens=${answer.outputTokens ?? "unknown"}`);

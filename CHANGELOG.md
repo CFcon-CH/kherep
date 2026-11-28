@@ -16,8 +16,9 @@ increments the minor version; every other release increments the patch version.
   account. The broker verifies the site's resolved space key and ID against the
   canonical configuration before sending the query, candidate titles and
   indexed excerpts in one tool-free Responses request. The CLI and
-  `related_candidates` share the route. Set `KHEREP_SEMANTIC_BACKEND=twg` for
-  Rovo, including on other hosts. Provider failure ends the attempt. Claude
+  `related_candidates` share the route. Codex defaults to Rovo on other hosts. Set
+  `KHEREP_SEMANTIC_BACKEND=twg` to use Rovo on Windows. Provider failure ends the
+  attempt. Claude
   retains Haiku 5.5 as its default.
   Terra completed 20/20 comparison queries. The top-three relevance total
   was 40 versus 38 for the saved Rovo baseline (research subset 9 versus 7).

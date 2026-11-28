@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { indexOf } from "./semantic-model.fixture.mts";
 import { probeLuna } from "./confluence-luna-cli.mts";
 import { binding, body, completed, delta, message, query, setup, sse, stream } from "./luna-responses.fixture.mts";
 
@@ -42,6 +43,25 @@ test("[] is a valid ruling and malformed or unknown candidate numbers are unavai
     if (answer === '{"ranked":[]}') assert.equal(result.error, undefined);
     else assert.match(result.error ?? "", /invalid ranking/);
     assert.equal(f.calls.length, 2);
+  }
+});
+
+test("Codex validates the entire ranking before trimming a valid result", async () => {
+  for (const [answer, expected] of [
+    ['{"ranked":[2,1]}', ["3"]], ['{"ranked":[2,2]}', null],
+    ['{"ranked":[2,3]}', null], ['{"ranked":[2,"1"]}', null],
+  ] as const) {
+    const f = setup(() => stream(completed([message(answer)])));
+    const result = await binding(query, 1, { ...f.deps, pool: { ...f.deps.pool, pages: indexOf([
+      ["2", "Synthetic violet flower"], ["3", "Synthetic violet vase"],
+    ]) } });
+    if (expected) {
+      assert.equal(result.error, undefined);
+      assert.deepEqual(result.items?.map(item => item.id), expected);
+    } else {
+      assert.match(result.error ?? "", /invalid ranking/);
+      assert.deepEqual(result.items, []);
+    }
   }
 });
 

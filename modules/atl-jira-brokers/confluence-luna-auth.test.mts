@@ -128,3 +128,65 @@ test("near expiry, overlapping accesses share one rotating refresh and keep the 
   assert.match(JSON.stringify(f.state()), /renewed-refresh/);
   assert.doesNotMatch(JSON.stringify(f.state()), /synthetic-refresh/);
 });
+
+test("cancelled first consent keeps the stable host identity without a grant", async () => {
+  const { authorizeLuna } = await import("./confluence-luna-auth.mts");
+  const f = fixture();
+  await assert.rejects(authorizeLuna({ ...f.deps, callback: async () => { throw new Error("synthetic cancelled"); } }), /cancelled/);
+  const seed = f.state() as { hostId: string; credential?: unknown };
+  assert.match(seed.hostId, /^urn:uuid:[a-f0-9-]+$/);
+  assert.equal(seed.credential, undefined);
+  await authorizeLuna(f.deps);
+  assert.equal(f.authorization().searchParams.get("ext_agent_host_id"), seed.hostId);
+});
+
+test("browser wait does not block refresh and a refresh keeps the same consent version", async () => {
+  const { authorizeLuna, lunaAccessToken } = await import("./confluence-luna-auth.mts");
+  const f = fixture();
+  await authorizeLuna(f.deps);
+  const opened = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const pending = authorizeLuna({ ...f.deps, callback: async open => {
+    opened.resolve();
+    await resume.promise;
+    return f.deps.callback(open);
+  } });
+  try {
+    await opened.promise;
+    const access = lunaAccessToken({ ...f.deps, now: () => NOW + 3590_000 });
+    assert.equal(await within(access), "renewed-access");
+    assert.equal(f.controls.refreshes, 1);
+  } finally {
+    resume.resolve();
+    await pending;
+  }
+});
+
+for (const initial of ["absent", "same account"]) {
+  test("stale browser consent stops before exchange when the " + initial + " grant changes", async () => {
+    const { authorizeLuna } = await import("./confluence-luna-auth.mts");
+    const f = fixture();
+    if (initial === "same account") await authorizeLuna(f.deps);
+    const opened = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const pending = authorizeLuna({ ...f.deps, callback: async open => {
+      opened.resolve();
+      await resume.promise;
+      return f.deps.callback(open);
+    } });
+    void pending.catch(() => {});
+    try {
+      await opened.promise;
+      await within(authorizeLuna(f.deps));
+    } finally {
+      resume.resolve();
+      await assert.rejects(pending, /protected account binding changed/);
+    }
+    assert.equal(f.forms.length, initial === "absent" ? 1 : 2);
+  });
+}
+
+function within<T>(value: Promise<T>): Promise<T> {
+  const signal = AbortSignal.timeout(250);
+  return Promise.race([value, new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("synthetic operation blocked by browser wait")), { once: true });
+  })]);
+}

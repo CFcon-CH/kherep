@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { once } from "node:events";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 
 test("the documented CLI has offline help and refuses arbitrary probe inputs", () => {
@@ -27,8 +29,8 @@ test("Windows storage protects bytes at rest, locks across independent stores, a
   await first.transaction(async (tx) => assert.equal(await tx.load(), undefined));
   await first.transaction(async (tx) => tx.save(value));
   const files = await readdir(dir);
-  assert.equal(files.length, 1);
-  const bytes = await readFile(path.join(dir, files[0]));
+  assert.deepEqual(files.sort(), ["connection.dpapi", "connection.lock"]);
+  const bytes = await readFile(path.join(dir, "connection.dpapi"));
   assert.doesNotMatch(bytes.toString(), /synthetic-protected-value/);
   assert.notEqual(bytes.toString("base64"), Buffer.from(JSON.stringify(value)).toString("base64"));
   let release!: () => void;
@@ -44,4 +46,72 @@ test("Windows storage protects bytes at rest, locks across independent stores, a
   await second.transaction(async (tx) => assert.deepEqual(await tx.load(), value));
   await second.transaction(async (tx) => tx.save({ token: "synthetic-replacement" }));
   await first.transaction(async (tx) => assert.deepEqual(await tx.load(), { token: "synthetic-replacement" }));
+});
+
+const childSource = `
+  const [module, directory, legacy] = process.argv.slice(1);
+  const hold = async () => {
+    process.send("ready");
+    await new Promise(() => process.on("message", () => process.exit(19)));
+  };
+  if (legacy === "legacy") {
+    const { open } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const owner = await open(join(directory, "connection.lock"), "wx");
+    await hold();
+    await owner.close();
+  } else {
+    const { windowsLunaStore } = await import(module);
+    await windowsLunaStore(directory).transaction(hold);
+  }
+`;
+
+for (const mode of ["kernel", "legacy"]) {
+  test("Windows store excludes a live " + mode + " process and recovers its marker after exit", {
+    skip: process.platform !== "win32",
+  }, async t => {
+    const { windowsLunaStore } = await import("./confluence-luna-windows.mts");
+    const directory = await mkdtemp(path.join(tmpdir(), "terra-kernel-lock-"));
+    const module = pathToFileURL(path.join(import.meta.dirname, "confluence-luna-windows.mts")).href;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", childSource, module, directory, mode], {
+      windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    const exited = once(child, "exit");
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+      await rm(directory, { recursive: true, force: true });
+    });
+    const ready = await once(child, "message", { signal: AbortSignal.timeout(8_000) });
+    assert.equal(ready[0], "ready");
+    const store = windowsLunaStore(directory);
+    const aborted = AbortSignal.timeout(100);
+    await assert.rejects(store.transaction(async () => assert.fail("contender admitted"), aborted));
+    assert.equal(aborted.aborted, true, "contention waited for cancellation");
+    const started = performance.now();
+    await assert.rejects(store.transaction(async () => assert.fail("contender admitted")), /storage is busy/);
+    assert.ok(performance.now() - started >= 1_500 && performance.now() - started < 7_000, "busy wait was bounded");
+    assert.equal(child.exitCode, null);
+    child.send("exit");
+    assert.deepEqual(await exited, [19, null]);
+    assert.equal(await store.transaction(async () => "recovered"), "recovered");
+    assert.equal((await readFile(path.join(directory, "connection.lock"))).byteLength, 0);
+  });
+}
+
+test("Windows store preserves an unexpected nonempty marker and a directory marker", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const { windowsLunaStore } = await import("./confluence-luna-windows.mts");
+  const directory = await mkdtemp(path.join(tmpdir(), "terra-foreign-marker-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const marker = path.join(directory, "connection.lock");
+  const store = windowsLunaStore(directory);
+  await writeFile(marker, "synthetic marker");
+  await assert.rejects(store.transaction(async () => assert.fail("unexpected marker admitted")), /storage is unavailable/);
+  assert.equal(await readFile(marker, "utf8"), "synthetic marker");
+  await rm(marker);
+  await mkdir(marker);
+  await assert.rejects(store.transaction(async () => assert.fail("directory marker admitted")), /storage is unavailable/);
+  assert.deepEqual(await readdir(marker), []);
 });

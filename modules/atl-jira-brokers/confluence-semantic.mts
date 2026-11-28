@@ -66,10 +66,14 @@ export interface SemanticOptions {
 
 export type SemanticBackend = "model" | "twg";
 
-// The default per runtime. Each value is set from that runtime's comparison
-// against twg (issue #1020): passed = "model", not passed or not run = "twg".
-// Both runtime model comparisons passed (issue #1020).
-export const DEFAULT_BACKEND: Readonly<Record<Runtime, SemanticBackend>> = { "claude-code": "model", codex: "model" };
+// Codex has a protected app session on Windows. Other hosts use Rovo.
+export function selectSemanticBackend(runtime: Runtime | undefined, platform: string, override?: string,
+  defaults?: Readonly<Record<Runtime, SemanticBackend>>): SemanticBackend | undefined {
+  const chosen = override?.trim();
+  if (chosen) return chosen === "model" || chosen === "twg" ? chosen : undefined;
+  if (runtime && defaults) return defaults[runtime];
+  return runtime === "claude-code" || (runtime === "codex" && platform === "win32") ? "model" : "twg";
+}
 
 export interface SemanticDeps extends TwgDeps, ModelDeps {
   defaults?: Readonly<Record<Runtime, SemanticBackend>>;
@@ -82,11 +86,11 @@ export type SemanticSearch = (query: string, limit?: number, deps?: SemanticDeps
 // a bound runtime keeps the pre-#1020 behaviour, the twg backend.
 export async function semanticSearch(query: string, limit = 25, deps: SemanticDeps = {}): Promise<Proposals> {
   const env = deps.env ?? process.env;
-  const chosen = (env.KHEREP_SEMANTIC_BACKEND ?? "").trim();
-  if (chosen && chosen !== "model" && chosen !== "twg") {
+  const chosen = env.KHEREP_SEMANTIC_BACKEND?.trim();
+  const backend = selectSemanticBackend(deps.runtime, deps.platform ?? process.platform, chosen, deps.defaults);
+  if (!backend) {
     return { titles: [], items: [], error: `semantic search did not run: KHEREP_SEMANTIC_BACKEND "${chosen}" is not one of model, twg` };
   }
-  const backend = (chosen || (deps.runtime ? (deps.defaults ?? DEFAULT_BACKEND)[deps.runtime] : "twg")) as SemanticBackend;
   if (backend === "twg") return { ...(await twgProposals(query, limit, { ...deps, env })), backend: "twg" };
   const answer = await modelProposals(query, limit, { ...deps, env });
   return { ...answer, backend: deps.runtime ? `model:${deps.runtime}` : "model" };
