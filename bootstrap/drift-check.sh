@@ -250,6 +250,14 @@ cmp_file "project/tools/confluence-semantic-pool.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-semantic-pool.mts" "$WS/tools/confluence-semantic-pool.mts"
 cmp_file "project/tools/confluence-semantic-model.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-semantic-model.mts" "$WS/tools/confluence-semantic-model.mts"
+cmp_file "project/tools/confluence-luna-http.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-http.mts" "$WS/tools/confluence-luna-http.mts"
+cmp_file "project/tools/confluence-luna-responses.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-responses.mts" "$WS/tools/confluence-luna-responses.mts"
+cmp_file "project/tools/confluence-luna-auth.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-auth.mts" "$WS/tools/confluence-luna-auth.mts"
+cmp_file "project/tools/confluence-luna-windows.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-windows.mts" "$WS/tools/confluence-luna-windows.mts"
 cmp_file "project/tools/confluence-semantic-twg.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-semantic-twg.mts" "$WS/tools/confluence-semantic-twg.mts"
 cmp_file "project/tools/confluence-page-cli.mts" \

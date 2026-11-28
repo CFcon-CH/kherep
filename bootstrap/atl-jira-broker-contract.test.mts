@@ -247,8 +247,10 @@ const confluenceBrokers = [
   { name: "atl-confluence-ccoder.mts", ownEnv: "KHEREP_ATL_CRED_FILE_CLAUDE", foreignEnv: "KHEREP_ATL_CRED_FILE_CODEX" },
 ];
 
+const SOURCE_ONLY_CONSENT = "confluence-luna-cli.mts";
 const SHARED_CONFLUENCE_MODULES = fs.readdirSync(sourceRoot)
-  .filter((name) => name.startsWith("confluence-") && name.endsWith(".mts") && !name.endsWith(".test.mts"))
+  .filter((name) => name.startsWith("confluence-") && name.endsWith(".mts") && !name.endsWith(".test.mts")
+    && name !== SOURCE_ONLY_CONSENT)
   .sort();
 
 for (const broker of confluenceBrokers) {
@@ -367,6 +369,7 @@ test("every Confluence module and broker is covered by every projection site", (
   ];
   for (const site of PROJECTION_SITES) {
     const source = fs.readFileSync(site, "utf8");
+    assert.ok(!source.includes(SOURCE_ONLY_CONSENT), `${path.basename(site)} must leave Director consent in the source checkout`);
     for (const module of projected) {
       assert.ok(source.includes(module), `${path.basename(site)} must project ${module}`);
     }

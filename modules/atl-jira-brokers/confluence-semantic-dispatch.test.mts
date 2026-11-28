@@ -34,7 +34,7 @@ function deps(over: Partial<SemanticDeps> = {}) {
   return { d, twg, child };
 }
 
-test("the committed defaults: model for Claude (passed the comparison), twg for Codex (no tool-free Luna path yet)", () => {
+test("the committed defaults: model for Claude (passed the comparison), twg for Codex (comparison pending)", () => {
   assert.deepEqual(DEFAULT_BACKEND, { "claude-code": "model", codex: "twg" });
 });
 
@@ -56,7 +56,7 @@ test("KHEREP_SEMANTIC_BACKEND overrides both ways; any other value is an error; 
   const toModel = deps({ runtime: "codex", env: { KHEREP_SEMANTIC_BACKEND: "model", KHEREP_CODEX_BIN: BIN } });
   const failed = await semanticSearch("credential", 3, toModel.d);
   assert.equal(failed.backend, "model:codex");
-  assert.equal(failed.error, "semantic search did not run: no tool-free Luna path yet (issue #1020)");
+  assert.equal(failed.error, "semantic search did not run: Luna payload approval is required for this exact public or synthetic request");
   assert.equal(toModel.twg.calls.length, 0, "a model failure never falls back to twg");
   assert.equal(toModel.child.runs.length, 0, "no codex exec starts");
   const toTwg = deps({ runtime: "claude-code", defaults: { "claude-code": "model", codex: "model" }, env: { KHEREP_SEMANTIC_BACKEND: "twg" } });
@@ -89,13 +89,13 @@ test("semanticFor binds the runtime from the entry's credential variable", async
   assert.equal(claude.child.runs[0].args[0], "-p");
   const codex = deps({ env: { KHEREP_SEMANTIC_BACKEND: "model", KHEREP_CLAUDE_BIN: BIN, KHEREP_CODEX_BIN: BIN } });
   const codexResult = await semanticFor("KHEREP_ATL_CRED_FILE_CODEX")("credential", 3, codex.d);
-  assert.deepEqual([codexResult.backend, codexResult.error, codex.child.runs.length], ["model:codex", "semantic search did not run: no tool-free Luna path yet (issue #1020)", 0]);
+  assert.deepEqual([codexResult.backend, codexResult.error, codex.child.runs.length], ["model:codex", "semantic search did not run: Luna payload approval is required for this exact public or synthetic request", 0]);
   assert.throws(() => semanticFor("SOMETHING_ELSE"), /Cannot tell the runtime/);
   const unbound = await semanticSearch("credential", 3, { ...deps().d, env: { KHEREP_SEMANTIC_BACKEND: "model" } });
   assert.equal(unbound.error, "semantic search did not run: the model backend needs the runtime of the broker entry, and none was bound");
 });
 
-test("each entry file binds its own runtime: the Claude entry spawns claude, the Codex entry codex", async () => {
+test("each entry file binds its own runtime: the Claude entry spawns claude, the Codex entry uses its Codex binding", async () => {
   const sources = await Promise.all(["atl-confluence.mts", "atl-confluence-ccoder.mts", "observation-broker.mts"]
     .map((name) => import("node:fs/promises").then((fs) => fs.readFile(path.join(import.meta.dirname, name), "utf8"))));
   assert.match(sources[0], /semanticFor\(CRED_ENV, /);
