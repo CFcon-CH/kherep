@@ -13,7 +13,7 @@ import { lunaAccessToken } from "./confluence-luna-auth.mts";
 import { codexModelError } from "./confluence-luna-http.mts";
 import { hasDuplicateKeys } from "./confluence-luna-metadata.mts";
 import { inferLuna, lunaRequest, TERRA_MODEL, type LunaTransport } from "./confluence-luna-responses.mts";
-import { windowsLunaStore } from "./confluence-luna-windows.mts";
+import { lunaPlatform, UNSUPPORTED_LUNA_STORAGE } from "./confluence-luna-platform.mts";
 import type { Runtime } from "./confluence-runtime-label.mts";
 import { buildPool, type PoolEntry } from "./confluence-semantic-pool.mts";
 import type { Proposals, SemanticPool } from "./confluence-semantic.mts";
@@ -168,7 +168,8 @@ async function codexScopeError(pool: SemanticPool, scope: CodexScope): Promise<s
 
 async function codexProposals(query: string, limit: number, deps: ModelDeps, fail: (reason: string) => Proposals): Promise<Proposals> {
   const { pool, codexScope } = deps;
-  if ((deps.platform ?? process.platform) !== "win32") return fail("Codex model ranking has no supported ChatGPT credential store on this platform (native Windows required)");
+  const platform = lunaPlatform(deps.platform);
+  if (!platform) return fail("Codex model ranking has " + UNSUPPORTED_LUNA_STORAGE);
   if (!pool || !codexScope) return fail(SCOPE_MISMATCH);
   const scopeError = await codexScopeError(pool, codexScope);
   if (scopeError) return fail(scopeError);
@@ -182,7 +183,7 @@ async function codexProposals(query: string, limit: number, deps: ModelDeps, fai
 
   const body = lunaRequest(promptFor(query, built.entries, limit), RANKING_INSTRUCTION, TERRA_MODEL);
   const pooled = now();
-  const transport = deps.luna ?? { accessToken: (signal: AbortSignal) => lunaAccessToken({ store: windowsLunaStore() }, signal) };
+  const transport = deps.luna ?? { accessToken: (signal: AbortSignal) => lunaAccessToken({ store: platform.store() }, signal) };
   try {
     const answer = await inferLuna(body, transport);
     // The Claude reader predates this direct path. Codex accepts the literal

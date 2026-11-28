@@ -178,11 +178,16 @@ export async function installFromCli(options: InstallOptions, readCatalog: Model
   }
   const result = install({ ...options, codexHome, modelCatalog });
   const platform = options.platform || process.platform;
-  if (platform === "win32" && selectSemanticBackend(process.env.KHEREP_SEMANTIC_BACKEND) === "model"
-    && await windowsLunaGrantPresence(options.homeDir) === "missing") {
+  if (selectSemanticBackend(process.env.KHEREP_SEMANTIC_BACKEND) === "model") {
     const log = options.log ?? ((line) => process.stderr.write(line + "\n"));
-    log("install: WARNING Codex Terra needs app authorization. From the Kherep source checkout, run " + CODEX_CONSENT_COMMAND
-      + ". Terra ranks the configured knowledge space using the query, candidate titles and indexed excerpts.");
+    if (platform === "win32" && await windowsLunaGrantPresence(options.homeDir) === "missing") {
+      log("install: WARNING Codex Terra needs app authorization. From the Kherep source checkout, run " + CODEX_CONSENT_COMMAND
+        + ". Terra ranks the configured knowledge space using the query, candidate titles and indexed excerpts.");
+    }
+    if (platform === "darwin") {
+      log("install: Codex Terra on macOS uses the login Keychain. For first-time setup from the Kherep source checkout, run "
+        + CODEX_CONSENT_COMMAND + ".");
+    }
   }
   return result;
 }
@@ -307,6 +312,10 @@ export function install(options: InstallOptions = {}) {
     confluenceLunaMetadata: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-metadata.mts"),
     confluenceLunaAuth: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-auth.mts"),
     confluenceLunaWindows: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-windows.mts"),
+    confluenceLunaPlatform: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-platform.mts"),
+    confluenceLunaMacos: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos.mts"),
+    confluenceLunaMacosNative: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos-native.mts"),
+    confluenceLunaMacosPipe: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos-pipe.mts"),
     confluenceSemanticTwg: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-semantic-twg.mts"),
     confluencePageCli: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-page-cli.mts"),
     confluenceSpaceIndex: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-space-index.mts"),
@@ -377,6 +386,10 @@ export function install(options: InstallOptions = {}) {
     confluenceLunaMetadata: path.join(workspace, "tools", "confluence-luna-metadata.mts"),
     confluenceLunaAuth: path.join(workspace, "tools", "confluence-luna-auth.mts"),
     confluenceLunaWindows: path.join(workspace, "tools", "confluence-luna-windows.mts"),
+    confluenceLunaPlatform: path.join(workspace, "tools", "confluence-luna-platform.mts"),
+    confluenceLunaMacos: path.join(workspace, "tools", "confluence-luna-macos.mts"),
+    confluenceLunaMacosNative: path.join(workspace, "tools", "confluence-luna-macos-native.mts"),
+    confluenceLunaMacosPipe: path.join(workspace, "tools", "confluence-luna-macos-pipe.mts"),
     confluenceSemanticTwg: path.join(workspace, "tools", "confluence-semantic-twg.mts"),
     confluencePageCli: path.join(workspace, "tools", "confluence-page-cli.mts"),
     confluenceSpaceIndex: path.join(workspace, "tools", "confluence-space-index.mts"),
@@ -551,6 +564,10 @@ export function install(options: InstallOptions = {}) {
       [sources.confluenceLunaMetadata, targets.confluenceLunaMetadata],
       [sources.confluenceLunaAuth, targets.confluenceLunaAuth],
       [sources.confluenceLunaWindows, targets.confluenceLunaWindows],
+      [sources.confluenceLunaPlatform, targets.confluenceLunaPlatform],
+      [sources.confluenceLunaMacos, targets.confluenceLunaMacos],
+      [sources.confluenceLunaMacosNative, targets.confluenceLunaMacosNative],
+      [sources.confluenceLunaMacosPipe, targets.confluenceLunaMacosPipe],
       [sources.confluenceSemanticTwg, targets.confluenceSemanticTwg],
       [sources.confluencePageCli, targets.confluencePageCli],
       [sources.confluenceSpaceIndex, targets.confluenceSpaceIndex],

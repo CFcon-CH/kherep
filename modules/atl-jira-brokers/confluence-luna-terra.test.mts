@@ -3,12 +3,33 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 
+import { LunaError } from "./confluence-luna-http.mts";
 import { probeLuna, runLunaCli } from "./confluence-luna-cli.mts";
 import { inferLuna, LUNA_MODEL, lunaRequest, TERRA_MODEL, type LunaModel } from "./confluence-luna-responses.mts";
 import { binding, body, completed, message, query, setup, sse, stream } from "./luna-responses.fixture.mts";
 
 const modelHeader = (model: string) => sse({ type: "response.metadata", headers: { "openai-model": model } });
 const ranked = message('{"ranked":[1]}');
+
+test("the default Darwin model route ranks through Terra after space validation", async () => {
+  const f = setup(() => stream(completed([ranked])));
+  const answer = await binding(query, 3, { ...f.deps, platform: "darwin" });
+  assert.equal(answer.error, undefined);
+  assert.deepEqual(answer.items?.map(item => item.id), ["2"]);
+  assert.equal(f.authorized(), 1);
+  assert.equal(f.calls.length, 2);
+  assert.equal(JSON.parse(String(f.calls[1].init.body)).model, TERRA_MODEL);
+});
+
+test("Darwin storage errors end model ranking without fallback", async () => {
+  const f = setup(() => assert.fail("POST ran"));
+  const luna = { ...f.deps.luna, accessToken: async () => {
+    throw new LunaError("Luna authorization: protected macOS storage is unavailable");
+  } };
+  const answer = await binding(query, 3, { ...f.deps, luna, platform: "darwin" });
+  assert.match(answer.error ?? "", /protected macOS storage is unavailable/);
+  assert.equal(f.calls.length, 0);
+});
 
 test("Codex verifies Terra in the account catalog without substituting Luna", async () => {
   const f = setup(() => assert.fail("POST ran"), () => Response.json({ models: [{ slug: LUNA_MODEL, visibility: "list" }] }));
@@ -68,7 +89,7 @@ test("the source CLI advertises only allowlisted probe models and rejects arbitr
   }
 });
 
-test("the native Windows CLI uses Terra by default and accepts the explicit Luna diagnostic", { skip: process.platform !== "win32" }, async (t) => {
+test("the native CLI uses Terra by default and accepts the explicit Luna diagnostic", { skip: !["win32", "darwin"].includes(process.platform) }, async (t) => {
   const log = t.mock.method(console, "log", () => {});
   for (const [args, expected] of [[["probe"], TERRA_MODEL], [["probe", "--model", LUNA_MODEL], LUNA_MODEL]] as const) {
     const f = setup(() => stream(completed([message("OK-1020")], expected)),

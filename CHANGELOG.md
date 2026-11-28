@@ -12,13 +12,13 @@ increments the minor version; every other release increments the patch version.
 ### Added
 
 - Codex defaults to Terra (`gpt-6.1-terra`) for Central Brain search on native Windows
-  (#1020), using Kherep's separate app authorization under the user's ChatGPT
+  and macOS (#1020), using Kherep's separate app authorization under the user's ChatGPT
   account. The broker verifies the site's resolved space key and ID against the
   canonical configuration before sending the query, candidate titles and
   indexed excerpts in one tool-free Responses request. The CLI and
   `related_candidates` share the route. Model selection is the default on
-  every host. Codex reports model ranking unavailable on macOS and Linux because
-  those hosts lack a supported ChatGPT credential store. Set `KHEREP_SEMANTIC_BACKEND=twg`
+  every host. Interactive macOS consent registers a dedicated helper for the
+  OS user's login Keychain. Codex reports model ranking unavailable on Linux. Set `KHEREP_SEMANTIC_BACKEND=twg`
   to use Rovo. Provider failure ends the attempt. Claude
   retains Haiku 5.5 as its default.
   Terra completed 20/20 comparison queries. The top-three relevance total

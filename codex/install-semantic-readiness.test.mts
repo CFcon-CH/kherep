@@ -78,3 +78,36 @@ test("native Windows Codex projection warns once for an absent or unusable app s
   assert.deepEqual(await project(), [], "unreadable state remains unknown");
   assert.equal(fs.readFileSync(session, "utf8"), "invalid synthetic protected snapshot");
 });
+
+test("Darwin install gives a static Terra setup hint and does not create OS account state", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-terra-mac-readiness-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const homeDir = path.join(directory, "os-account"), codexHome = path.join(directory, "codex-home");
+  const registry = path.join(directory, "synthetic-registry.json"), workspace = path.join(directory, "workspace");
+  fs.mkdirSync(homeDir);
+  fs.writeFileSync(registry, '{"mcpServers":{}}', { mode: 0o600 });
+  const code = workingTreeReader(path.resolve(import.meta.dirname, ".."));
+  const git = { head: () => "a".repeat(40), at: () => code, workingTree: () => code, assertClean() {} };
+  const saved = process.env.KHEREP_SEMANTIC_BACKEND;
+  t.after(() => {
+    if (saved === undefined) delete process.env.KHEREP_SEMANTIC_BACKEND;
+    else process.env.KHEREP_SEMANTIC_BACKEND = saved;
+  });
+  async function project(backend: string) {
+    process.env.KHEREP_SEMANTIC_BACKEND = backend;
+    const logs: string[] = [];
+    await installFromCli({
+      ...fixtureModelOptions(), modelSelectionGit: git, platform: "darwin",
+      homeDir, codexHome, workspace, claudeRegistryFile: registry,
+      claudeConfigDir: path.join(directory, "empty-claude"), nodePath: process.execPath,
+      skipPluginRegistration: true, resolveRegistryRuntime: () => ({}), log: line => logs.push(line),
+      controlPlaneOutbox: path.join(directory, "outbox"),
+    }, async () => assert.fail("test attempted catalog access"));
+    assert.deepEqual(fs.readdirSync(homeDir), []);
+    return logs.filter(line => /Codex Terra.*macOS/.test(line));
+  }
+  const model = await project("model");
+  assert.equal(model.length, 1);
+  assert.match(model[0], /Keychain.*consent/);
+  assert.deepEqual(await project("twg"), []);
+});
