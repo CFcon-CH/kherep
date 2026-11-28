@@ -29,7 +29,6 @@ export interface LunaCompletion {
   inputTokens: number | null;
   outputTokens: number | null;
 }
-
 type LunaResponse = LunaCompletion & { streamType: "event-stream" | "headerless-event-stream"; reasoningParts: number };
 
 const number = (value: unknown): number | null =>
@@ -73,7 +72,6 @@ const NONTERMINAL = new Set([
   "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done",
   "response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
 ]);
-
 const ITEM_EVENTS = new Set(["response.output_item.added", "response.output_item.done"]);
 const PART_EVENTS = new Set(["response.content_part.added", "response.content_part.done"]);
 const KNOWN_UNSUPPORTED = new Set([
