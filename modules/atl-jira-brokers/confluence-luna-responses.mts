@@ -1,7 +1,10 @@
-import { checkLunaHttp, LunaError, lunaFetch, readLunaJson, record, safeLunaCode, withLunaDeadline } from "./confluence-luna-http.mts";
+import { checkLunaHttp, LunaError, lunaFetch, record, safeLunaCode, verifyLunaCatalog, withLunaDeadline } from "./confluence-luna-http.mts";
 import { acceptLunaMetadata, hasDuplicateKeys, observeLifecycleId, requireBoundResponseId, type LunaStreamIdentity } from "./confluence-luna-metadata.mts";
 
 export const LUNA_MODEL = "gpt-6-luna";
+export const TERRA_MODEL = "gpt-6.1-terra";
+export type LunaModel = typeof LUNA_MODEL | typeof TERRA_MODEL;
+export const isLunaModel = (model: unknown): model is LunaModel => model === LUNA_MODEL || model === TERRA_MODEL;
 export const LUNA_RESOURCE = "https://api.openai.com/v1";
 const MAX_BODY = 64 * 1024;
 const MAX_STREAM = 512 * 1024;
@@ -13,15 +16,16 @@ export interface LunaTransport {
   timeoutMs?: number;
 }
 
-export function lunaRequest(content: string, instruction?: string): string {
+export function lunaRequest(content: string, instruction?: string, model: LunaModel = LUNA_MODEL): string {
+  if (!isLunaModel(model)) throw new LunaError("Luna inference: unsupported model");
   const input = instruction ? [{ role: "developer", content: instruction }, { role: "user", content }]
     : [{ role: "user", content }];
-  return JSON.stringify({ model: LUNA_MODEL, input, store: false, stream: true });
+  return JSON.stringify({ model, input, store: false, stream: true });
 }
 
 export interface LunaCompletion {
   text: string;
-  model: typeof LUNA_MODEL;
+  model: LunaModel;
   inputTokens: number | null;
   outputTokens: number | null;
 }
@@ -37,14 +41,14 @@ function readOutputText(raw: unknown): string | undefined {
   return part.type === "output_text" && typeof part.text === "string" ? part.text : undefined;
 }
 
-function complete(event: Record<string, unknown>, identity: LunaStreamIdentity): LunaCompletion {
+function complete(event: Record<string, unknown>, identity: LunaStreamIdentity, model: LunaModel): LunaCompletion {
   const response = record(event.response);
   requireBoundResponseId(identity, response.id);
   if (response.status !== "completed" || (response.error !== undefined && response.error !== null)
     || (response.incomplete_details !== undefined && response.incomplete_details !== null)) {
     throw new LunaError("Luna inference: invalid completion status");
   }
-  if (response.model !== LUNA_MODEL) throw new LunaError("Luna inference: unexpected response model");
+  if (response.model !== model) throw new LunaError("Luna inference: unexpected response model");
   if (!Array.isArray(response.output)) throw new LunaError("Luna inference: missing completed output");
   let text: string | undefined;
   for (const raw of response.output) {
@@ -59,7 +63,7 @@ function complete(event: Record<string, unknown>, identity: LunaStreamIdentity):
   }
   if (!text || Buffer.byteLength(text) > MAX_ANSWER) throw new LunaError("Luna inference: invalid output size");
   const usage = record(response.usage);
-  return { text, model: LUNA_MODEL, inputTokens: number(usage.input_tokens), outputTokens: number(usage.output_tokens) };
+  return { text, model, inputTokens: number(usage.input_tokens), outputTokens: number(usage.output_tokens) };
 }
 
 const LIFECYCLE_EVENTS = new Set(["response.created", "response.in_progress", "response.queued"]);
@@ -97,7 +101,7 @@ function permittedItem(item: Record<string, unknown>): boolean {
     && item.content.every((part) => readOutputText(part) !== undefined));
 }
 
-function responseEvent(data: string[], name: string, ordinal: number, identity: LunaStreamIdentity): LunaCompletion | "reasoning-part" | undefined {
+function responseEvent(data: string[], name: string, ordinal: number, identity: LunaStreamIdentity, model: LunaModel): LunaCompletion | "reasoning-part" | undefined {
   const payload = data.join("\n");
   let event: Record<string, unknown>;
   try {
@@ -109,13 +113,14 @@ function responseEvent(data: string[], name: string, ordinal: number, identity: 
   if (typeof type !== "string" || (name && name !== type) || hasDuplicateKeys(payload)) {
     throw new LunaError("Luna inference: malformed stream event");
   }
-  if (type === "response.completed") return complete(event, identity);
+  if (type === "response.completed") return complete(event, identity, model);
   if (type === "response.failed" || type === "response.incomplete" || type === "error") {
     throw new LunaError(`Luna inference: ${type}${safeLunaCode(event.code ?? record(record(event.response).error).code)}`);
   }
   if (type.startsWith("response.refusal.")) throw new LunaError("Luna inference: refusal");
   if (LIFECYCLE_EVENTS.has(type)) {
-    const { id, output } = record(event.response);
+    const { id, output, model: echoedModel } = record(event.response);
+    if (echoedModel !== undefined && echoedModel !== model) throw new LunaError("Luna inference: unexpected response model");
     observeLifecycleId(identity, id);
     if (output !== undefined && (!Array.isArray(output) || output.some((item) => !permittedItem(record(item))))) {
       throw new LunaError(`Luna inference: unsupported lifecycle output (event=${type}, ordinal=${ordinal})`);
@@ -123,7 +128,7 @@ function responseEvent(data: string[], name: string, ordinal: number, identity: 
     return;
   }
   if (NONTERMINAL.has(type)) return;
-  if (type === "response.metadata" && acceptLunaMetadata(event, LUNA_MODEL, identity)) return;
+  if (type === "response.metadata" && acceptLunaMetadata(event, model, identity)) return;
   let detail = "", label = type.startsWith("response.") ? "response-extension" : "unknown";
   if (ITEM_EVENTS.has(type)) {
     const item = record(event.item);
@@ -152,7 +157,12 @@ function streamType(response: Response): "event-stream" | "missing" | "json" | "
   return "other";
 }
 
-async function readCompletion(response: Response, signal: AbortSignal): Promise<LunaResponse> {
+async function readCompletion(response: Response, signal: AbortSignal, model: LunaModel): Promise<LunaResponse> {
+  const echoedModel = response.headers.get("openai-model");
+  if (echoedModel !== null && echoedModel !== model) {
+    void response.body?.cancel().catch(() => {});
+    throw new LunaError("Luna inference: unexpected response model");
+  }
   const type = streamType(response);
   if ((type !== "event-stream" && type !== "missing") || !response.body) {
     void response.body?.cancel().catch(() => {});
@@ -187,7 +197,7 @@ async function readCompletion(response: Response, signal: AbortSignal): Promise<
         skipLf = offset === chunk.length && found[0] === "\r";
         if (!line) {
           if (lines.length) {
-            const result = responseEvent(lines, name, ++ordinal, identity);
+            const result = responseEvent(lines, name, ++ordinal, identity, model);
             if (result === "reasoning-part") reasoningParts++;
             else if (result) {
               return { ...result, streamType: type === "missing" ? "headerless-event-stream" : "event-stream", reasoningParts };
@@ -216,35 +226,27 @@ async function readCompletion(response: Response, signal: AbortSignal): Promise<
   }
 }
 
-async function verifyCatalog(fetcher: typeof fetch, headers: Record<string, string>, signal: AbortSignal): Promise<void> {
-  const phase = "Luna catalog";
-  const list = await lunaFetch(fetcher, `${LUNA_RESOURCE}/models`, { headers, signal }, phase);
-  await checkLunaHttp(list, phase);
-  const catalog = record(await readLunaJson(list, 1024 * 1024, "Luna catalog: invalid model catalog"));
-  if (!Array.isArray(catalog.models) || !catalog.models.every((item) => {
-    const model = record(item);
-    return typeof model.slug === "string" && model.slug.length > 0 && typeof model.visibility === "string";
-  })) throw new LunaError("Luna catalog: invalid model catalog");
-  if (!catalog.models.some((item) => record(item).slug === LUNA_MODEL && record(item).visibility === "list")) {
-    throw new LunaError("Luna catalog: model is unavailable for this account");
-  }
-}
-
-// Constructed by lunaRequest after approval of these exact bytes, or from the
-// fixed probe input. A modeled failure is final for this attempt.
 export async function inferLuna(body: string, transport: LunaTransport): Promise<LunaResponse> {
   if (Buffer.byteLength(body) > MAX_BODY) throw new LunaError("Luna inference: request size limit");
+  let payload: Record<string, unknown>;
+  try { payload = record(JSON.parse(body)); } catch { throw new LunaError("Luna inference: invalid request"); }
+  const { model, input } = payload;
+  if (!isLunaModel(model)) throw new LunaError("Luna inference: unsupported model");
+  const content = Array.isArray(input) ? record(input.at(-1)).content : undefined;
+  const instruction = Array.isArray(input) && input.length === 2 ? record(input[0]).content : undefined;
+  if (typeof content !== "string" || (instruction !== undefined && typeof instruction !== "string")
+    || body !== lunaRequest(content, instruction, model)) throw new LunaError("Luna inference: invalid request");
   const fetcher = transport.fetch ?? fetch;
   return withLunaDeadline(transport.timeoutMs ?? 44_000, "Luna request timed out", async (signal) => {
     const token = await transport.accessToken(signal);
     signal.throwIfAborted();
     const headers = { authorization: `Bearer ${token}` };
-    await verifyCatalog(fetcher, headers, signal);
+    await verifyLunaCatalog(fetcher, `${LUNA_RESOURCE}/models`, model, headers, signal);
     signal.throwIfAborted();
     const response = await lunaFetch(fetcher, `${LUNA_RESOURCE}/responses`, {
       method: "POST", headers: { ...headers, accept: "text/event-stream", "content-type": "application/json" }, body, signal,
     }, "Luna inference");
     await checkLunaHttp(response, "Luna inference");
-    return readCompletion(response, signal);
+    return readCompletion(response, signal, model);
   });
 }

@@ -17,6 +17,10 @@ export function safeLunaCode(value: unknown): string {
   return typeof value === "string" && SAFE_CODES.has(value) ? ` (${value})` : "";
 }
 
+export function codexModelError(error: unknown, fallback: string): string {
+  return error instanceof LunaError ? error.message.replace(/^Luna /, "Codex ") : fallback;
+}
+
 export async function checkLunaHttp(response: Response, phase: string): Promise<void> {
   if (response.ok) return;
   const json = record(await readLunaJson(response, 16 * 1024, "").catch(() => null));
@@ -72,5 +76,18 @@ export async function readLunaJson(response: Response, maxBytes: number, reason:
   } finally {
     void reader.cancel().catch(() => {});
     reader.releaseLock();
+  }
+}
+export async function verifyLunaCatalog(fetcher: typeof fetch, url: string, model: string, headers: Record<string, string>, signal: AbortSignal): Promise<void> {
+  const phase = "Luna catalog";
+  const list = await lunaFetch(fetcher, url, { headers, signal }, phase);
+  await checkLunaHttp(list, phase);
+  const catalog = record(await readLunaJson(list, 1024 * 1024, "Luna catalog: invalid model catalog"));
+  if (!Array.isArray(catalog.models) || !catalog.models.every((item) => {
+    const entry = record(item);
+    return typeof entry.slug === "string" && entry.slug.length > 0 && typeof entry.visibility === "string";
+  })) throw new LunaError("Luna catalog: invalid model catalog");
+  if (!catalog.models.some((item) => record(item).slug === model && record(item).visibility === "list")) {
+    throw new LunaError("Luna catalog: model is unavailable for this account");
   }
 }

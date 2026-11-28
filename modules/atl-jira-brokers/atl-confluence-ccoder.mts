@@ -28,7 +28,7 @@ import {
 import { cmdLabels, ensureRuntimeLabel } from "./confluence-label-cli.mts";
 import { cmdList } from "./confluence-list-cli.mts";
 import { requireResolvableAnchors } from "./confluence-related.mts";
-import { semanticFor } from "./confluence-semantic.mts";
+import { semanticFor, type SemanticIO } from "./confluence-semantic.mts";
 import { createSession } from "./confluence-session.mts";
 import { bodyOf, cmdDelete, cmdGet, cmdPurge, cmdSelftest, cmdUpdate, printPage, UNKNOWN } from "./confluence-page-cli.mts";
 
@@ -44,7 +44,7 @@ export type CliContext = NeighbourCliContext;
 
 // credEnv is omitted on purpose: which credential variable this CLI reads is
 // not injectable, or a caller could point the Claude broker at the Codex file.
-export type Injected = Partial<Omit<CliContext, "credEnv">>;
+export type Injected = Partial<Omit<CliContext, "credEnv">> & { semanticIO?: SemanticIO };
 
 export type Args = Record<string, string | undefined>;
 
@@ -156,7 +156,7 @@ export async function runCli(argv: string[], injected: Injected = {}): Promise<n
     log: injected.log ?? ((line) => console.log(line)),
     logError: injected.logError ?? ((line) => console.error(line)),
     now: injected.now ?? (() => Date.now()),
-    semantic: injected.semantic ?? semanticFor(CRED_ENV, injected.env ?? process.env),
+    semantic: injected.semantic ?? semanticFor(CRED_ENV, injected.env, { io: injected.semanticIO }),
     writeOut: injected.writeOut ?? ((chunk) => { process.stdout.write(chunk); }),
     // Fresh per run. That binding is what makes the token cache safe.
     session: {},

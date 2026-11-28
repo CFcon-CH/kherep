@@ -4,8 +4,8 @@ import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import { authorizeLuna, lunaAccessToken, type LunaCallback } from "./confluence-luna-auth.mts";
-import { LunaError } from "./confluence-luna-http.mts";
-import { inferLuna, lunaRequest, type LunaTransport } from "./confluence-luna-responses.mts";
+import { codexModelError, LunaError } from "./confluence-luna-http.mts";
+import { inferLuna, isLunaModel, LUNA_MODEL, lunaRequest, TERRA_MODEL, type LunaModel, type LunaTransport } from "./confluence-luna-responses.mts";
 import { openLunaBrowser, windowsLunaStore } from "./confluence-luna-windows.mts";
 
 const callbackPath = "/auth/callback";
@@ -63,11 +63,11 @@ export const loopbackCallback = (openBrowser = openLunaBrowser): LunaCallback =>
   }
 };
 
-const USAGE = "Usage: node modules/atl-jira-brokers/confluence-luna-cli.mts consent|probe";
+const USAGE = `Usage: node modules/atl-jira-brokers/confluence-luna-cli.mts consent | probe [--model ${LUNA_MODEL}|${TERRA_MODEL}]`;
 const SENTINEL = "OK-1020";
 
-export async function probeLuna(transport: LunaTransport, now = Date.now) {
-  const body = lunaRequest("Reply with exactly OK-1020.");
+export async function probeLuna(transport: LunaTransport, now = Date.now, model: LunaModel = TERRA_MODEL) {
+  const body = lunaRequest(`Reply with exactly ${SENTINEL}.`, undefined, model);
   const started = now();
   const completion = await inferLuna(body, transport);
   return {
@@ -78,33 +78,38 @@ export async function probeLuna(transport: LunaTransport, now = Date.now) {
   };
 }
 
-export async function runLunaCli(args: string[]): Promise<number> {
+export async function runLunaCli(args: string[], probe = probeLuna): Promise<number> {
   if (args.length === 1 && args[0] === "--help") {
     console.log(USAGE);
     return 0;
   }
-  if (args.length !== 1 || (args[0] !== "consent" && args[0] !== "probe")) {
+  const [command, flag, selection] = args;
+  const consent = command === "consent" && args.length === 1;
+  let probeModel: LunaModel | undefined;
+  if (command === "probe" && args.length === 1) probeModel = TERRA_MODEL;
+  if (command === "probe" && args.length === 3 && flag === "--model" && isLunaModel(selection)) probeModel = selection;
+  if (!consent && !probeModel) {
     console.error(USAGE);
     return 2;
   }
   if (process.platform !== "win32") {
-    console.error("Luna authorization: Windows protected storage is required");
+    console.error("Codex authorization: Windows protected storage is required");
     return 1;
   }
   const store = windowsLunaStore();
   try {
-    if (args[0] === "consent") {
+    if (consent) {
       if (!process.stdin.isTTY || !process.stdout.isTTY) throw new LunaError("Luna authorization: Director consent requires an interactive terminal");
       console.log("Continue with ChatGPT in your browser and select the account and workspace for Kherep.");
       await authorizeLuna({ store, callback: loopbackCallback() });
-      console.log("Luna authorization: granted and stored for this Windows account.");
+      console.log("Codex authorization: granted and stored for this Windows account.");
       return 0;
     }
-    const result = await probeLuna({ accessToken: (signal) => lunaAccessToken({ store }, signal) });
+    const result = await probe({ accessToken: (signal) => lunaAccessToken({ store }, signal) }, Date.now, probeModel);
     console.log(JSON.stringify(result));
     return result.status === "pass" ? 0 : 1;
   } catch (error) {
-    console.error(error instanceof LunaError ? error.message : "Luna command failed");
+    console.error(codexModelError(error, "Codex model command failed"));
     return 1;
   }
 }

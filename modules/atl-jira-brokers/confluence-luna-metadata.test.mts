@@ -4,9 +4,9 @@ import test from "node:test";
 import { probeLuna } from "./confluence-luna-cli.mts";
 import { binding, completed, delta, message, query, setup, sse, stream } from "./luna-responses.fixture.mts";
 
-const modelHeader = sse({ type: "response.metadata", headers: { "openai-model": "gpt-6-luna" } });
+const modelHeader = sse({ type: "response.metadata", headers: { "openai-model": "gpt-6.1-terra" } });
 
-test("model-only metadata for Luna is accepted before a validated completion", async () => {
+test("model-only metadata for Terra is accepted before a validated completion", async () => {
   const f = setup(() => stream(delta("OK-1020").repeat(8) + modelHeader + completed([message("OK-1020")])));
   assert.equal((await probeLuna(f.deps.luna)).status, "pass");
   assert.equal(f.calls.length, 2);
@@ -23,7 +23,7 @@ const advisory = moderation({
   opaque_score: 0, another_label: "final_answer_moderation", unknown_fields: null,
 });
 
-test("Luna accepts bound advisory moderation before releasing exactly one ranked assistant text", async () => {
+test("Terra accepts bound advisory moderation before releasing exactly one ranked assistant text", async () => {
   const start = lifecycle() + vendorEvent(advisory) + lifecycle(responseId, "response.in_progress");
   const f = setup(() => stream(start + delta('{"ranked":[999]}') + completed([message('{"ranked":[1]}')], undefined, responseId)));
   const result = await binding(query, 3, f.deps);
@@ -74,7 +74,7 @@ for (const [label, metadata, sequence] of [
   ["empty metadata", {}, 0],
   ["empty verification recommendations", { openai_verification_recommendation: [] }, 2],
 ] as const) {
-  test(`Luna accepts ${label} bound to the same lifecycle and completed response`, async () => {
+  test(`Terra accepts ${label} bound to the same lifecycle and completed response`, async () => {
     const events = modelHeader + lifecycle() + vendorEvent(metadata, { sequence_number: sequence });
     const output = [{ ...message("OK-1020"), id: "msg_synthetic" }, { type: "reasoning", id: "rs_synthetic" }];
     const f = setup(() => stream(events + completed(output, undefined, responseId)));
@@ -93,7 +93,7 @@ test("vendor metadata rejects policy signals, unsupported shapes and invalid bin
     ["local shell tool call", nested({ type: "local_shell_call" })], ["additional tools", nested({ type: "additional_tools" })],
     ["moderation with unknown sibling", vendorEvent({ ...advisory, unknown: [] })],
     ["moderation with recommendations", vendorEvent({ ...advisory, openai_verification_recommendation: [] })],
-    ["moderation with headers", vendorEvent(advisory, { headers: { "openai-model": "gpt-6-luna" } })],
+    ["moderation with headers", vendorEvent(advisory, { headers: { "openai-model": "gpt-6.1-terra" } })],
     ["moderation with wrong response ID", vendorEvent(advisory, { response_id: "SECRET-RESPONSE" })],
     ["guardian", vendorEvent({ guardian: { item_id: "SECRET-ITEM", requires_review: true } })],
     ["nested safety buffering", vendorEvent({ type: "safety_buffering" })],
@@ -118,7 +118,7 @@ test("vendor metadata rejects policy signals, unsupported shapes and invalid bin
     const f = setup(() => stream(lifecycle() + event + completed([message('{"ranked":[1]}')], undefined, responseId)));
     const result = await binding(query, 3, f.deps);
     assert.equal(result.error,
-      "semantic search did not run: Luna inference: unsupported output event (event=response-extension, ordinal=2)", label);
+      "semantic search did not run: Codex inference: unsupported output event (event=response-extension, ordinal=2)", label);
     assert.deepEqual(result.items, [], label);
     assert.equal(f.calls.length, 2, label);
   }
@@ -180,7 +180,7 @@ for (const [label, duplicate] of [
 }
 
 test("metadata rejects wrong models, malformed headers and additional fields", async () => {
-  const expected = { "openai-model": "gpt-6-luna" };
+  const expected = { "openai-model": "gpt-6.1-terra" };
   for (const [label, fields] of [
     ["missing headers", {}],
     ["null headers", { headers: null }],
@@ -196,15 +196,15 @@ test("metadata rejects wrong models, malformed headers and additional fields", a
     const f = setup(() => stream(event + completed([message('{"ranked":[1]}')])));
     const result = await binding(query, 3, f.deps);
     assert.equal(result.error,
-      "semantic search did not run: Luna inference: unsupported output event (event=response-extension, ordinal=1)", label);
+      "semantic search did not run: Codex inference: unsupported output event (event=response-extension, ordinal=1)", label);
     assert.deepEqual(result.items, [], label);
     assert.equal(f.calls.length, 2, label);
   }
 });
 
 for (const [key, raw] of [
-  ["headers", '{"type":"response.metadata","headers":{"openai-account":"SECRET-ACCOUNT"},"headers":{"openai-model":"gpt-6-luna"}}'],
-  ["openai-model", '{"type":"response.metadata","headers":{"openai-model":"SECRET-MODEL","openai-model":"gpt-6-luna"}}'],
+  ["headers", '{"type":"response.metadata","headers":{"openai-account":"SECRET-ACCOUNT"},"headers":{"openai-model":"gpt-6.1-terra"}}'],
+  ["openai-model", '{"type":"response.metadata","headers":{"openai-model":"SECRET-MODEL","openai-model":"gpt-6.1-terra"}}'],
 ] as const) {
   test(`metadata rejects a duplicate ${key} key before clean completion`, async () => {
     const event = `event: response.metadata\r\ndata: ${raw}\r\n\r\n`;
@@ -223,7 +223,7 @@ for (const [label, eventFor] of [
   test(`${label} rejects unsafe assistant content before a clean completion`, async () => {
     const normal = message('{"ranked":[1]}');
     for (const [content, error] of [
-      [[...normal.content, { type: "refusal", refusal: "SECRET-REFUSAL" }], /Luna inference: refusal$/],
+      [[...normal.content, { type: "refusal", refusal: "SECRET-REFUSAL" }], /Codex inference: refusal$/],
       [[{ type: "function_call", name: "SECRET-CALL" }], /unsupported (lifecycle output|output event)/],
       [[{ type: "SECRET-OTHER", text: "SECRET-TEXT" }], /unsupported (lifecycle output|output event)/],
       [[{ type: "output_text", text: { value: "SECRET-TEXT" } }], /unsupported (lifecycle output|output event)/],

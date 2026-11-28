@@ -33,7 +33,7 @@ test("buildPool: titles first, body hits after, excerpts attached, unknown ids d
     { content: { id: "999", title: "Other space" }, excerpt: "x" },
     { content: { id: "1", title: "Development" }, excerpt: "shelf" },
   ] });
-  const built = await buildPool("credential rotation", { session: s, spaceKey: "KB", pages: PAGES });
+  const built = await buildPool("credential rotation", { session: s, spaceKey: "KB", spaceId: "10", pages: PAGES });
   assert.ok("entries" in built);
   assert.deepEqual(built.entries.map((e) => e.id), ["2", "3", "4"]);
   assert.equal(built.entries[1].excerpt, "the credential expired");
@@ -44,22 +44,22 @@ test("buildPool: titles first, body hits after, excerpts attached, unknown ids d
 test("buildPool caps the pool at 65 rows", async () => {
   const many = indexOf(Array.from({ length: 120 }, (_, i): [string, string] => [String(i + 10), `credential note ${i}`]));
   const body = { results: Array.from({ length: 25 }, (_, i) => ({ content: { id: String(i + 100), title: "x" }, excerpt: "" })) };
-  const built = await buildPool("credential", { session: session(body).session, spaceKey: "KB", pages: many });
+  const built = await buildPool("credential", { session: session(body).session, spaceKey: "KB", spaceId: "10", pages: many });
   assert.ok("entries" in built);
   assert.equal(built.entries.length, POOL_CAP);
 });
 
 test("buildPool: a refused or unreadable CQL request fails the call", async () => {
   for (const status of [403, 500]) {
-    const built = await buildPool("credential", { session: refusing(status), spaceKey: "KB", pages: PAGES });
+    const built = await buildPool("credential", { session: refusing(status), spaceKey: "KB", spaceId: "10", pages: PAGES });
     assert.deepEqual(built, { error: `the candidate text search failed with HTTP ${status}` });
   }
-  const odd = await buildPool("credential", { session: session({ nothing: true }).session, spaceKey: "KB", pages: PAGES });
+  const odd = await buildPool("credential", { session: session({ nothing: true }).session, spaceKey: "KB", spaceId: "10", pages: PAGES });
   assert.deepEqual(odd, { error: "the candidate text search returned an unreadable result" });
 });
 
 test("buildPool: a query without a searchable word sends no request", async () => {
   const { session: s, specs } = session();
-  assert.deepEqual(await buildPool("the and of", { session: s, spaceKey: "KB", pages: PAGES }), { error: "the query has no searchable word" });
+  assert.deepEqual(await buildPool("the and of", { session: s, spaceKey: "KB", spaceId: "10", pages: PAGES }), { error: "the query has no searchable word" });
   assert.equal(specs.length, 0);
 });

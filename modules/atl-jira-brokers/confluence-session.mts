@@ -56,6 +56,7 @@ export interface SessionCache {
   token?: string;
   tokenExpiresAt?: number;
   cloudId?: string;
+  cloudOrigin?: string;
 }
 
 export interface ConfluenceContext {
@@ -147,18 +148,22 @@ async function accessToken(ctx: ConfluenceContext): Promise<string> {
 }
 
 // cloudId is not a secret: tenant_info is served without a header.
-export async function cloudId(ctx: ConfluenceContext): Promise<string> {
-  if (ctx.session.cloudId) return ctx.session.cloudId;
-  const response = await ctx.fetch(`${siteOrigin(ctx.env)}/_edge/tenant_info`);
+export async function cloudId(ctx: ConfluenceContext, origin = siteOrigin(ctx.env)): Promise<string> {
+  if (ctx.session.cloudId && ctx.session.cloudOrigin === origin) return ctx.session.cloudId;
+  const response = await ctx.fetch(`${origin}/_edge/tenant_info`);
   if (!response.ok) throw new ConfluenceError(`tenant_info failed: HTTP ${response.status}`);
   const { cloudId: id } = await response.json() as { cloudId?: string };
   if (!id) throw new ConfluenceError("tenant_info returned no cloudId.");
   ctx.session.cloudId = id;
+  ctx.session.cloudOrigin = origin;
   return id;
 }
 
 export function createSession(ctx: ConfluenceContext): ConfluenceSession {
+  const siteBinding = { [SITE_ENV]: ctx.env[SITE_ENV] };
+  const origin = () => siteOrigin(siteBinding);
   return {
+    get origin() { return origin(); },
     async request(spec: RequestSpec): Promise<ConfluenceResponse> {
       const token = await accessToken(ctx);
       const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json" };
@@ -168,7 +173,7 @@ export function createSession(ctx: ConfluenceContext): ConfluenceSession {
         headers["Content-Type"] = "application/json";
         headers["Content-Length"] = String(body.length);
       }
-      const response = await ctx.fetch(`${API_BASE}/${await cloudId(ctx)}${spec.path}`, {
+      const response = await ctx.fetch(`${API_BASE}/${await cloudId(ctx, origin())}${spec.path}`, {
         method: spec.method, headers, body,
       });
       const text = await response.text();
