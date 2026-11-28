@@ -105,14 +105,20 @@ for (const backend of [undefined, "model"]) {
   });
 }
 
-test("the real Codex CLI defaults to model but has no supported credential store on macOS and Linux", async (t) => {
-  for (const platform of ["darwin", "linux"]) {
-    const f = harness(t, { platform, scope: null });
-    assert.equal(await f.run(), 2, f.errors.join("\n"));
-    assert.match(f.errors[0], /no supported ChatGPT credential store/);
-    assert.deepEqual(f.providerCalls(), []);
-    assert.ok(!f.calls.some(call => call.endsWith("/search")));
-  }
+test("the real Codex CLI and observation tool default to Terra on macOS", async t => {
+  const f = harness(t, { platform: "darwin", publishing: true });
+  assert.equal(await f.run(), 0, f.errors.join("\n"));
+  assert.equal((await f.candidates()).isError, false);
+  assert.deepEqual(f.providerCalls(), ["app-auth", "app-catalog", "app-inference", "app-auth", "app-catalog", "app-inference"]);
+  assert.ok(f.output.includes("status: hit"));
+});
+
+test("the real Codex CLI defaults to model but has no supported credential store on Linux", async t => {
+  const f = harness(t, { platform: "linux", scope: null });
+  assert.equal(await f.run(), 2, f.errors.join("\n"));
+  assert.match(f.errors[0], /no supported ChatGPT credential store/);
+  assert.deepEqual(f.providerCalls(), []);
+  assert.ok(!f.calls.some(call => call.endsWith("/search")));
 });
 
 test("explicit twg uses only the existing backend with no trusted scope file or Windows requirement", async (t) => {
@@ -178,12 +184,10 @@ test("Codex search refuses missing app authorization or malformed ranking withou
   }
 });
 
-test("the real observation candidate tool makes no ranking provider call on macOS or Linux by default", async (t) => {
-  for (const platform of ["darwin", "linux"]) {
-    const f = harness(t, { platform, publishing: true });
-    assert.deepEqual(await f.candidates(), { text: "OBS-CANDIDATES: failed related-unavailable", isError: true });
-    assert.deepEqual(f.providerCalls(), []);
-  }
+test("the real observation candidate tool makes no ranking provider call on Linux by default", async t => {
+  const f = harness(t, { platform: "linux", publishing: true });
+  assert.deepEqual(await f.candidates(), { text: "OBS-CANDIDATES: failed related-unavailable", isError: true });
+  assert.deepEqual(f.providerCalls(), []);
 });
 
 test("real observation candidate search uses the same Terra route and refuses wrong space IDs", async (t) => {

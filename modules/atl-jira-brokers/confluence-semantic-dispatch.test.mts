@@ -39,7 +39,7 @@ test("Codex defaults to the model on every platform", async () => {
     const run = deps({ runtime: "codex", platform });
     const result = await semanticSearch("credential", 3, run.d);
     assert.equal(result.backend, "model:codex", platform);
-    assert.match(result.error ?? "", platform === "win32" ? /configured knowledge space/ : /no supported ChatGPT credential store/);
+    assert.match(result.error ?? "", platform === "linux" ? /no supported ChatGPT credential store/ : /configured knowledge space/);
     assert.equal(run.twg.calls.length + run.child.runs.length, 0, platform);
   }
 });

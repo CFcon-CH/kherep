@@ -145,3 +145,48 @@ test('the exact public predecessor upgrades to Terra without touching config or 
     installObservationPublisher({ codexHome: f.home, workspace: f.workspace });
     assert.deepEqual(snapshot(f.root), after);
 });
+
+const macBase = '7731b040834d632bff0e0505f205c33fe0f1cfcd';
+const hasMacBase = (() => { try { git('cat-file', '-e', `${macBase}^{commit}`); return true; } catch { return false; } })();
+
+test('the exact Windows Terra closure upgrades to macOS with rollback and drift refusal', { skip: !hasMacBase && 'no predecessor history' }, t => {
+    const f = fixture(t, OBSERVATION_TOOLS, false);
+    const manifest = JSON.parse(source('codex/parity/observation-terra-macos-predecessor.json')) as { revision: string; sha256: Record<string, string> };
+    assert.equal(manifest.revision, macBase);
+    const oldFiles = new Set<string>();
+    const queue = ['observation-stdio.mts'];
+    const rows: Record<string, string> = {};
+    const tools = path.join(f.workspace, 'tools');
+    while (queue.length) {
+        const name = queue.shift()!;
+        if (oldFiles.has(name)) continue;
+        oldFiles.add(name);
+        const relative = 'modules/atl-jira-brokers/' + name;
+        const bytes = git('show', macBase + ':' + relative);
+        for (const [, spec] of bytes.matchAll(/(?:from\s*|import\s*)['"]\.\/([^'"]+\.mts)['"]/g)) queue.push(spec);
+        if (bytes === source(relative)) continue;
+        rows[relative] = createHash('sha256').update(bytes).digest('hex');
+        fs.writeFileSync(path.join(tools, name), bytes);
+    }
+    assert.deepEqual(manifest.sha256, rows);
+    const newFiles = fs.readdirSync(tools).filter(name => name === 'confluence-luna-platform.mts' || name.startsWith('confluence-luna-macos'));
+    assert.ok(newFiles.includes('confluence-luna-platform.mts') && newFiles.includes('confluence-luna-macos.mts'));
+    for (const name of newFiles) fs.unlinkSync(path.join(tools, name));
+    const beforeConfig = fs.readFileSync(f.config);
+    const before = snapshot(f.root);
+    const options = { codexHome: f.home, workspace: f.workspace };
+    const edited = path.join(tools, 'confluence-semantic-model.mts');
+    const predecessor = fs.readFileSync(edited);
+    fs.appendFileSync(edited, '\n// foreign change\n');
+    assert.throws(() => installObservationPublisher(options), /observation-broker-drift/);
+    assert.deepEqual(fs.readFileSync(f.config), beforeConfig);
+    fs.writeFileSync(edited, predecessor);
+    assert.throws(() => installObservationPublisher({ ...options, afterWrite() {
+        if (newFiles.every(name => fs.existsSync(path.join(tools, name)))) throw new Error('synthetic failure after helper closure copy');
+    } }), /rolled-back/);
+    assert.deepEqual(snapshot(f.root), before);
+    const result = installObservationPublisher(options);
+    assert.equal(result.receipt.installedHashesMatch, true);
+    for (const name of newFiles) assert.equal(fs.readFileSync(path.join(tools, name), 'utf8'), source('modules/atl-jira-brokers/' + name));
+    assert.deepEqual(fs.readFileSync(f.config), beforeConfig);
+});

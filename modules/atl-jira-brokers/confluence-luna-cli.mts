@@ -6,13 +6,14 @@ import { pathToFileURL } from "node:url";
 import { authorizeLuna, lunaAccessToken, type LunaCallback } from "./confluence-luna-auth.mts";
 import { codexModelError, LunaError } from "./confluence-luna-http.mts";
 import { inferLuna, isLunaModel, LUNA_MODEL, lunaRequest, TERRA_MODEL, type LunaModel, type LunaTransport } from "./confluence-luna-responses.mts";
-import { openLunaBrowser, windowsLunaStore } from "./confluence-luna-windows.mts";
+import { lunaPlatform, UNSUPPORTED_LUNA_STORAGE } from "./confluence-luna-platform.mts";
 
 const callbackPath = "/auth/callback";
-const callbackError = () => new LunaError("Luna authorization: Windows loopback callback unavailable");
+const callbackError = () => new LunaError("Luna authorization: loopback callback unavailable");
 
-export const loopbackCallback = (openBrowser = openLunaBrowser): LunaCallback => async (browserUrl, signal) => {
+export const loopbackCallback = (openBrowser = lunaPlatform()?.openBrowser): LunaCallback => async (browserUrl, signal) => {
   signal.throwIfAborted();
+  if (!openBrowser) throw callbackError();
   const server = createServer({
     maxHeaderSize: 16 * 1024, requestTimeout: 5_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000,
   });
@@ -92,17 +93,19 @@ export async function runLunaCli(args: string[], probe = probeLuna): Promise<num
     console.error(USAGE);
     return 2;
   }
-  if (process.platform !== "win32") {
-    console.error("Codex authorization: Windows protected storage is required");
+  const platform = lunaPlatform();
+  if (!platform) {
+    console.error("Codex authorization: " + UNSUPPORTED_LUNA_STORAGE);
     return 1;
   }
-  const store = windowsLunaStore();
+  const store = platform.store();
   try {
     if (consent) {
       if (!process.stdin.isTTY || !process.stdout.isTTY) throw new LunaError("Luna authorization: consent requires an interactive terminal");
+      await platform.prepareConsent?.();
       console.log("Continue with ChatGPT in your browser and select the account and workspace for Kherep.");
-      await authorizeLuna({ store, callback: loopbackCallback() });
-      console.log("Codex authorization: granted and stored for this Windows account.");
+      await authorizeLuna({ store, callback: loopbackCallback(platform.openBrowser) });
+      console.log(`Codex authorization: granted and stored for this ${platform.account} account.`);
       return 0;
     }
     const result = await probe({ accessToken: (signal) => lunaAccessToken({ store }, signal) }, Date.now, probeModel);

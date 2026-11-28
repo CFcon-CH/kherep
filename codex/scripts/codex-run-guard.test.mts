@@ -235,17 +235,18 @@ test("the Linux MCP transport run has no retired PowerShell broker-shell skip", 
     ["resolveWorkspace turns an MSYS drive path into the Windows drive", null],
     ["the ba8cf9b9 predecessor is byte-exact and covers every closure file changed since", "no git history"],
     ["the exact public predecessor upgrades to Terra without touching config or allowing broker drift", "no git history"],
+    ["the exact Windows Terra closure upgrades to macOS with rollback and drift refusal", "no predecessor history"],
     ["native Windows Codex projection warns once for an absent or unusable app session", null],
   ];
   const lines = Array.from({ length: 802 }, (_, index) => `ok ${index + 1} - synthetic passing test ${index + 1}\n  ---\n  type: 'test'\n  ...`);
   for (const [index, [name, reason]] of observed.entries())
     lines.push(`ok ${803 + index} - ${name} # SKIP${reason ? ` ${reason}` : ""}\n  ---\n  type: 'test'\n  ...`);
   const tap = path.join(tempRepo(t, "node --test"), "hosted-linux.tap");
-  fs.writeFileSync(tap, ["TAP version 13", ...lines, "1..814", "# tests 814", "# suites 0", "# pass 802",
-    "# fail 0", "# cancelled 0", "# skipped 12", "# todo 0", "# duration_ms 1", ""].join("\n"));
+  fs.writeFileSync(tap, ["TAP version 13", ...lines, "1..815", "# tests 815", "# suites 0", "# pass 802",
+    "# fail 0", "# cancelled 0", "# skipped 13", "# todo 0", "# duration_ms 1", ""].join("\n"));
   const result = cli(["check", tap, "--platform", "linux"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stdout, "codex-run-guard: linux tests=814 skipped=12 todo=0 ok\n");
+  assert.equal(result.stdout, "codex-run-guard: linux tests=815 skipped=13 todo=0 ok\n");
 });
 
 test("a summary that contradicts its records is red at C8, with no observed block and no hint (issue #578)", () => {

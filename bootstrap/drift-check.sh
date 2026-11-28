@@ -260,6 +260,14 @@ cmp_file "project/tools/confluence-luna-auth.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-luna-auth.mts" "$WS/tools/confluence-luna-auth.mts"
 cmp_file "project/tools/confluence-luna-windows.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-luna-windows.mts" "$WS/tools/confluence-luna-windows.mts"
+cmp_file "project/tools/confluence-luna-platform.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-platform.mts" "$WS/tools/confluence-luna-platform.mts"
+cmp_file "project/tools/confluence-luna-macos.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-macos.mts" "$WS/tools/confluence-luna-macos.mts"
+cmp_file "project/tools/confluence-luna-macos-native.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-macos-native.mts" "$WS/tools/confluence-luna-macos-native.mts"
+cmp_file "project/tools/confluence-luna-macos-pipe.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-luna-macos-pipe.mts" "$WS/tools/confluence-luna-macos-pipe.mts"
 cmp_file "project/tools/confluence-semantic-twg.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-semantic-twg.mts" "$WS/tools/confluence-semantic-twg.mts"
 cmp_file "project/tools/confluence-page-cli.mts" \
