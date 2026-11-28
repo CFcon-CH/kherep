@@ -185,11 +185,7 @@ export function createSession(ctx: ConfluenceContext): ConfluenceSession {
   };
 }
 
-// Who the token belongs to, when the site is willing to say. selftest prints it
-// as evidence of the identity a page would be created under, but must not
-// depend on it: this read needs read:confluence-user, which a binding scoped to
-// pages alone does not carry, and a selftest that fails for a MISSING optional
-// scope would hide the credential result it exists to report.
+// This optional identity read needs read:confluence-user; brokers can authenticate without that scope.
 export async function currentUser(
   session: ConfluenceSession,
 ): Promise<{ accountId: string; displayName: string } | null> {

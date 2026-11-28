@@ -105,6 +105,15 @@ for (const backend of [undefined, "model"]) {
   });
 }
 
+test("the real Codex CLI defaults to twg on macOS and Linux without reading model scope", async (t) => {
+  for (const platform of ["darwin", "linux"]) {
+    const f = harness(t, { platform, scope: null });
+    assert.equal(await f.run(), 0, f.errors.join("\n"));
+    assert.deepEqual(f.providerCalls(), ["twg"]);
+    assert.ok(!f.calls.some(call => call.endsWith("/search")));
+  }
+});
+
 test("explicit twg uses only the existing backend with no trusted scope file or Windows requirement", async (t) => {
   const f = harness(t, { backend: "twg", platform: "linux", scope: null });
   assert.equal(await f.run(), 0, f.errors.join("\n"));
@@ -121,7 +130,7 @@ test("Codex model scope failures stop before CQL, app auth or inference", async 
     ["no canonical id", { scope: '{"spaceKey":"SYNTH"}' }, ARGS],
     ["untrusted key", { key: "ELSEWHERE" }, ["search", "--space", "ELSEWHERE", "--query", QUERY]],
     ["mismatched live id", { id: "99" }, ARGS],
-    ["unsupported host", { platform: "linux" }, ARGS],
+    ["explicit model on an unsupported host", { backend: "model", platform: "linux" }, ARGS],
   ] as const) {
     const f = harness(t, options);
     assert.equal(await f.run([...args]), 2, name);

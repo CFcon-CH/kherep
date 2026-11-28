@@ -198,11 +198,13 @@ The optional encrypted-secrets phase requires an external bundle and key. Enable
 
 ### Semantic search backend (#1020)
 
-The Confluence `search`, `related` and `stitch` verbs and the Codex observation tool `related_candidates` use a model to rank candidates by default. Set `KHEREP_SEMANTIC_BACKEND=model` to select that path explicitly, or `KHEREP_SEMANTIC_BACKEND=twg` to use Rovo through the operator's Teamwork Graph sign-in.
+The Confluence `search`, `related` and `stitch` verbs and the Codex observation tool `related_candidates` use the backend for the runtime and host. `KHEREP_SEMANTIC_BACKEND=twg` selects Rovo through the operator's Teamwork Graph sign-in. `KHEREP_SEMANTIC_BACKEND=model` explicitly selects model ranking.
 
 - **Claude:** Sign in with `claude auth login` and use Claude Code 2.1.293 or later for Haiku 5.5. The broker forwards `CLAUDE_CONFIG_DIR` and keeps `CLAUDE_CODE_OAUTH_TOKEN` out of the ranking process.
-- **Codex on native Windows:** Run the Kherep consent command from the source checkout and select your own ChatGPT account and workspace. The app authorization is separate from Codex sign-in. The account's model catalog must offer `gpt-6.1-terra`. The existing canonical `<CODEX_HOME>/kherep/confluence.json` must identify the live space by key and ID on the configured Atlassian site. Choosing the model backend by default or explicitly authorizes sending the query and the candidate titles and indexed excerpts for that space after app consent. [Codex Terra authorization and probe](../modules/atl-jira-brokers/README.md#codex-terra-ranking-on-windows)
-- **Codex on other hosts or with Rovo:** Explicitly set `KHEREP_SEMANTIC_BACKEND=twg` for the CLI process or in the host environment that starts Codex for `related_candidates`. The model route is currently available on native Windows. An unavailable backend ends the attempt with its reason.
+- **Codex on native Windows:** Terra is the default. Run `node modules/atl-jira-brokers/confluence-luna-cli.mts consent` from the Kherep source checkout and select your own ChatGPT account and workspace. The app authorization is separate from Codex sign-in. The account's model catalog must offer `gpt-6.1-terra`. The existing canonical `<CODEX_HOME>/kherep/confluence.json` must identify the live space by key and ID on the configured Atlassian site. Choosing the model backend by default or explicitly authorizes sending the query and the candidate titles and indexed excerpts for that space after app consent. [Codex Terra authorization and probe](../modules/atl-jira-brokers/README.md#codex-terra-ranking-on-windows)
+- **Codex on macOS and Linux:** Rovo is the default. These hosts report model ranking as unavailable if you explicitly select it. Set `KHEREP_SEMANTIC_BACKEND=twg` in the process environment for the CLI or the host that starts Codex to select Rovo on Windows. An unavailable backend ends the attempt with its reason.
+
+On Windows with model ranking selected, the Codex installer prints one consent warning when the protected local state has no grant. It checks local file metadata and, when present, reads the protected snapshot through Windows DPAPI without changing it. An unreadable state is unknown. Terra verifies live authorization when the broker needs to rank candidates.
 
 ### Control-plane tasks
 
