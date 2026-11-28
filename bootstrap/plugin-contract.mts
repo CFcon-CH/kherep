@@ -5,6 +5,7 @@ import { isRecord } from "./shape.mts";
 
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SAFE_REPO = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const PLUGIN_ID = /^([A-Za-z0-9][A-Za-z0-9._-]*)@([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 // Scopes Claude reports and this contract knows. Kherep mutates only `user`
 // (see userPluginEntry); `project`, `local` and `synced` rows are read for
 // duplicate detection and never installed, enabled or removed. `synced` is
@@ -119,7 +120,7 @@ export function parsePluginManifest(raw: unknown, marketplaceNames: Set<string>)
   const required: string[] = [];
   for (const [id, enabled] of Object.entries(raw.enabledPlugins)) {
     if (typeof enabled !== "boolean") fail("plugins manifest contains a non-boolean flag");
-    const match = id.match(/^([A-Za-z0-9][A-Za-z0-9._-]*)@([A-Za-z0-9][A-Za-z0-9._-]*)$/);
+    const match = id.match(PLUGIN_ID);
     if (!match) fail("plugins manifest contains an invalid plugin id");
     if (enabled === true) {
       if (!marketplaceNames.has(match[2])) {
@@ -142,6 +143,16 @@ function isPluginEntry(entry: unknown): entry is PluginEntry {
     && typeof entry.enabled === "boolean" && safeString(entry.installPath);
 }
 
+// Issue #1023. Claude Code 2.1.332 lists the plugins built into the CLI as
+// `<name>@builtin` rows without an installPath. Kherep never installs, enables
+// or removes them, so such a row is skipped; it must otherwise be well formed,
+// and an empty installPath on it stays malformed.
+function isBuiltinEntry(entry: unknown): boolean {
+  return isRecord(entry) && typeof entry.id === "string" && entry.id.match(PLUGIN_ID)?.[2] === "builtin"
+    && safeString(entry.scope) && SAFE_NAME.test(entry.scope) && typeof entry.enabled === "boolean"
+    && !("installPath" in entry);
+}
+
 export function parseMarketplaceList(raw: unknown): Map<string, MarketplaceEntry> {
   if (!Array.isArray(raw)) fail("Claude marketplace list JSON must be an array");
   const byName = new Map<string, MarketplaceEntry>();
@@ -162,6 +173,7 @@ export function parsePluginList(
   if (!Array.isArray(raw)) fail("Claude plugin list JSON must be an array");
   const byIdAndScope = new Map<string, PluginEntry>();
   for (const entry of raw as unknown[]) {
+    if (isBuiltinEntry(entry)) continue;
     if (!isPluginEntry(entry)) fail("Claude plugin list contains a malformed entry");
     if (!KNOWN_SCOPES.has(entry.scope)) {
       onUnmanaged(entry);
