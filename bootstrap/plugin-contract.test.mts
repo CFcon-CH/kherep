@@ -41,3 +41,25 @@ test("a malformed row stays fatal whatever its scope", () => {
 test("duplicate detection covers synced rows", () => {
   assert.throws(() => parsePluginList([row("design@synced", "synced"), row("design@synced", "synced")]), ReconcileError);
 });
+
+test("issue #1023: a built-in CLI plugin row without installPath is skipped, not fatal and not unmanaged", () => {
+  const builtin = { id: "cc-plugin-agents-md@builtin", version: "unknown", scope: "user", enabled: true, hasUserConfig: true };
+  const { plugins, unmanaged } = collect([row("alpha@main", "user"), builtin]);
+  assert.deepEqual([...plugins.keys()], ["alpha@main\0user"]);
+  assert.deepEqual(unmanaged, []);
+});
+
+test("issue #1023: only a well-formed builtin row without installPath is skipped", () => {
+  const { installPath: _omitted, ...noPath } = row("alpha@main", "user");
+  const malformed: unknown[] = [
+    noPath,
+    { ...noPath, id: "cc-plugin-x@builtin", scope: "scope with space" },
+    { ...noPath, id: "cc-plugin-x@builtin", enabled: "yes" },
+    row("cc-plugin-x@builtin", "user", { installPath: "" }),
+  ];
+  for (const entry of malformed) {
+    assert.throws(() => parsePluginList([row("alpha@main", "user"), entry]), ReconcileError);
+  }
+  const { plugins } = collect([row("cc-plugin-x@builtin", "user")]);
+  assert.deepEqual([...plugins.keys()], ["cc-plugin-x@builtin\0user"], "a builtin row with a real path is an ordinary row");
+});
