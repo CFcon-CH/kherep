@@ -12,7 +12,7 @@ import { workingTreeReader } from "./lib/model-selection-git.mts";
 test("native Windows Codex projection warns once for an absent or unusable app session", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-terra-readiness-"));
+  const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "kherep-terra-readiness-")));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const osHome = path.join(directory, "windows-account");
   const sessionDirectory = path.join(osHome, ".kherep", "semantic-luna");
