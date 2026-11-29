@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const DISPATCH_TOOLS = new Set(["Agent", "spawn_agent"]);
+const ADVISOR_ISOLATION_REQUIRED = "Blocker advisor isolation requires fork_turns none or fork_context false.";
 
 // The installed dispatch snapshot: the parity manifest plus the installed model
 // selection (issue #737). The installer copies it to the same place relative to
@@ -21,6 +23,8 @@ export interface DispatchPolicy {
   codeBoundAgents: ReadonlySet<string>;
   supportedModels: ReadonlyMap<string, ReadonlySet<string>>;
   agentDefaults: ReadonlyMap<string, { model: string; reasoning: string }>;
+  advisorAgents?: ReadonlyMap<string, Pair>;
+  advisorTargetMatches?: (name: string, pair: Pair) => boolean;
 }
 // The manifest key of the observation agent; the projected name is its `as`.
 const OBSERVATION_ENTRY = "claude-obs";
@@ -82,6 +86,105 @@ const EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "m
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,199}$/;
 type Pair = { model: string; reasoning: string };
 
+const ADVISOR_ROLES = new Map([
+  ["blocker-advisor-terra", "support"], ["blocker-advisor-sol", "builder"], ["blocker-advisor-astra", "designer"],
+]);
+const NEXT_ADVISOR = new Map([["luna", "terra"], ["terra", "sol"], ["sol", "astra"]]);
+
+function modelFamily(model: unknown): string | undefined {
+  return typeof model === "string" ? /^gpt-[1-9]\d?(?:\.(?:0|[1-9]\d?))?-(luna|terra|sol|astra)$/.exec(model)?.[1] : undefined;
+}
+
+
+const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
+function readAdvisorFile(file: string, limit: number): Buffer {
+  const before = fs.lstatSync(file);
+  if (!before.isFile() || before.nlink !== 1 || before.size > limit) throw new Error();
+  const fd = fs.openSync(file, "r");
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== before.dev || opened.ino !== before.ino) throw new Error();
+    const bytes = Buffer.allocUnsafe(limit + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const read = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!read) break;
+      offset += read;
+    }
+    if (offset > limit) throw new Error();
+    return bytes.subarray(0, offset);
+  } finally { fs.closeSync(fd); }
+}
+
+// The installer already anchors V2 output bytes. Read only the two fixed files
+// and bind to the selected generation and canonical output row. A legacy
+// manifest remains usable for other dispatches but supplies no advisor proof.
+function verifiedAdvisorBytes(home: string, name: string, selectionId: string): Buffer | undefined {
+  const orchestra = path.join(home, "orchestra"), agents = path.join(home, "agents");
+  if (!fs.lstatSync(orchestra).isDirectory() || !fs.lstatSync(agents).isDirectory()) return undefined;
+  const anchor: unknown = JSON.parse(readAdvisorFile(path.join(orchestra, "model-selection-anchor.json"), 8192).toString("utf8"));
+  if (!isRecord(anchor) || anchor.schemaVersion !== 1 || anchor.kind !== "codex-model-selection-anchor"
+    || anchor.selectionId !== selectionId || !isRecord(anchor.receipt)
+    || anchor.receipt.target !== "orchestra/model-selection-receipt.json") return undefined;
+  const receiptBytes = readAdvisorFile(path.join(orchestra, "model-selection-receipt.json"), 4_194_304);
+  if (sha256(receiptBytes) !== anchor.receipt.sha256) return undefined;
+  const receipt: unknown = JSON.parse(receiptBytes.toString("utf8"));
+  if (!isRecord(receipt) || receipt.schemaVersion !== 2 || receipt.persistenceVersion !== 1
+    || receipt.selectionId !== selectionId || !Array.isArray(receipt.outputs) || receipt.outputs.length > 513) return undefined;
+  const target = "agents/" + name + ".toml";
+  const rows = receipt.outputs.filter((row) => isRecord(row) && row.target === target);
+  if (rows.length !== 1 || rows[0].kind !== "agent-toml" || rows[0].selectionId !== selectionId
+    || rows[0].sourceBinding !== "kherep:codex/agents/" + name + ".md") return undefined;
+  const bytes = readAdvisorFile(path.join(agents, name + ".toml"), 65_536);
+  return sha256(bytes) === rows[0].sha256 ? bytes : undefined;
+}
+
+// Also confirm that the anchored native pair matches the dispatch snapshot.
+// The projected sandbox field represents intent, not runtime isolation.
+function installedAdvisorMatches(name: string, pair: Pair, selectionId: string | undefined): boolean {
+  if (!selectionId) return false;
+  try {
+    const home = path.resolve(import.meta.dirname, "..", "..");
+    const installed = verifiedAdvisorBytes(home, name, selectionId);
+    if (!installed) return false;
+    const text = installed.toString("utf8");
+    const fields = new Map<string, string>();
+    for (const line of text.trimEnd().split(/\r?\n/)) {
+      const match = /^(name|description|developer_instructions|model|model_reasoning_effort|sandbox_mode) = (".*")$/.exec(line);
+      if (!match || fields.has(match[1])) return false;
+      const value: unknown = JSON.parse(match[2]);
+      if (typeof value !== "string") return false;
+      fields.set(match[1], value);
+    }
+    return fields.get("name") === name && fields.get("model") === pair.model
+      && fields.get("model_reasoning_effort") === pair.reasoning && fields.get("sandbox_mode") === "read-only";
+  } catch { return false; }
+}
+
+function advisorIssue(event: Record<string, unknown>, input: Record<string, unknown>, agent: string, policy: DispatchPolicy): string | null {
+  if (!ADVISOR_ROLES.has(agent) || input.agent_type !== agent) return "Unknown reserved blocker advisor.";
+  const turns = Object.hasOwn(input, "fork_turns"), context = Object.hasOwn(input, "fork_context");
+  if ((!turns && !context) || (turns && input.fork_turns !== "none") || (context && input.fork_context !== false)) {
+    return ADVISOR_ISOLATION_REQUIRED;
+  }
+  const caller = event.hook_event_name === "PreToolUse" ? modelFamily(event.model) : undefined;
+  if (!caller) return "Blocker advisor caller model is unavailable.";
+  const pair = policy.advisorAgents?.get(agent);
+  if (!pair || (policy.advisorTargetMatches && !policy.advisorTargetMatches(agent, pair))) {
+    return "Installed advisor identity or model pair could not be verified.";
+  }
+  if ((Object.hasOwn(input, "model") && input.model !== pair.model)
+    || (Object.hasOwn(input, "reasoning_effort") && input.reasoning_effort !== pair.reasoning)) {
+    return "Blocker advisor override differs from the installed pair.";
+  }
+  if (NEXT_ADVISOR.get(caller) !== modelFamily(pair.model)) {
+    return "Blocker advisor must be the caller's next family.";
+  }
+  return null;
+}
+
+
 function modelSupport(resolution: Record<string, unknown>): Map<string, ReadonlySet<string>> {
   const supported = resolution.supportedModels;
   if (!isRecord(supported) || !Object.keys(supported).length) throw new Error("Installed model resolution is missing");
@@ -135,6 +238,7 @@ export function dispatchPolicy(capabilities: unknown): DispatchPolicy {
     agentDefaults.set(name, { model: agent.model, reasoning: agent.reasoning });
   }
   const codeBoundAgents = new Set<string>();
+  const advisorAgents = new Map<string, Pair>();
   for (const [name, agent] of Object.entries(manifest.agents)) {
     if (!isRecord(agent)) throw new Error(`Agent ${name} is malformed`);
     const actual = agentDefaults.get(projectedName(name, agent));
@@ -142,16 +246,25 @@ export function dispatchPolicy(capabilities: unknown): DispatchPolicy {
       throw new Error(`Agent ${name} differs from the installed defaults snapshot`);
     }
     if (agent.codeBound === true) codeBoundAgents.add(projectedName(name, agent));
+    const advisorRole = ADVISOR_ROLES.get(name);
+    if (advisorRole && agent.role === advisorRole && (agent.as === undefined || agent.as === name)
+      && agent.source === "codex/agents/" + name + ".md" && agent.sandbox === "read-only" && agent.codeBound !== true
+      && name === "blocker-advisor-" + modelFamily(actual.model)) advisorAgents.set(name, actual);
   }
   const entry = manifest.agents[OBSERVATION_ENTRY];
-  return { supportedModels, agentDefaults, codeBoundAgents, observationAgent: isRecord(entry) ? projectedName(OBSERVATION_ENTRY, entry) : null };
+  return { supportedModels, agentDefaults, codeBoundAgents, advisorAgents, observationAgent: isRecord(entry) ? projectedName(OBSERVATION_ENTRY, entry) : null };
 }
 
 export function loadPolicy(): DispatchPolicy {
-  return dispatchPolicy(JSON.parse(fs.readFileSync(CAPABILITIES_FILE, "utf8")));
+  const snapshot: unknown = JSON.parse(fs.readFileSync(CAPABILITIES_FILE, "utf8"));
+  const resolution = isRecord(snapshot) && isRecord(snapshot.modelResolution) ? snapshot.modelResolution : undefined;
+  const selectionId = resolution?.schemaVersion === 2 && typeof resolution.selectionId === "string"
+    && /^[a-f0-9]{64}$/.test(resolution.selectionId) ? resolution.selectionId : undefined;
+  return { ...dispatchPolicy(snapshot), advisorTargetMatches: (name, pair) => installedAdvisorMatches(name, pair, selectionId) };
 }
 
-export function validate(payload: unknown, { observationAgent, supportedModels, agentDefaults, codeBoundAgents }: DispatchPolicy): string | null {
+export function validate(payload: unknown, policy: DispatchPolicy): string | null {
+  const { observationAgent, supportedModels, agentDefaults, codeBoundAgents } = policy;
   // codex/lib/parity-config.mts registers this guard for Agent|spawn_agent only, so
   // input that does not name its tool is an unclassifiable dispatch.
   if (!isRecord(payload) || typeof payload.tool_name !== "string") {
@@ -160,10 +273,20 @@ export function validate(payload: unknown, { observationAgent, supportedModels, 
   if (!DISPATCH_TOOLS.has(payload.tool_name)) return null;
   const input = payload.tool_input;
   if (!isRecord(input)) return "Malformed agent dispatch.";
-  if (typeof input.task_name !== "string" || !input.task_name.trim()) return "Agent dispatch requires task_name.";
+  // The native V1 spawn schema has fork_context and no task_name.
+  const nativeSpawn = payload.hook_event_name === "PreToolUse" && payload.tool_name === "spawn_agent" && !Object.hasOwn(input, "task_name");
+  const hasTurns = Object.hasOwn(input, "fork_turns");
+  if (nativeSpawn && !hasTurns && !Object.hasOwn(input, "fork_context")
+    && typeof input.agent_type === "string" && ADVISOR_ROLES.has(input.agent_type)) return ADVISOR_ISOLATION_REQUIRED;
+  const nativeV1 = nativeSpawn && !hasTurns && typeof input.fork_context === "boolean";
+  if (!nativeV1 && (typeof input.task_name !== "string" || !input.task_name.trim())) return "Agent dispatch requires task_name.";
   if (typeof input.message !== "string" || !input.message.trim()) return "Agent dispatch requires a bounded message.";
   if (input.agent_type != null && typeof input.agent_type !== "string") return "Malformed agent dispatch: agent_type must be a string.";
   const agent = typeof input.agent_type === "string" ? input.agent_type.trim() : "";
+  if (/^blocker-advisor-/i.test(agent)) {
+    const issue = advisorIssue(payload, input, agent, policy);
+    if (issue) return issue;
+  }
   // An installed agent TOML's own model and effort take precedence over spawn
   // arguments, so supplied fields are support-checked, never compared as a pin.
   if (input.model !== undefined && !(typeof input.model === "string" && supportedModels.has(input.model))) return `Unsupported Kherep agent model: ${input.model}`;
@@ -202,6 +325,10 @@ export function advise(payload: unknown, policy: DispatchPolicy, home = path.dir
   const input = payload.tool_input;
   if (!isRecord(input) || typeof input.message !== "string") return null;
   const agent = typeof input.agent_type === "string" ? input.agent_type.trim() : "";
+  if (/^blocker-advisor-/i.test(agent)) {
+    const issue = advisorIssue(payload, input, agent, policy);
+    if (issue) return issue;
+  }
   if (policy.codeBoundAgents.has(agent)) return null;
   if (agent === policy.observationAgent) statePolicy()?.recordBrief(home, payload.session_id, input.message);
   const notice = agent === policy.observationAgent

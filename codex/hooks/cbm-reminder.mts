@@ -107,19 +107,30 @@ async function advisorContext(verifiedModel: string | undefined): Promise<string
   })}`;
 }
 
+async function childContext(input: Record<string, unknown>): Promise<string> {
+  const model = typeof input.model === "string" ? input.model : undefined;
+  const kind = typeof input.agent_type === "string" ? input.agent_type : "";
+  if (!/^blocker-advisor-/i.test(kind)) return MESSAGE + "\n\n" + BLOCKER_ADVICE + "\n" + await advisorContext(model);
+  if (kind !== "blocker-advisor-terra" && kind !== "blocker-advisor-sol") {
+    return "Use only the supplied safe evidence. Return your answer or report the unresolved blocker to the requester.";
+  }
+  const family = kind.slice("blocker-advisor-".length);
+  const route = model && familyOf(model) !== family
+    ? "Advisor route unavailable: advisor-model-mismatch" : await advisorContext(model);
+  return "Use only the supplied safe evidence. After a focused advice attempt, a genuine blocker permits one request on the route below. "
+    + "Use empty inherited context (fork_turns: \"none\" or fork_context: false) and share only the permitted problem, attempt, evidence and question. "
+    + "Return the answer or remaining blocker to the requester. If the route, isolation or safe sharing is unavailable, report the blocker.\n"
+    + route;
+}
+
 export async function main(): Promise<void> {
   let input: unknown;
   try { input = JSON.parse((await (await import("./stdin-reader.mts")).readStdinBytes({ maxBytes: null })).toString("utf8") || "{}"); } catch { return; }
   if (!record(input)) return;
   const event = input.hook_event_name;
   if (event !== "SessionStart" && event !== "SubagentStart") return;
-  let additionalContext = MESSAGE;
-  if (event === "SubagentStart") {
-    // The native SubagentStart model is the child's effective model. Request
-    // arguments and custom profile names do not establish that identity.
-    const model = typeof input.model === "string" ? input.model : undefined;
-    additionalContext += `\n\n${BLOCKER_ADVICE}\n${await advisorContext(model)}`;
-  }
+  // The top-level native model belongs to the child that started.
+  const additionalContext = event === "SubagentStart" ? await childContext(input) : MESSAGE;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } }));
 }
 

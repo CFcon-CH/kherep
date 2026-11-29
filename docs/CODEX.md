@@ -31,7 +31,8 @@ Review a disposable candidate before replacing an existing setup. The CLI suppor
 | `--workspace` | Workspace in which Kherep applies |
 | `--codex-home` | Destination Codex configuration home |
 | `--apply-root-model-policy` | Write the effective root role model and effort as the top-level `config.toml` settings; without it they stay as you left them |
-| `--preserve-agent-limits` | Keep the existing advisor depth and concurrency, including absent settings. A full install otherwise raises them to at least 5 and 8. See [Codex blocker advice](CODEX-BLOCKER-ADVISOR.md) |
+| `--preserve-agent-limits` | Keep the existing advisor depth and concurrency, including absent settings, across full installs. See [Codex blocker advice](CODEX-BLOCKER-ADVISOR.md) |
+| `--manage-agent-limits` | Re-enable the installer-managed floors of 5 and 8 after a prior opt-out. The PowerShell wrapper accepts `-PreserveAgentLimits` and `-ManageAgentLimits`. |
 | `--refresh-models` | Adopt the current shipped role defaults against a freshly read native model catalog, keeping every explicit user choice; required once on every host installed before the model-selection anchor existed |
 | `--claude-config-dir` | Shared Claude dependency/configuration home |
 | `--mcp-registry` | Absolute path to your source MCP registry |

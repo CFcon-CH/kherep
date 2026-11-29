@@ -449,6 +449,24 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   fi
 done < "$RETIRED_MANIFEST"
 
+# Only the selected Codex home participates, and only in the ordinary all-scope check.
+# A legacy receipt or an explicit opt-out does not make a claim about the floors.
+check_advisor_capacity() {
+  [[ "$DRIFT_SCOPE" = "all" ]] || return 0
+  local codex_home parity_receipt result
+  codex_home="$(kherep_shell_path "${CODEX_HOME:-$HOME/.codex}")"
+  parity_receipt="$codex_home/orchestra/parity-receipt.json"
+  [[ -e "$parity_receipt" || -L "$parity_receipt" ]] || return 0
+  if result="$(node "$HERE/../codex/scripts/check-advisor-capacity.mts" "$codex_home" 2>/dev/null)"; then
+    printf 'ok            codex/advisor-capacity %s\n' "$result"
+  else
+    if [[ -z "$result" ]]; then result='{"status":"drift","reason":"check-unavailable"}'; fi
+    printf 'DRIFT         codex/advisor-capacity %s\n' "$result"
+    drift=1
+  fi
+}
+check_advisor_capacity
+
 echo ""
 if [[ "$drift" -eq 0 ]]; then echo "DRIFT-CHECK PASS (repo == live)"; else echo "DRIFT-CHECK FOUND DRIFT (see above)"; fi
 

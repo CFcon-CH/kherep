@@ -12,9 +12,11 @@ import type { Capabilities } from "../lib/contracts.mts";
 import { agentSourcePath } from "../lib/parity-projection.mts";
 import { advise, CAPABILITIES_FILE, decide, dispatchPolicy, loadPolicy, validate } from "./dispatch-contract-guard.mts";
 import { declareCopy } from "../../bootstrap/coverage-copy-fixture.mts";
+import { runAdaptedHook } from "./hook-adapter-run.mts";
 import { buildCatalogSupport, resolveEffectiveSelections } from "../lib/model-policy.mts";
 import { parseUserModelPolicy } from "../lib/model-policy-user.mts";
 import { dispatchModelSelection, modelSelectionId } from "../lib/model-resolution-receipt.mts";
+import { prepareInstallSelection } from "../lib/model-selection-install.mts";
 import { workingTreeReader } from "../lib/model-selection-git.mts";
 import { buildSelectionInventory, readSourceSnapshot } from "../lib/model-selection-inventory.mts";
 
@@ -54,7 +56,7 @@ function spawnDispatch(input: Record<string, unknown>, tool = "spawn_agent") {
   return { tool_name: tool, tool_input: { task_name: "t", message: `revision: kherep@${SHA}\ndecided: none\ntest-route: Node fixture :: node fixture.test.mts :: report.txt\nroute-source: page KB-EXAMPLE`, ...input } };
 }
 
-function runGuard(stdin: string): string {
+function runGuard(stdin: string, advisorFiles?: Record<string, string>, trustedOutputs = false, adapted = false): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-guard-cli-"));
   try {
     const hookDir = path.join(root, "hooks", "kherep-maestro");
@@ -65,7 +67,24 @@ function runGuard(stdin: string): string {
     declareCopy(GUARD, guard);
   fs.copyFileSync(path.join(REPO, "claude/hooks/lib/stdin-reader.mts"), path.join(hookDir, "stdin-reader.mts"));
     fs.copyFileSync(path.join(REPO, "claude", "hooks", "lib", "obs-brief-policy.mts"), path.join(hookDir, "lib", "obs-brief-policy.mts"));
-    fs.writeFileSync(path.join(root, "hooks", "parity", "capabilities.json"), JSON.stringify(capabilities));
+    const source = workingTreeReader(REPO);
+    const installed = trustedOutputs ? prepareInstallSelection({
+      repoRoot: REPO, codexHome: root, refresh: false, catalog: { complete: true, models: fixtureModels },
+      git: { head: () => "a".repeat(40), assertClean() {}, workingTree: () => source, at: () => { throw new Error("no prior selection"); } },
+    }) : undefined;
+    fs.writeFileSync(path.join(root, "hooks", "parity", "capabilities.json"), installed?.snapshotText ?? JSON.stringify(capabilities));
+    if (installed) {
+      const orchestra = path.join(root, "orchestra");
+      fs.mkdirSync(orchestra);
+      fs.writeFileSync(path.join(orchestra, "model-selection-anchor.json"), installed.anchorText!);
+      fs.writeFileSync(path.join(orchestra, "model-selection-receipt.json"), installed.receiptText!);
+    }
+    if (advisorFiles) {
+      const agents = path.join(root, "agents");
+      fs.mkdirSync(agents);
+      for (const [name, content] of Object.entries(advisorFiles)) fs.writeFileSync(path.join(agents, name + ".toml"), content);
+    }
+    if (adapted) return runAdaptedHook(guard, "pre", JSON.parse(stdin), 10_000).stdout;
     const result = spawnSync(process.execPath, [guard], { encoding: "utf8", input: stdin, env: childEnv() });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
@@ -437,4 +456,101 @@ test("explicit scopes and refusal references preserve Codex dispatch denials and
   assert.match(advise(missingEvent, POLICY) ?? "", /refusal stays assumed/);
   assert.match(validate(obsDispatch(brief.replace("public-policy#safe-check", "../unsafe")), POLICY) ?? "", /safe check reference/);
   assert.match(validate(obsDispatch(brief, { model: "opus" }), POLICY) ?? "", /Unsupported Kherep agent model/);
+});
+
+function advisorCall(input: Record<string, unknown>, caller?: unknown) {
+  return { hook_event_name: "PreToolUse", ...spawnDispatch({ message: "Bounded synthetic blocker", ...input }),
+    ...(caller !== undefined && { model: caller }) };
+}
+
+function nativeSpawn(input: Record<string, unknown> = {}, model = "gpt-6-luna") {
+  return { hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "synthetic-native-call", model,
+    tool_input: { message: "Bounded synthetic blocker", fork_context: false, ...input } };
+}
+
+test("native V1 dispatch accepts its nameless wire shape while preserving wrapper and role contracts", () => {
+  const native = nativeSpawn();
+  assert.equal(validate(native, POLICY), null);
+  assert.equal(validate(nativeSpawn({ fork_context: true }), POLICY), null);
+  assert.match(validate(nativeSpawn({ message: "" }), POLICY) ?? "", /bounded message/i);
+  assert.match(validate(nativeSpawn({ agent_type: "kherep-builder" }), POLICY) ?? "", /revision/i);
+  assert.match(validate(nativeSpawn({ agent_type: "codex-obs" }), POLICY) ?? "", /brief/i);
+  for (const altered of [
+    { ...native, tool_name: "Agent" },
+    { ...native, hook_event_name: "PostToolUse" },
+    nativeSpawn({ fork_context: "false" }),
+    nativeSpawn({ fork_context: undefined }),
+    nativeSpawn({ fork_turns: "none" }),
+    nativeSpawn({ task_name: "" }),
+  ]) assert.match(validate(altered, POLICY) ?? "", /task_name/);
+  const terra = POLICY.agentDefaults.get("blocker-advisor-terra")!;
+  assert.equal(validate(nativeSpawn({ agent_type: "blocker-advisor-terra", model: terra.model, reasoning_effort: terra.reasoning }), POLICY), null);
+  assert.match(validate(nativeSpawn({ agent_type: "blocker-advisor-sol" }), POLICY) ?? "", /next family/i);
+  assert.match(validate(nativeSpawn({ agent_type: "blocker-advisor-terra", fork_context: true }), POLICY) ?? "", /isolation/i);
+});
+
+test("native V1 spawn retains its tool name through the installed dispatch adapter", () => {
+  const terra = "blocker-advisor-terra", sol = "blocker-advisor-sol";
+  const profiles = Object.fromEntries([terra, sol].map(name => {
+    const source = fs.readFileSync(path.join(REPO, "codex", "agents", name + ".md"), "utf8");
+    return [name, renderAgent(name, source, { ...POLICY.agentDefaults.get(name)!, sandbox: "read-only" })];
+  }));
+  for (const adapted of [false, true]) {
+    assert.equal(runGuard(JSON.stringify(nativeSpawn()), undefined, false, adapted), "");
+    assert.equal(runGuard(JSON.stringify(nativeSpawn({ agent_type: terra })), profiles, true, adapted), "");
+    assert.match(denied(runGuard(JSON.stringify(nativeSpawn({ agent_type: sol })), profiles, true, adapted)), /next family/i);
+    assert.match(denied(runGuard(JSON.stringify(nativeSpawn({ fork_context: undefined })), undefined, false, adapted)), /task_name/i);
+    const absentIsolation = JSON.stringify(nativeSpawn({ agent_type: terra, fork_context: undefined }));
+    assert.match(denied(runGuard(absentIsolation, undefined, false, adapted)), /advisor isolation requires/i);
+  }
+});
+
+test("reserved advisor dispatch requires canonical name and explicit isolated fork options", () => {
+  const agent_type = "blocker-advisor-terra";
+  for (const options of [{}, { fork_context: true }, { fork_turns: "all" }, { fork_turns: "none", fork_context: true },
+    { fork_context: false, fork_turns: null }, { fork_context: "false" }]) {
+    assert.match(validate(advisorCall({ agent_type, ...options }), POLICY) ?? "", /isolation/i);
+  }
+  for (const options of [{ fork_turns: "none" }, { fork_context: false }, { fork_context: false, fork_turns: "none" }]) {
+    assert.equal(validate(advisorCall({ agent_type, ...options }, "gpt-6-luna"), POLICY), null);
+  }
+  for (const name of ["blocker-advisor-luna", "Blocker-Advisor-Terra", " blocker-advisor-terra "])
+    assert.match(validate(advisorCall({ agent_type: name, fork_context: false }), POLICY) ?? "", /advisor/i);
+  assert.equal(validate(spawnDispatch({ agent_type: "default" }), POLICY), null);
+});
+
+test("the advisor ladder uses only native outer model and verifies target pair", () => {
+  for (const [caller, family] of [["gpt-6-luna", "terra"], ["gpt-5.6-terra", "sol"], ["gpt-6.10-sol", "astra"]]) {
+    const agent_type = "blocker-advisor-" + family;
+    const pair = POLICY.agentDefaults.get(agent_type)!;
+    assert.equal(validate(advisorCall({ agent_type, model: pair.model, reasoning_effort: pair.reasoning, fork_context: false }, caller), POLICY), null);
+  }
+  const sol = POLICY.agentDefaults.get("blocker-advisor-sol")!;
+  assert.match(validate(advisorCall({ agent_type: "blocker-advisor-sol", model: sol.model, reasoning_effort: sol.reasoning,
+    fork_context: false }, "gpt-6-luna"), POLICY) ?? "", /next family/i);
+  assert.match(validate(advisorCall({ agent_type: "blocker-advisor-terra", fork_context: false }, "gpt-6-astra"), POLICY) ?? "", /next family/i);
+  for (const caller of [undefined, "unknown-model", false, null]) {
+    assert.match(validate(advisorCall({ agent_type: "blocker-advisor-terra", fork_context: false }, caller), POLICY) ?? "", /caller model.*unavailable/i);
+  }
+  const nestedOnly = spawnDispatch({ agent_type: "blocker-advisor-terra", model: "gpt-5.6-terra", fork_context: false });
+  assert.match(validate(nestedOnly, POLICY) ?? "", /caller model.*unavailable/i);
+  assert.match(validate(advisorCall({ agent_type: "blocker-advisor-terra", model: sol.model, fork_context: false }, "gpt-6-luna"), POLICY) ?? "", /installed pair/i);
+  assert.match(validate(advisorCall({ agent_type: "blocker-advisor-terra", reasoning_effort: "low", fork_context: false }, "gpt-6-luna"), POLICY) ?? "", /installed pair/i);
+});
+
+test("installed advisor dispatch refuses missing, changed or wrong-family native target", () => {
+  const name = "blocker-advisor-terra";
+  const call = JSON.stringify(advisorCall({ agent_type: name, fork_context: false }, "gpt-6-luna"));
+  assert.match(denied(runGuard(call)), /installed advisor/i);
+  const missingCaller = JSON.stringify(advisorCall({ agent_type: name, fork_context: false }));
+  assert.match(denied(runGuard(missingCaller)), /caller model.*unavailable/i);
+  const pair = POLICY.agentDefaults.get(name)!;
+  const source = fs.readFileSync(path.join(REPO, "codex", "agents", name + ".md"), "utf8");
+  const toml = renderAgent(name, source, { ...pair, sandbox: "read-only" });
+  assert.match(denied(runGuard(call, { [name]: toml })), /installed advisor/i);
+  assert.equal(runGuard(call, { [name]: toml }, true), "");
+  assert.match(denied(runGuard(call, { [name]: toml.replace(pair.model, "gpt-6.10-sol") }, true)), /installed advisor/i);
+  const alteredInstructions = toml.replace('developer_instructions = "', 'developer_instructions = "Altered ');
+  assert.notEqual(alteredInstructions, toml);
+  assert.match(denied(runGuard(call, { [name]: alteredInstructions }, true)), /installed advisor/i);
 });

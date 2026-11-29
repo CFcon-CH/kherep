@@ -1,6 +1,5 @@
 import path from "node:path";
 
-import { planAdvisorCapacity } from "./agent-capacity.mts";
 import { hasExactExternalDeliverHooks, pointControlPlaneHooksAt } from "./control-plane-hook-path.mts";
 import type { McpCompatibilityOptions, McpProjection, McpServerSpec, PluginMcpServer } from "./contracts.mts";
 import * as managedConfig from "./managed-config.mts";
@@ -40,7 +39,6 @@ export interface ConfigUpgradeResult {
 export interface ManagedConfigOptions {
   // Issue #737. Only with --apply-root-model-policy: the effective root role pair.
   applyRootModel?: { model: string; effort: string };
-  preserveAgentLimits?: boolean;
   observationPublisher?: import("./observation-projection.mts").ObservationProjection;
   memoryProvider?: "unconfigured";
   retiredCentralBrain?: RetiredCentralBrainRender;
@@ -239,8 +237,7 @@ export function prepareManagedConfig(config: string, options: ManagedConfigOptio
   else if (managedFragment !== "created" && (anchored || restored !== result.config)) managedFragment = "replaced";
   result = { ...result, config: restored, managedFragment };
   preserveExternalPostToolPositions(baseline, result.config, options.startMarker, options.endMarker);
-  const capacity = planAdvisorCapacity(result.config, options.preserveAgentLimits);
-  return { ...result, config: capacity.config, advisorCapacity: capacity.receipt };
+  return result;
 }
 
 function markers(options: ManagedConfigOptions): { start: string; end: string } {

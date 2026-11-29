@@ -131,7 +131,7 @@ function startChild(hook: string, fields: object): string {
 
 test("native SubagentStart model selects the next advisor in the installed snapshot", (t) => {
   const { hook } = installedFixture(t);
-  const routed = startChild(hook, { model: "gpt-6.9-sol", agent_type: "blocker-advisor-terra", requested_model: "gpt-6-luna" });
+  const routed = startChild(hook, { model: "gpt-6.9-sol", agent_type: "default", requested_model: "gpt-6-luna" });
   assert.match(routed, /Advisor route: \{"agent_type":"blocker-advisor-astra","model":"gpt-6-astra","reasoning_effort":"high"\}/);
   assert.doesNotMatch(routed, /gpt-6-luna|blocker-advisor-terra/);
 });
@@ -157,4 +157,20 @@ test("a stale alias cannot substitute a different installed agent for the dedica
   assert.deepEqual(await resolveBlockerAdvisor("gpt-6-luna", policy), {
     status: "no-route", reason: "next-profile-mismatched",
   });
+});
+
+test("dedicated advisors do not receive discovery hints, and named Astra remains terminal", (t) => {
+  const { hook } = installedFixture(t);
+  const terminal = startChild(hook, { agent_type: "blocker-advisor-astra", model: "gpt-6-luna" });
+  assert.match(terminal, /report .* blocker/i);
+  assert.doesNotMatch(terminal, /search_graph|Advisor route|ask for advice/i);
+  for (const [family, model, next] of [["terra", "gpt-5.6-terra", "sol"], ["sol", "gpt-6.10-sol", "astra"]]) {
+    const context = startChild(hook, { agent_type: "blocker-advisor-" + family, model });
+    assert.ok(context.includes('"agent_type":"blocker-advisor-' + next + '"'));
+    assert.match(context, /fork_context: false/);
+    assert.doesNotMatch(context, /search_graph|Code discovery protocol|take over|approval/i);
+  }
+  const mismatch = startChild(hook, { agent_type: "blocker-advisor-terra", model: "gpt-6.10-sol" });
+  assert.match(mismatch, /Advisor route unavailable: advisor-model-mismatch/);
+  assert.doesNotMatch(mismatch, /"agent_type"|search_graph/);
 });
