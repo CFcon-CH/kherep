@@ -55,8 +55,11 @@ export function preToolUse(target: string, phase: string, payload: HookPayload, 
       return { verdict, stderr, broken: true, verdicts: [verdict] };
     }
   }
+  // The dispatch guard distinguishes the native spawn schema from the Agent wrapper.
+  const nativeDispatch = phase === "pre" && payload.tool_name === "spawn_agent"
+    && path.basename(target) === "codex-dispatch-contract-guard.mts";
   // pre-intent: one item by construction, so the rewrite never depends on normalization.
-  const items = intent ? [payload] : normalizePayloads(payload, phase);
+  const items = intent || nativeDispatch ? [payload] : normalizePayloads(payload, phase);
   for (const [index, item] of items.entries()) {
     const normalized = phase === "pre-no-transcript" ? normalizeDeployApproval({ ...item, transcript_path: null }) : item;
     const budget = budgetFor(capEnd, hardEnd, Date.now());

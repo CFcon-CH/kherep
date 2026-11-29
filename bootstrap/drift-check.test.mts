@@ -61,3 +61,58 @@ grep -q '^MISSING-REPO' "$out"
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("default all-scope drift checks a selected Codex receipt and leaves project scope alone", (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kherep-capacity-drift-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const shellPath = (value: string) => value.replace(/\\/g, "/");
+  const home = path.join(root, "synthetic-codex");
+  const receipt = path.join(home, "orchestra", "parity-receipt.json");
+  const config = path.join(home, "config.toml");
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  const harness = path.join(root, "harness.sh");
+  fs.writeFileSync(harness, [
+    'set -uo pipefail',
+    'HERE="$1"',
+    'source "$HERE/profile.sh"',
+    'FUNCTIONS_FILE="$(mktemp)"',
+    'sed -n \'/^check_advisor_capacity() {/,/^}/p\' "$HERE/drift-check.sh" > "$FUNCTIONS_FILE"',
+    'source "$FUNCTIONS_FILE"',
+    'rm -f "$FUNCTIONS_FILE"',
+    'DRIFT_SCOPE="${DRIFT_SCOPE:-all}"',
+    'drift=0',
+    'check_advisor_capacity || exit 2',
+    'exit "$drift"',
+    '',
+  ].join("\n"));
+  const run = (scope?: string) => {
+    const env = { ...process.env, HOME: shellPath(root), CODEX_HOME: shellPath(home), DRIFT_SCOPE: scope };
+    const result = spawnSync("bash", [shellPath(harness), shellPath(import.meta.dirname)], { env, encoding: "utf8", timeout: 20_000 });
+    assert.ifError(result.error);
+    return result;
+  };
+  const capacity = { status: "managed", maxDepth: 5, maxThreads: 8, concurrencyKey: "max_threads" };
+  assert.ok(/^check_advisor_capacity$/m.test(fs.readFileSync(driftCheck, "utf8")), "the all-scope script runs this check");
+  assert.equal(run().stdout, "");
+  fs.writeFileSync(receipt, '{"schemaVersion":1}');
+  assert.match(run().stdout, /"status":"unmanaged"/);
+  fs.writeFileSync(receipt, '{"schemaVersion":1,"advisorCapacity":{"status":"opted-out"}}');
+  assert.match(run().stdout, /"status":"opted-out"/);
+  fs.writeFileSync(receipt, JSON.stringify({ schemaVersion: 1, advisorCapacity: capacity }));
+  fs.writeFileSync(config, "agents.max_depth=7\nagents.max_concurrent_threads_per_session=9\n");
+  const higher = run();
+  assert.equal(higher.status, 0, higher.stderr);
+  assert.match(higher.stdout, /"maxDepth":7,"maxThreads":9,"concurrencyKey":"max_concurrent_threads_per_session"/);
+  fs.writeFileSync(config, "agents.max_depth=2\nagents.max_threads=8\n");
+  const lower = run();
+  assert.equal(lower.status, 1, lower.stderr);
+  assert.match(lower.stdout, /^DRIFT +codex\/advisor-capacity .*"reason":"limits-mismatch"/m);
+  fs.writeFileSync(receipt, "{ synthetic-canary");
+  const unreadable = run();
+  assert.equal(unreadable.status, 1, unreadable.stderr);
+  assert.match(unreadable.stdout, /"reason":"receipt-invalid"/);
+  assert.doesNotMatch(unreadable.stdout, /synthetic-canary/);
+  const project = run("project");
+  assert.equal(project.status, 0, project.stderr);
+  assert.equal(project.stdout, "");
+});

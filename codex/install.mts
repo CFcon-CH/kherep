@@ -24,7 +24,7 @@ import {
 import { copyGithubBroker } from "../lib/github-broker-projection.mts";
 import { copyObservationBroker, renderObservationHook } from "./lib/observation-projection.mts";
 import { copyObservationSnapshot } from "./lib/observation-source.mts";
-import { checkAdvisorCapacity } from "./lib/agent-capacity.mts";
+import { advisorCapacityOptedOut, checkAdvisorCapacity, planAdvisorCapacity } from "./lib/agent-capacity.mts";
 import { prepareManagedConfig } from "./lib/config-preservation.mts";
 import { atlassianDestructiveGuard, command } from "./lib/parity-config.mts";
 import type { Capabilities, McpCompatibilityOptions, PluginMcpServer, RunCodex } from "./lib/contracts.mts";
@@ -227,6 +227,7 @@ export function install(options: InstallOptions = {}) {
   assertResearchHookParity(repoRoot);
   const platform = options.platform || process.platform;
   const codexHome = resolvedCodexHome(options);
+  const preserveAgentLimits = options.preserveAgentLimits ?? advisorCapacityOptedOut(codexHome);
   const capabilitiesFile = path.join(sourceRoot, "parity", "capabilities.json");
   const modelPolicyFile = path.join(sourceRoot, "parity", "model-policy.toml");
   // Issue #737. The whole model selection is planned and verified before any write.
@@ -448,6 +449,7 @@ export function install(options: InstallOptions = {}) {
   }
   (options.resolveRegistryRuntime || registryBridgeModule.resolveRuntime)();
   const existingConfig = fs.existsSync(targets.config) ? fs.readFileSync(targets.config, "utf8") : "";
+  planAdvisorCapacity(existingConfig, preserveAgentLimits);
   const existingPlugin = localPlugin.ownedPluginConfig(existingConfig);
   const retiredMcpServerNames = [...new Set([
     ...RETIRED_MCP_SERVERS,
@@ -504,7 +506,6 @@ export function install(options: InstallOptions = {}) {
     // recognised as managed and replaced; the selection file goes to the backup.
     retiredCentralBrain: retiredMemoryProvider?.binding
       ? retiredCentralBrainRender(retiredMemoryProvider.binding, mcp.node) : undefined,
-    preserveAgentLimits: options.preserveAgentLimits,
     startMarker: CONFIG_START,
     endMarker: CONFIG_END,
     retiredMcpServerNames,
@@ -737,7 +738,8 @@ export function install(options: InstallOptions = {}) {
     transaction.writeFile(targets.agents, agents);
 
     const latestConfig = fs.existsSync(targets.config) ? fs.readFileSync(targets.config, "utf8") : "";
-    const latestPlugin = localPlugin.ownedPluginConfig(latestConfig);
+    const capacity = planAdvisorCapacity(latestConfig, preserveAgentLimits);
+    const latestPlugin = localPlugin.ownedPluginConfig(capacity.config);
     const preparedConfig = prepareManagedConfig(latestPlugin.config, managedConfigOptions);
     if (preparedConfig.managedFragment === "replaced") {
       (options.log || ((line) => process.stdout.write(`${line}\n`)))(trustReviewLine(latestPlugin.config, mcp.node, targets.hookDir, messagingClient));
@@ -804,7 +806,8 @@ export function install(options: InstallOptions = {}) {
       messagingClient: { status: messagingClient.enabled ? "configured" : "disabled" },
       // Issue #212: the top-level model_reasoning_effort the installer kept or set.
       reasoningEffort: preparedConfig.reasoningEffort,
-      advisorCapacity: preparedConfig.advisorCapacity,
+      advisorCapacity: capacity.receipt,
+      advisorRuntime: { readOnlyEnforcement: "UNVERIFIED" },
       // Issue #737: the root apply status and the bytes it produced; the active
       // parent model of a running thread is not established by this receipt.
       rootModelPolicy: options.applyRootModelPolicy === true
@@ -825,7 +828,7 @@ export function install(options: InstallOptions = {}) {
     const anchorFile = path.join(codexHome, ...MODEL_SELECTION_FILES.anchor.split("/"));
     if (selection.receiptText !== null) transaction.writeFile(path.join(codexHome, ...MODEL_SELECTION_FILES.receipt.split("/")), selection.receiptText);
     transaction.writeFile(targets.receipt, `${JSON.stringify(receipt, null, 2)}\n`);
-    if (!isDeepStrictEqual(checkAdvisorCapacity(codexHome), preparedConfig.advisorCapacity)) {
+    if (!isDeepStrictEqual(checkAdvisorCapacity(codexHome, capacity.receipt), capacity.receipt)) {
       throw new Error("advisor-capacity-target-verification-failed");
     }
     assertSelectionWritten(codexHome, selection);
@@ -878,8 +881,12 @@ export function parseArgs(argv: string[]): CliOptions {
   ]);
   while (args.length) {
     const flag = args.shift();
-    if (flag === "--preserve-agent-limits") {
-      options.preserveAgentLimits = true;
+    if (flag === "--preserve-agent-limits" || flag === "--manage-agent-limits") {
+      const preserve = flag === "--preserve-agent-limits";
+      if (options.preserveAgentLimits !== undefined && options.preserveAgentLimits !== preserve) {
+        throw new Error("Agent limit options are mutually exclusive");
+      }
+      options.preserveAgentLimits = preserve;
       continue;
     }
     if (flag === "--apply-root-model-policy") {

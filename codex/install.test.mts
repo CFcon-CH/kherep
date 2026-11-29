@@ -615,6 +615,9 @@ test("Windows entrypoint delegates to the shared Node installer", () => {
   assert.match(entrypoint, /"--mcp-registry"/);
   assert.match(entrypoint, /"--workspace"/);
   assert.match(entrypoint, /"--enable-messaging-client"/);
+  assert.match(entrypoint, /if \(\$PreserveAgentLimits\) \{ \$arguments \+= "--preserve-agent-limits" \}/);
+  assert.match(entrypoint, /if \(\$ManageAgentLimits\) \{ \$arguments \+= "--manage-agent-limits" \}/);
+  assert.match(entrypoint, /\$PreserveAgentLimits -and \$ManageAgentLimits/);
   assert.doesNotMatch(entrypoint, /Set-MarkedBlock/);
 });
 test("targets the v2 Atlassian MCP server and retires v1 rovo", () => {

@@ -34,9 +34,14 @@ values keep their original integer spelling. The installer uses
 `max_threads` when the concurrency key is absent and keeps
 `max_concurrent_threads_per_session` when you already use that spelling.
 The two names are [Codex configuration aliases](https://developers.openai.com/codex/config-reference).
-An `[agents]` table and root dotted keys are supported. Conflicting aliases,
-duplicate keys, inline tables, array tables and unsupported limit values cause
-the managed install to stop before writing. The operator's `agents.enabled`
+An `[agents]` table and root dotted keys are supported. The installer wraps
+only the limit lines in named managed regions at their existing TOML scope.
+It adopts unmarked limit lines from earlier Kherep installs and preserves
+operator tables, comments and line endings around them. When the config has
+no `[agents]` table it adds missing limits as root dotted keys. Conflicting
+aliases, duplicate keys, invalid managed markers, a leading BOM, inline tables,
+array tables and unsupported limit values stop a managed install before
+writing. The operator's `agents.enabled`
 setting stays as supplied. The receipt confirms file settings. The runtime can
 still withhold spawn tools, including when `agents.enabled = false`.
 
@@ -47,32 +52,50 @@ supplied, including absent settings. For example:
 node codex/install.mts --codex-home /absolute/codex-home --workspace /absolute/workspace --preserve-agent-limits
 ```
 
-Opting out keeps your own limit on nested work and may make some advisor hops
-unavailable. Higher capacity can increase simultaneous model use and cost.
+Opting out persists in the parity receipt across later full installs. Pass
+`--manage-agent-limits` to re-enable the floors. On Windows the PowerShell
+wrapper accepts `-PreserveAgentLimits` and `-ManageAgentLimits`. The two
+options are mutually exclusive. An unreadable or malformed prior receipt
+requires an explicit choice before the installer can edit capacity. Keeping
+lower limits may make some advisor
+hops unavailable. Higher capacity can increase simultaneous model use and cost.
 
 The full installer records `advisorCapacity` in
 `orchestra/parity-receipt.json` and checks the written settings. If the
 install fails, rollback restores the prior config bytes or the prior absence
 of that file. A successful install keeps the prior bytes in its normal backup.
 
-To inspect an existing target without writing, append
-`--check-advisor-capacity` to the observation-only `--check` or routing-only
-`check` command. The capacity result is `managed` when the recorded settings
-match the target, `opted-out` after an explicit preserve install, or
-`unmanaged` for an older receipt without a capacity record. A mismatch,
-unreadable target or invalid receipt reports `drift` and exits nonzero.
-Apply and rollback use their original paths and do not accept this flag.
+The ordinary all-scope `bootstrap/drift-check.sh` audits the selected Codex
+home when it has a parity receipt. Project-only drift checks stay within the
+project. You can also append `--check-advisor-capacity` to the observation-only
+`--check` or routing-only `check` command. A `managed` result reports the
+actual installed values when they meet both floors, including valid higher
+values or a change in concurrency spelling. A prior preserve install gives
+`opted-out`, and an older valid receipt without a capacity record gives
+`unmanaged`. A below-floor value, malformed receipt or unreadable managed
+target reports `drift` and exits nonzero. The optional flag applies to checks
+only.
 
 Use the isolation option supported by the available spawn tool
 (`fork_turns: "none"` or `fork_context: false`). Pass only the safe, bounded
 problem, attempted check, decisive evidence and question. Report the blocker
 directly if the assignment forbids delegation, safe sharing is impossible, or
 the tool offers no verified way to start with empty inherited context.
+The dispatch guard requires explicit isolation for the dedicated profiles,
+matches the generated native TOML against its anchored V2 output digest,
+and checks the native model and reasoning pair. A reserved dispatch requires
+a recognized caller model from the native event and the immediate next
+family. A legacy V1 model manifest supplies no advisor proof. The native
+V1 tool supports isolated dispatch through `fork_context: false`. Its native
+`PreToolUse` event for `spawn_agent` supplies an explicit boolean
+`fork_context` in place of the wrapper fields. The normal wrapper contract
+still requires `task_name`, and both routes validate the message and role.
 
 The advisor answers from the supplied evidence. A Terra or Sol advisor that
 reaches its own genuine blocker may use its immediate next route once. Astra
 reports a remaining blocker to its requester. Advice carries no approval,
 write, or external-action authority. Codex applies the parent session's runtime
-permission policy, so the projected `sandbox_mode` and profile instructions
-describe the intended scope. See
+permission policy. The parity receipt records native advisor read-only
+enforcement as `UNVERIFIED`. The projected `sandbox_mode` and profile
+instructions describe the intended scope. See
 [Codex subagent permissions](https://developers.openai.com/codex/subagents#approvals-and-sandbox-controls).

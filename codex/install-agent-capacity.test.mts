@@ -17,7 +17,7 @@ function fixture(t: TestContext, initial?: string) {
   const home = path.join(root, "codex"), workspace = path.join(root, "workspace");
   const registry = path.join(root, "synthetic-registry.json");
   fs.mkdirSync(home);
-  fs.writeFileSync(registry, '{"mcpServers":{}}');
+  fs.writeFileSync(registry, '{"mcpServers":{}}', { mode: 0o600 });
   const config = path.join(home, "config.toml");
   if (initial !== undefined) fs.writeFileSync(config, initial);
   const receipt = path.join(home, "orchestra", "parity-receipt.json");
@@ -35,9 +35,15 @@ function cli(script: string, args: string[]) {
   return spawnSync(process.execPath, [path.join(import.meta.dirname, script), ...args], { encoding: "utf8", timeout: 20_000 });
 }
 
-test("the full installer CLI has an explicit capacity opt-out", () => {
+test("the full installer CLI distinguishes mutually exclusive persistent capacity intents", () => {
   assert.deepEqual(parseArgs(["--preserve-agent-limits"]), { preserveAgentLimits: true });
+  assert.deepEqual(parseArgs(["--manage-agent-limits"]), { preserveAgentLimits: false });
+  assert.throws(() => parseArgs(["--manage-agent-limits", "--preserve-agent-limits"]), /mutually exclusive/);
 });
+
+function unwrapCapacity(config: string): string {
+  return config.split("\n").filter((line) => !/^# [<>]{3} Kherep Codex Advisor Capacity (?:depth|concurrency) [<>]{3}$/.test(line)).join("\n");
+}
 
 test("full install raises limits, records the actual values and backs up the exact config", (t) => {
   const before = '# operator comment\n[agents]\nenabled = false\nmax_depth = 2 # depth\nmax_concurrent_threads_per_session = 4 # threads\n';
@@ -47,7 +53,9 @@ test("full install raises limits, records the actual values and backs up the exa
   assert.deepEqual(result.receipt.advisorCapacity, expected);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.receipt, "utf8")).advisorCapacity, expected);
   const config = fs.readFileSync(f.config, "utf8");
-  assert.ok(config.includes(before.replace("2 # depth", "5 # depth").replace("4 # threads", "8 # threads")));
+  assert.ok(unwrapCapacity(config).includes(before.replace("2 # depth", "5 # depth").replace("4 # threads", "8 # threads")));
+  assert.match(config, /Capacity depth >>>\nmax_depth = 5 # depth\n# <<< Kherep Codex Advisor Capacity depth <<</);
+  assert.deepEqual(result.receipt.advisorRuntime, { readOnlyEnforcement: "UNVERIFIED" });
   assert.doesNotMatch(config, /^max_threads\s*=/m);
   assert.equal(fs.readFileSync(path.join(result.backupRoot, "config.toml"), "utf8"), before);
 });
@@ -60,7 +68,7 @@ test("full install re-reads the latest config and retains a higher operator limi
     if (!wroteLatest) { fs.writeFileSync(f.config, latest); wroteLatest = true; }
   } });
   assert.ok(wroteLatest);
-  assert.ok(fs.readFileSync(f.config, "utf8").includes(latest));
+  assert.ok(unwrapCapacity(fs.readFileSync(f.config, "utf8")).includes(latest));
   assert.deepEqual(result.receipt.advisorCapacity, { ...managed, maxDepth: 7, maxThreads: 12 });
 });
 
@@ -129,4 +137,55 @@ test("targeted command checks append capacity evidence only on explicit opt-in a
   assert.deepEqual(files.map((file) => ({ bytes: fs.readFileSync(file), mtime: fs.statSync(file).mtimeMs })), before);
   assert.equal(cli("install-routing.mts", ["apply", ...routingArgs.slice(1), "--check-advisor-capacity"]).status, 1);
   assert.equal(cli("install-observations.mts", [...observationArgs.slice(1), "--check-advisor-capacity"]).status, 1);
+});
+
+test("full reinstall preserves a valid prior opt-out until explicit re-opt-in", (t) => {
+  const before = "[agents]\nenabled = false\nmax_depth=2\nmax_threads=4\n";
+  const f = fixture(t, before);
+  assert.deepEqual(f.run({ preserveAgentLimits: true }).receipt.advisorCapacity, { status: "opted-out" });
+  assert.deepEqual(f.run().receipt.advisorCapacity, { status: "opted-out" });
+  assert.ok(fs.readFileSync(f.config, "utf8").includes(before));
+  assert.deepEqual(f.run({ preserveAgentLimits: false }).receipt.advisorCapacity, managed);
+  const config = fs.readFileSync(f.config, "utf8");
+  assert.match(config, /^# >>> Kherep Codex Advisor Capacity depth >>>$/m);
+  assert.match(config, /^enabled = false$/m);
+});
+
+test("full installer refuses every managed BOM layout before a transaction", (t) => {
+  for (const text of ["model='synthetic'\n", "[agents]\nmax_depth=2\n", "agents.max_depth=2\n"]) {
+    const source = "\ufeff" + text;
+    const f = fixture(t, source);
+    let writes = 0;
+    assert.throws(() => f.run({ afterWrite() { writes++; } }), /advisor-capacity-unsupported-config/);
+    assert.equal(writes, 0);
+    assert.equal(fs.readFileSync(f.config, "utf8"), source);
+    assert.equal(fs.existsSync(path.join(f.home, "backups")), false);
+  }
+});
+
+test("unknown capacity intent refuses implicit writes and permits explicit preserve or manage", (t) => {
+  const before = "[agents]\nmax_depth=2\nmax_threads=4\n";
+  const f = fixture(t, before);
+  f.run({ preserveAgentLimits: true });
+  const priorConfig = fs.readFileSync(f.config, "utf8");
+  const malformed = "{ synthetic broken receipt";
+  fs.writeFileSync(f.receipt, malformed);
+  let writes = 0;
+  assert.throws(() => f.run({ afterWrite() { writes++; } }), /advisor-capacity-intent-unavailable/);
+  assert.equal(writes, 0);
+  assert.equal(fs.readFileSync(f.config, "utf8"), priorConfig);
+  assert.equal(fs.readFileSync(f.receipt, "utf8"), malformed);
+  assert.deepEqual(f.run({ preserveAgentLimits: true }).receipt.advisorCapacity, { status: "opted-out" });
+  fs.writeFileSync(f.receipt, malformed);
+  assert.deepEqual(f.run({ preserveAgentLimits: false }).receipt.advisorCapacity, managed);
+});
+
+test("full installer verifies capacity when the explicitly selected home is a link", (t) => {
+  const f = fixture(t, "[agents]\nmax_depth=4\nmax_threads=7\n");
+  const link = path.join(f.root, "codex-link");
+  fs.symlinkSync(f.home, link, process.platform === "win32" ? "junction" : "dir");
+  const result = f.run({ codexHome: link });
+  assert.deepEqual(result.receipt.advisorCapacity, managed);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.receipt, "utf8")).advisorCapacity, managed);
+  assert.match(fs.readFileSync(f.config, "utf8"), /^# >>> Kherep Codex Advisor Capacity depth >>>\nmax_depth=5$/m);
 });
