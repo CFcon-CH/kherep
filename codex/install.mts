@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 import { productEnv } from "../lib/product-env.mts";
 import { nativeWorkspacePath } from "../lib/workspace-path.mts";
@@ -23,6 +24,7 @@ import {
 import { copyGithubBroker } from "../lib/github-broker-projection.mts";
 import { copyObservationBroker, renderObservationHook } from "./lib/observation-projection.mts";
 import { copyObservationSnapshot } from "./lib/observation-source.mts";
+import { checkAdvisorCapacity } from "./lib/agent-capacity.mts";
 import { prepareManagedConfig } from "./lib/config-preservation.mts";
 import { atlassianDestructiveGuard, command } from "./lib/parity-config.mts";
 import type { Capabilities, McpCompatibilityOptions, PluginMcpServer, RunCodex } from "./lib/contracts.mts";
@@ -101,6 +103,7 @@ export interface InstallOptions {
   // Issue #737. Writes the effective root role model and effort as the top-level
   // config.toml settings; otherwise both stay as the operator left them.
   applyRootModelPolicy?: boolean;
+  preserveAgentLimits?: boolean;
   memoryProvider?: unknown;
   memoryProviderConfig?: string;
   codexHome?: string;
@@ -501,6 +504,7 @@ export function install(options: InstallOptions = {}) {
     // recognised as managed and replaced; the selection file goes to the backup.
     retiredCentralBrain: retiredMemoryProvider?.binding
       ? retiredCentralBrainRender(retiredMemoryProvider.binding, mcp.node) : undefined,
+    preserveAgentLimits: options.preserveAgentLimits,
     startMarker: CONFIG_START,
     endMarker: CONFIG_END,
     retiredMcpServerNames,
@@ -800,6 +804,7 @@ export function install(options: InstallOptions = {}) {
       messagingClient: { status: messagingClient.enabled ? "configured" : "disabled" },
       // Issue #212: the top-level model_reasoning_effort the installer kept or set.
       reasoningEffort: preparedConfig.reasoningEffort,
+      advisorCapacity: preparedConfig.advisorCapacity,
       // Issue #737: the root apply status and the bytes it produced; the active
       // parent model of a running thread is not established by this receipt.
       rootModelPolicy: options.applyRootModelPolicy === true
@@ -820,6 +825,9 @@ export function install(options: InstallOptions = {}) {
     const anchorFile = path.join(codexHome, ...MODEL_SELECTION_FILES.anchor.split("/"));
     if (selection.receiptText !== null) transaction.writeFile(path.join(codexHome, ...MODEL_SELECTION_FILES.receipt.split("/")), selection.receiptText);
     transaction.writeFile(targets.receipt, `${JSON.stringify(receipt, null, 2)}\n`);
+    if (!isDeepStrictEqual(checkAdvisorCapacity(codexHome), preparedConfig.advisorCapacity)) {
+      throw new Error("advisor-capacity-target-verification-failed");
+    }
     assertSelectionWritten(codexHome, selection);
     if (selection.anchorText !== null) {
       transaction.writeFile(anchorFile, selection.anchorText);
@@ -855,7 +863,7 @@ export function install(options: InstallOptions = {}) {
 
 type CliOptions = Pick<InstallOptions,
   "codexHome" | "claudeConfigDir" | "registryFile" | "workspace" | "memoryProviderConfig"
-  | "authorizeObservationPublishing" | "messagingClient" | "refreshModels" | "applyRootModelPolicy">;
+  | "authorizeObservationPublishing" | "messagingClient" | "refreshModels" | "applyRootModelPolicy" | "preserveAgentLimits">;
 
 export function parseArgs(argv: string[]): CliOptions {
   const args = [...argv];
@@ -870,6 +878,10 @@ export function parseArgs(argv: string[]): CliOptions {
   ]);
   while (args.length) {
     const flag = args.shift();
+    if (flag === "--preserve-agent-limits") {
+      options.preserveAgentLimits = true;
+      continue;
+    }
     if (flag === "--apply-root-model-policy") {
       options.applyRootModelPolicy = true;
       continue;

@@ -1,10 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { checkAdvisorCapacity } from "./lib/agent-capacity.mts";
 import { updateRouting, rollbackRouting } from "./lib/routing-update.mts";
 
 export function main(args = process.argv.slice(2)): void {
   const [mode, ...rest] = args;
+  const capacityIndex = rest.indexOf("--check-advisor-capacity");
+  const checkCapacity = capacityIndex >= 0;
+  if (checkCapacity) {
+    if (mode !== "check") throw new Error("invalid routing command");
+    rest.splice(capacityIndex, 1);
+  }
   if (!["check", "apply", "rollback"].includes(mode ?? "") || rest.length % 2) throw new Error("invalid routing command");
   const allowed = mode === "rollback" ? ["--codex-home", "--backup-id"] : ["--codex-home", "--config-root", "--example-target"];
   const values = new Map<string, string>();
@@ -16,7 +23,13 @@ export function main(args = process.argv.slice(2)): void {
   const codexHome = values.get("--codex-home")!;
   const result = mode === "rollback" ? rollbackRouting({ codexHome, backupId: values.get("--backup-id")! })
     : updateRouting({ codexHome, mode: mode as "check" | "apply", configRoot: values.get("--config-root")!, exampleTarget: values.get("--example-target")! });
-  console.log(JSON.stringify(result));
+  if (!checkCapacity) {
+    console.log(JSON.stringify(result));
+    return;
+  }
+  const advisorCapacity = checkAdvisorCapacity(codexHome);
+  console.log(JSON.stringify({ ...result, advisorCapacity }));
+  if (advisorCapacity.status === "drift") process.exitCode = 1;
 }
 function isMainModule(): boolean {
   const entry = process.argv[1] || "";

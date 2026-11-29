@@ -31,6 +31,7 @@ Review a disposable candidate before replacing an existing setup. The CLI suppor
 | `--workspace` | Workspace in which Kherep applies |
 | `--codex-home` | Destination Codex configuration home |
 | `--apply-root-model-policy` | Write the effective root role model and effort as the top-level `config.toml` settings; without it they stay as you left them |
+| `--preserve-agent-limits` | Keep the existing advisor depth and concurrency, including absent settings. A full install otherwise raises them to at least 5 and 8. See [Codex blocker advice](CODEX-BLOCKER-ADVISOR.md) |
 | `--refresh-models` | Adopt the current shipped role defaults against a freshly read native model catalog, keeping every explicit user choice; required once on every host installed before the model-selection anchor existed |
 | `--claude-config-dir` | Shared Claude dependency/configuration home |
 | `--mcp-registry` | Absolute path to your source MCP registry |
@@ -148,6 +149,10 @@ On Windows use absolute paths such as `C:/Public/CandidateCodex` and
 `C:/Public/Kherep`. The host's stable launcher command is rendered through the
 shared pure renderer. No command or binding is inferred from installed text.
 
+Append `--check-advisor-capacity` to `check` to inspect `config.toml` and the
+parity receipt for [advisor capacity](CODEX-BLOCKER-ADVISOR.md). This opt-in
+adds a read-only result and exits nonzero on drift.
+
 `check` returns `ready` or `unchanged` without writes. `apply` accepts only the
 complete rendered predecessor bytes, or returns `unchanged` for the complete
 current bytes with no backup or timestamp change. Unknown drift, newline
@@ -223,6 +228,11 @@ For an existing known managed installation, review a disposable candidate, then 
 ```sh
 node codex/install-observations.mts --codex-home /absolute/codex-home --workspace /absolute/workspace
 ```
+
+For read-only verification, put `--check` before the target arguments.
+Append `--check-advisor-capacity` to check the installed
+[advisor capacity](CODEX-BLOCKER-ADVISOR.md) against the parity receipt.
+Capacity drift produces a nonzero exit.
 
 The handback upgrade recognizes exactly the affected agent, hooks, result helper, routing, Maestro rule and broker bytes from `57c0c471092623e15466300400a849f6bdda29b6`, frozen in `codex/parity/observation-handback-predecessor.json`, including the preceding Related serializer. Generated upgrade tests verify exact target bytes, idempotence, rollback and refusal of one-byte drift before writes. This recognition grants no installation authority and leaves unrelated configuration and native trust untouched.
 

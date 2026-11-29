@@ -25,9 +25,43 @@ The full chain needs four child levels from the root and enough concurrent
 slots for the active ancestors and the advisor. On the isolated Codex CLI
 0.169.0 fixture, the default one-level depth left a first-layer Luna child
 without a spawn tool. The same fixture completed the chain with
-`agents.max_depth = 5` and `agents.max_threads = 8`. These are measured
-fixture settings. Kherep uses the operator's existing limits. Desktop behavior
+`agents.max_depth = 5` and `agents.max_threads = 8`. Desktop behavior
 was outside this CLI measurement.
+
+A full Kherep install sets a floor of 5 for `agents.max_depth` and 8 for agent
+concurrency. It fills absent settings and raises lower values. Existing higher
+values keep their original integer spelling. The installer uses
+`max_threads` when the concurrency key is absent and keeps
+`max_concurrent_threads_per_session` when you already use that spelling.
+The two names are [Codex configuration aliases](https://developers.openai.com/codex/config-reference).
+An `[agents]` table and root dotted keys are supported. Conflicting aliases,
+duplicate keys, inline tables, array tables and unsupported limit values cause
+the managed install to stop before writing. The operator's `agents.enabled`
+setting stays as supplied. The receipt confirms file settings. The runtime can
+still withhold spawn tools, including when `agents.enabled = false`.
+
+Use the full installer with `--preserve-agent-limits` to keep the limits you
+supplied, including absent settings. For example:
+
+```sh
+node codex/install.mts --codex-home /absolute/codex-home --workspace /absolute/workspace --preserve-agent-limits
+```
+
+Opting out keeps your own limit on nested work and may make some advisor hops
+unavailable. Higher capacity can increase simultaneous model use and cost.
+
+The full installer records `advisorCapacity` in
+`orchestra/parity-receipt.json` and checks the written settings. If the
+install fails, rollback restores the prior config bytes or the prior absence
+of that file. A successful install keeps the prior bytes in its normal backup.
+
+To inspect an existing target without writing, append
+`--check-advisor-capacity` to the observation-only `--check` or routing-only
+`check` command. The capacity result is `managed` when the recorded settings
+match the target, `opted-out` after an explicit preserve install, or
+`unmanaged` for an older receipt without a capacity record. A mismatch,
+unreadable target or invalid receipt reports `drift` and exits nonzero.
+Apply and rollback use their original paths and do not accept this flag.
 
 Use the isolation option supported by the available spawn tool
 (`fork_turns: "none"` or `fork_context: false`). Pass only the safe, bounded
