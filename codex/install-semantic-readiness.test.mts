@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { windowsLunaStore } from "../modules/atl-jira-brokers/confluence-luna-windows.mts";
 import { installFromCli } from "./install.mts";
 import { fixtureModelOptions } from "./lib/model-policy.fixture.mts";
 import { workingTreeReader } from "./lib/model-selection-git.mts";
@@ -15,8 +14,6 @@ test("native Windows Codex projection warns once for an absent or unusable app s
   const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "kherep-terra-readiness-")));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const osHome = path.join(directory, "windows-account");
-  const sessionDirectory = path.join(osHome, ".kherep", "semantic-luna");
-  const session = path.join(sessionDirectory, "connection.dpapi");
   const registry = path.join(directory, "synthetic-registry.json");
   fs.writeFileSync(registry, '{"mcpServers":{}}');
   fs.mkdirSync(osHome);
@@ -30,18 +27,24 @@ test("native Windows Codex projection warns once for an absent or unusable app s
     if (previous === undefined) delete process.env.KHEREP_SEMANTIC_BACKEND;
     else process.env.KHEREP_SEMANTIC_BACKEND = previous;
   });
-  const project = async (backend?: string) => {
+  const project = async (backend?: string, grant: "missing" | "present" | "unknown" = "missing") => {
     if (backend === undefined) delete process.env.KHEREP_SEMANTIC_BACKEND;
     else process.env.KHEREP_SEMANTIC_BACKEND = backend;
     logs.length = 0;
+    let probes = 0;
     const result = await installFromCli({
       ...fixtureModelOptions(), modelSelectionGit: git,
       homeDir: osHome, codexHome, workspace, claudeRegistryFile: registry,
       claudeConfigDir: path.join(directory, "empty-claude"), nodePath: process.execPath,
       skipPluginRegistration: true, resolveRegistryRuntime: () => ({}), log: line => logs.push(line),
       controlPlaneOutbox: path.join(directory, "outbox"),
-    }, async () => assert.fail("test attempted catalog access"));
+    }, async () => assert.fail("test attempted catalog access"), async (home) => {
+      assert.equal(home, osHome);
+      probes++;
+      return grant;
+    });
     assert.equal(result.codexHome, codexHome);
+    assert.equal(probes, backend === "twg" ? 0 : 1);
     return logs.filter(line => line.startsWith("install: WARNING Codex Terra"));
   };
 
@@ -50,33 +53,11 @@ test("native Windows Codex projection warns once for an absent or unusable app s
   assert.match(missing[0], /node modules\/atl-jira-brokers\/confluence-luna-cli\.mts consent/);
   assert.match(missing[0], /configured knowledge space.*query.*titles.*excerpts/);
   assert.ok(fs.existsSync(path.join(workspace, "tools", "atl-confluence.mts")));
-  assert.equal(fs.existsSync(sessionDirectory), false);
-
-  fs.mkdirSync(sessionDirectory, { recursive: true });
-  fs.writeFileSync(session, "");
   assert.equal((await project("model")).length, 1);
   assert.deepEqual(await project("twg"), []);
-
-  const seed = { hostId: "urn:uuid:00000000-0000-4000-8000-000000000001" };
-  const store = windowsLunaStore(sessionDirectory);
-  await store.transaction(tx => tx.save(seed));
-  const seeded = fs.readFileSync(session);
-  assert.equal((await project()).length, 1, "a durable host seed alone has no grant");
-  assert.deepEqual(fs.readFileSync(session), seeded);
-
-  const state = { ...seed, credential: {
-    clientId: "oaiapp_synthetic", subject: "synthetic-owner", idToken: "synthetic-id",
-    accessToken: "synthetic-access", refreshToken: "synthetic-refresh",
-    scope: "chatgpt.tokens.use.direct", expiresAt: 1_800_000_000_000,
-  } };
-  await store.transaction(tx => tx.save(state));
-  const granted = fs.readFileSync(session);
-  assert.deepEqual(await project(), []);
-  assert.deepEqual(fs.readFileSync(session), granted);
-
-  fs.writeFileSync(session, "invalid synthetic protected snapshot");
-  assert.deepEqual(await project(), [], "unreadable state remains unknown");
-  assert.equal(fs.readFileSync(session, "utf8"), "invalid synthetic protected snapshot");
+  assert.deepEqual(await project(undefined, "present"), []);
+  assert.deepEqual(await project(undefined, "unknown"), []);
+  assert.deepEqual(fs.readdirSync(osHome), []);
 });
 
 test("Darwin install gives a static Terra setup hint and does not create OS account state", async t => {

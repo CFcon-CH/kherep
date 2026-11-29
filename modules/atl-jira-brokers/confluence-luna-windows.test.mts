@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { once } from "node:events";
@@ -20,7 +20,7 @@ test("the documented CLI has offline help and refuses arbitrary probe inputs", (
 test("Windows storage protects bytes at rest, locks across independent stores, and survives failed updates", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const { windowsLunaStore } = await import("./confluence-luna-windows.mts");
+  const { windowsLunaGrantPresence, windowsLunaStore } = await import("./confluence-luna-windows.mts");
   const dir = await mkdtemp(path.join(tmpdir(), "kherep-luna-test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const first = windowsLunaStore(dir);
@@ -46,6 +46,42 @@ test("Windows storage protects bytes at rest, locks across independent stores, a
   await second.transaction(async (tx) => assert.deepEqual(await tx.load(), value));
   await second.transaction(async (tx) => tx.save({ token: "synthetic-replacement" }));
   await first.transaction(async (tx) => assert.deepEqual(await tx.load(), { token: "synthetic-replacement" }));
+
+  await t.test("grant presence distinguishes missing, granted and unreadable snapshots without changing them", async (t) => {
+    const home = await realpath(await mkdtemp(path.join(tmpdir(), "kherep-grant-presence-")));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const directory = path.join(home, ".kherep", "semantic-luna");
+    const file = path.join(directory, "connection.dpapi");
+    assert.equal(await windowsLunaGrantPresence(home), "missing");
+    assert.deepEqual(await readdir(home), [], "a presence check must never create the store");
+
+    async function expectVerdict(text: "missing" | "present" | "unknown") {
+      const bytes = await readFile(file);
+      const entries = (await readdir(directory)).sort();
+      assert.equal(await windowsLunaGrantPresence(home), text);
+      assert.deepEqual(await readFile(file), bytes);
+      assert.deepEqual((await readdir(directory)).sort(), entries);
+    }
+
+    await mkdir(directory, { recursive: true });
+    await writeFile(file, "");
+    await expectVerdict("missing");
+
+    const store = windowsLunaStore(directory);
+    const seed = { hostId: "urn:uuid:00000000-0000-4000-8000-000000000001" };
+    await store.transaction(tx => tx.save(seed));
+    await expectVerdict("missing");
+
+    await store.transaction(tx => tx.save({ ...seed, credential: {
+      clientId: "oaiapp_synthetic", subject: "synthetic-owner", idToken: "synthetic-id",
+      accessToken: "synthetic-access", refreshToken: "synthetic-refresh",
+      scope: "chatgpt.tokens.use.direct", expiresAt: 1_800_000_000_000,
+    } }));
+    await expectVerdict("present");
+
+    await writeFile(file, "invalid synthetic protected snapshot");
+    await expectVerdict("unknown");
+  });
 });
 
 const childSource = `
