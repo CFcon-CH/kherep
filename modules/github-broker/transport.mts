@@ -1,4 +1,4 @@
-import { fail, object } from './contract.mts';
+import { fail, nodeId, object, UUID } from './contract.mts';
 /** The one answer of a GET that was asked to treat 404 as absent. Compare by identity. */
 export const ABSENT: Record<string, unknown> = Object.freeze({});
 /** `list` reads a top-level JSON array as `{items}` (GET only, and only there with a query); any other answer must be an object. */
@@ -8,11 +8,42 @@ const EMPTY_OK = [201, 202, 204];
 const PATH = /^\/(?:[A-Za-z0-9_./-]|%5B|%5D)+$/, QUERY = /^\/(?:[A-Za-z0-9_./-]|%5B|%5D)+\?[A-Za-z0-9_.=&:/-]+$/;
 // The only DELETE: one branch ref (branch.delete).
 const BRANCH_REF = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/git\/refs\/heads\/[A-Za-z0-9._/-]+$/;
+const REPO_PATH = '/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+';
+export const READY_RUN_PAGE = 25, READY_RUN_PAGES = 3;
+const READY_RUNS = new RegExp(`^${REPO_PATH}/actions/workflows/[1-9][0-9]*/runs\\?event=pull_request&head_sha=[0-9a-f]{40}&per_page=${READY_RUN_PAGE}&page=[1-${READY_RUN_PAGES}]$`);
+
+// No operation can submit a caller-provided GraphQL document.
+const READY_PULL_FIELDS = 'id number state merged isDraft headRefOid headRefName baseRefName repository { id } headRepository { id }';
+export const READY_CHECK_QUERY = `query BrokerReadyCheck($pullRequestId: ID!) {
+  node(id: $pullRequestId) {
+    ... on PullRequest {
+      ${READY_PULL_FIELDS}
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 1) { totalCount } } } } }
+    }
+  }
+}`;
+export const READY_MUTATION = `mutation BrokerMarkReady($pullRequestId: ID!, $clientMutationId: String!) {
+  markPullRequestReadyForReview(input: {pullRequestId: $pullRequestId, clientMutationId: $clientMutationId}) {
+    clientMutationId
+    pullRequest { ${READY_PULL_FIELDS} }
+  }
+}`;
+function readyGraphql(body:Record<string,unknown>|undefined):boolean {
+  if (!body || Object.keys(body).length !== 2 || !Object.hasOwn(body,'query') || !Object.hasOwn(body,'variables')) return false;
+  const variables = body.variables as Record<string,unknown> | null;
+  if (!variables || !Object.hasOwn(variables,'pullRequestId') || !nodeId(variables.pullRequestId)) return false;
+  const count = Object.keys(variables).length;
+  return body.query === READY_CHECK_QUERY && count === 1 || body.query === READY_MUTATION && count === 2
+    && Object.hasOwn(variables,'clientMutationId') && typeof variables.clientMutationId === 'string' && UUID.test(variables.clientMutationId);
+}
 /** `limit` requests per invocation; an operation raises it only through its handler's `requests`. */
 export function transport(fetcher: typeof fetch = fetch, limit = 10): Http {
   let count = 0;
   return async (method, endpoint, token, body, absent, list) => {
-    const shaped = list ? method === 'GET' && (PATH.test(endpoint) || QUERY.test(endpoint)) : PATH.test(endpoint) && (method !== 'DELETE' || BRANCH_REF.test(endpoint));
+    const readyRuns = READY_RUNS.test(endpoint);
+    const shaped = /^\/+graphql(?:[/?]|$)/i.test(endpoint) ? endpoint === '/graphql' && method === 'POST' && !absent && !list && readyGraphql(body)
+      : readyRuns ? method === 'GET' && !body && !absent && !list
+      : list ? method === 'GET' && (PATH.test(endpoint) || QUERY.test(endpoint)) : PATH.test(endpoint) && (method !== 'DELETE' || BRANCH_REF.test(endpoint));
     if (++count > limit || !shaped || endpoint.includes('..')) fail('transport-failed');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
@@ -26,7 +57,9 @@ export function transport(fetcher: typeof fetch = fetch, limit = 10): Http {
       if (bytes === 0 && !list && EMPTY_OK.includes(response.status)) return {};
       const answer: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (list) return Array.isArray(answer) ? {items:answer} : fail('transport-failed');
-      return object(answer);
+      const item = object(answer);
+      if (readyRuns) return {...item,hasNext:/;\s*rel="next"/i.test(response.headers.get('link') ?? '')};
+      return item;
     } catch { return fail('transport-failed'); } finally { clearTimeout(timer); }
   };
 }

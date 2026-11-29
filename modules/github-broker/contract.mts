@@ -1,14 +1,15 @@
 export type Runtime = 'claude' | 'codex';
 export const ISSUE_OPERATIONS = ['issue.create','issue.comment','issue.update'] as const;
-export const GITHUB_OPERATIONS = ['branch.push','pr.create','pr.update','pr.comment','run.rerun','run.cancel','pr.merge','branch.delete'] as const;
+export const GITHUB_OPERATIONS = ['branch.push','pr.create','pr.update','pr.comment','run.rerun','run.cancel','pr.merge','branch.delete','pr.ready'] as const;
 export type IssueOperation = typeof ISSUE_OPERATIONS[number];
 export type Operation = IssueOperation | typeof GITHUB_OPERATIONS[number];
 export type Request = { operationId: string; repository: string; operation: Operation | 'verify' | 'identity'; issueNumber?: number; title?: string; body?: string; labels?: string[]; state?: 'open' | 'closed'; stateReason?: 'completed' | 'not_planned' | 'reopened';
   branch?: string; sha?: string; head?: string; base?: string; draft?: boolean; prNumber?: number; runId?: number; failedOnly?: boolean };
 export type ErrorCode = 'invalid-request' | 'label-required' | 'policy-disabled' | 'policy-invalid' | 'key-access-denied' | 'auth-refused' | 'target-refused' | 'transport-failed' | 'verification-failed' | 'operation-conflict' | 'operation-busy' | 'receipt-invalid' | 'receipt-full' | 'outcome-unknown' | 'git-unavailable';
-/** The fixed reasons a `target-refused` may name (branch.delete only); never provider text. */
+/** Fixed target refusal reasons, without provider text. */
 export type RefusalReason = 'default-branch' | 'pull-list-incomplete' | 'open-pull-request' | 'pull-not-found' | 'pull-not-closed' | 'foreign-head' | 'pull-head-mismatch'
-  | 'foreign-author' | 'open-base-pull-request' | 'branch-rules' | 'pull-ref-mismatch' | 'protected-branch' | 'head-moved' | 'unexpected-answer';
+  | 'foreign-author' | 'open-base-pull-request' | 'branch-rules' | 'pull-ref-mismatch' | 'protected-branch' | 'head-moved' | 'unexpected-answer'
+  | 'pull-not-open-draft' | 'workflow-incomplete' | 'workflow-unbound' | 'workflow-not-green' | 'checks-not-green';
 export class BrokerError extends Error {
   code: ErrorCode; reason?: RefusalReason;
   constructor(code: ErrorCode, reason?: RefusalReason) { super(code); this.code = code; if (reason) this.reason = reason; }
@@ -23,6 +24,7 @@ export function exact(value: Record<string, unknown>, allowed: string[]): void {
 }
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const SHA = /^[0-9a-f]{40}$/;
+export const nodeId = (v:unknown):v is string => typeof v === 'string' && /^[A-Za-z0-9_+/-]{1,254}={0,2}$/.test(v);
 export function positive(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) > 0; }
 export function slug(value: unknown): value is string { return typeof value === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/.test(value); }
 /** A plain branch name of this repository: no ref prefix, owner, glob, `..` or trailing dot. */
@@ -36,11 +38,11 @@ function validLabels(value: unknown): boolean {
 const FIELDS: Record<string, string[]> = {
   'issue.create':['title','body','labels'], 'issue.comment':['issueNumber','body'], 'issue.update':['issueNumber','title','body','state','stateReason'], verify:[], identity:[],
   'branch.push':['branch','sha'], 'pr.create':['head','base','title','body','draft','labels'], 'pr.update':['prNumber','title','body','state','base'], 'pr.comment':['prNumber','body'],
-  'run.rerun':['runId','failedOnly'], 'run.cancel':['runId'], 'pr.merge':['prNumber','sha'], 'branch.delete':['branch','sha','prNumber'],
+  'run.rerun':['runId','failedOnly'], 'run.cancel':['runId'], 'pr.merge':['prNumber','sha'], 'branch.delete':['branch','sha','prNumber'], 'pr.ready':['prNumber','sha'],
 };
 const REQUIRED: Record<string, string[]> = {
   'issue.create':['title'], 'issue.comment':['issueNumber','body'], 'issue.update':['issueNumber'], 'branch.push':['branch','sha'], 'pr.create':['head','base','title'],
-  'pr.update':['prNumber'], 'pr.comment':['prNumber','body'], 'run.rerun':['runId'], 'run.cancel':['runId'], 'pr.merge':['prNumber','sha'], 'branch.delete':['branch','sha','prNumber'],
+  'pr.update':['prNumber'], 'pr.comment':['prNumber','body'], 'run.rerun':['runId'], 'run.cancel':['runId'], 'pr.merge':['prNumber','sha'], 'branch.delete':['branch','sha','prNumber'], 'pr.ready':['prNumber','sha'],
 };
 export function parseRequest(text: string): Request {
   if (Buffer.byteLength(text) > 65536) fail('invalid-request');
