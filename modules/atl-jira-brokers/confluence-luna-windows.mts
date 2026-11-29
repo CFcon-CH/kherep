@@ -177,8 +177,11 @@ async function lockMarker(file: string, signal?: AbortSignal): Promise<FileHandl
 }
 
 // The OS account, independent of Codex home overrides, selects the credential
-// directory. The optional directory exists for synthetic Windows tests only.
-export function windowsLunaStore(testDirectory?: string): LunaStore {
+// directory. The optional overrides exist for synthetic Windows tests only.
+export function windowsLunaStore(
+  testDirectory?: string,
+  closeLock = (handle: FileHandle) => handle.close(),
+): LunaStore {
   return {
     async transaction(action, signal) {
       if (process.platform !== "win32") throw new LunaError("Luna authorization: Windows protected storage is required");
@@ -195,16 +198,20 @@ export function windowsLunaStore(testDirectory?: string): LunaStore {
       }
       const file = path.join(canonical, grantName);
       const handle = await lockMarker(path.join(canonical, "connection.lock"), signal);
+      let result;
+      let closeFailed = false;
       try {
         signal?.throwIfAborted();
-        return await action({ load: () => load(file), save: (value) => save(file, value) });
+        result = await action({ load: () => load(file), save: (value) => save(file, value) });
       } finally {
         try {
-          await handle.close();
+          await closeLock(handle);
         } catch {
-          throw storageError();
+          closeFailed = true;
         }
       }
+      if (closeFailed) throw storageError();
+      return result;
     },
   };
 }

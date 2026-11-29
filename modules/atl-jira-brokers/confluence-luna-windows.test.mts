@@ -47,6 +47,30 @@ test("Windows storage protects bytes at rest, locks across independent stores, a
   await second.transaction(async (tx) => tx.save({ token: "synthetic-replacement" }));
   await first.transaction(async (tx) => assert.deepEqual(await tx.load(), { token: "synthetic-replacement" }));
 
+  await t.test("lock close failure preserves the action rejection and sanitizes cleanup-only failure", async (t) => {
+    const directory = await realpath(await mkdtemp(path.join(tmpdir(), "kherep-lock-close-")));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const failingClose = windowsLunaStore(directory, async (handle) => {
+      await handle.close();
+      throw new Error("synthetic native close details");
+    });
+    for (const primary of [new Error("synthetic action failure"), null, undefined]) {
+      await assert.rejects(failingClose.transaction(async () => { throw primary; }),
+        (observed) => Object.is(observed, primary));
+    }
+
+    const controller = new AbortController();
+    await assert.rejects(failingClose.transaction(async () => {
+      controller.abort();
+      controller.signal.throwIfAborted();
+    }, controller.signal), (observed) => observed === controller.signal.reason);
+
+    await assert.rejects(failingClose.transaction(async () => "synthetic success"), {
+      message: "Luna authorization: protected Windows storage is unavailable",
+    });
+    assert.equal(await windowsLunaStore(directory).transaction(async () => "synthetic success"), "synthetic success");
+  });
+
   await t.test("grant presence distinguishes missing, granted and unreadable snapshots without changing them", async (t) => {
     const home = await realpath(await mkdtemp(path.join(tmpdir(), "kherep-grant-presence-")));
     t.after(() => rm(home, { recursive: true, force: true }));
