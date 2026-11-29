@@ -7,6 +7,7 @@ import {
   BEFORE, END, FRESH, HEAD, OPTIONS, REFUSAL, START, TAIL, managedBlock, tomlDocument,
 } from "./managed-block-split.fixture.mts";
 import { render } from "./parity-config.mts";
+import { scanDocument } from "./toml-block-structure.mts";
 
 // Issue #274. Measured on a Windows host: the Codex app, storing hook trust,
 // rewrote config.toml so that its trust tables sit inside the managed block,
@@ -182,6 +183,15 @@ test("re-anchors every #274 layout to the same bytes as before issue #684", () =
     [fromNode(fromPin(split(TAIL))), split274],
   ];
   for (const [config, expected] of cases) assert.equal(prepareManagedConfig(config, OPTIONS).config, expected);
+});
+
+test("CRLF table headers keep their byte spans and a stray CR stays invalid", () => {
+  const bytes = "[agents]\r\nmax_depth = 5\r\n", next = "[tui]\r\n";
+  const config = "# fixture\r\n" + bytes + next;
+  const { tables } = scanDocument(config);
+  assert.deepEqual(tables.map(({ span }) => config.slice(span.start, span.end)), [bytes, next]);
+  for (const malformed of ["[agents]\r", "[ag\rents]\n", "[agents]\r\r\n"])
+    assert.throws(() => scanDocument(malformed), /Cannot read the TOML structure safely/);
 });
 
 // Issue #906: a header path is parsed key by key instead of by a backtracking expression.

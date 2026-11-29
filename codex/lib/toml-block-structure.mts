@@ -95,7 +95,8 @@ export function scanDocument(text: string): ScannedDocument {
     if (lineStart && !open.length) {
       const line = text.slice(at, lineEnd(text, at));
       if (/^[ \t]*\[/.test(line)) {
-        headers.push({ start: at, ...headerPath(line) });
+        const header = line.endsWith("\r") && text[at + line.length] === "\n" ? line.slice(0, -1) : line;
+        headers.push({ start: at, ...headerPath(header) });
         at += line.length;
         continue;
       }

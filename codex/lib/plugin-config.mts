@@ -30,7 +30,9 @@ export function setPluginEnabled(config: string, pluginId: string, enabled: bool
     throw new Error(`Refusing to update duplicate enabled settings in ${header}`);
   }
   if (enabledIndexes.length) {
-    lines[enabledIndexes[0]] = `enabled = ${enabled}`;
+    const setting = `enabled = ${enabled}`;
+    if (lines[enabledIndexes[0]] === setting) return config;
+    lines[enabledIndexes[0]] = setting;
   } else {
     lines.splice(headerIndex + 1, 0, `enabled = ${enabled}`);
   }

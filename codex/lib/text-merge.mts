@@ -70,6 +70,7 @@ export function enableHooks(config: string): string {
   }
   for (let index = section + 1; index < end; index += 1) {
     if (/^\s*hooks\s*=/.test(lines[index])) {
+      if (lines[index] === "hooks = true") return config;
       lines[index] = "hooks = true";
       return lines.join(newline);
     }
