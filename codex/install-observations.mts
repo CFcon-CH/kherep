@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { checkAdvisorCapacity } from './lib/agent-capacity.mts';
 import { InstallTransaction } from './lib/install-transaction.mts';
 import { renderAgent } from './lib/component-render.mts';
 import { selectModelResolution } from './lib/model-install-state.mts';
@@ -216,9 +217,10 @@ function modelSelectionReport(overlay: ObserverOverlayPlan | undefined) {
     return overlay ? { kind: 'v2-overlay', selectionId: overlay.selectionId, effectivePairUnchanged: true, observer: overlay.installedName }
         : { kind: 'v1-compatibility' };
 }
-export function checkObservationPublisher(options: ObservationInstallOptions) {
+export function checkObservationPublisher(options: ObservationInstallOptions & { checkAdvisorCapacity?: boolean }) {
     const { changedContextDefinitions, overlay } = prepareObservationPublisher(options);
-    return { contextWorkspaceBinding: 'installer-workspace', changedContextDefinitions, nativeTrustReview: 'required', predecessorRecognized: true, unknownObservationDrift: false, pinUnchanged: true, modelSelection: modelSelectionReport(overlay), sandbox: 'read-only', nativeToolDiscovery: 'UNKNOWN' };
+    return { contextWorkspaceBinding: 'installer-workspace', changedContextDefinitions, nativeTrustReview: 'required', predecessorRecognized: true, unknownObservationDrift: false, pinUnchanged: true, modelSelection: modelSelectionReport(overlay), sandbox: 'read-only', nativeToolDiscovery: 'UNKNOWN',
+        ...(options.checkAdvisorCapacity && { advisorCapacity: checkAdvisorCapacity(options.codexHome) }) };
 }
 export function installObservationPublisher(options: ObservationInstallOptions) {
     const { home, workspace, repo, changes, config, newAgent, agentFile, capabilities, overlay, changedContextDefinitions } = prepareObservationPublisher(options);
@@ -296,10 +298,17 @@ if (main) {
         const check = args[0] === '--check';
         if (check)
             args.shift();
+        const capacityIndex = args.indexOf('--check-advisor-capacity');
+        const checkCapacity = capacityIndex >= 0;
+        if (checkCapacity) {
+            if (!check) throw new Error();
+            args.splice(capacityIndex, 1);
+        }
         if (args.length !== 4 || args[0] !== '--codex-home' || args[2] !== '--workspace')
             throw new Error();
         const options = { codexHome: args[1], workspace: args[3] };
-        const result = check ? checkObservationPublisher(options) : installObservationPublisher(options).receipt;
+        const result = check ? checkObservationPublisher({ ...options, checkAdvisorCapacity: checkCapacity }) : installObservationPublisher(options).receipt;
+        if ('advisorCapacity' in result && result.advisorCapacity?.status === 'drift') process.exitCode = 1;
         process.stdout.write(JSON.stringify(result) + '\n');
     }
     catch (error) {

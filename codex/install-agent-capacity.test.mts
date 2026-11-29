@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { install, parseArgs, type InstallOptions } from "./install.mts";
+import { fixtureModelOptions } from "./lib/model-policy.fixture.mts";
+import { renderIntercom } from "../bootstrap/render-intercom.mts";
+import { launcherCommand } from "../modules/control-plane/node/launcher.mts";
+
+const managed = { status: "managed", maxDepth: 5, maxThreads: 8, concurrencyKey: "max_threads" };
+
+function fixture(t: TestContext, initial?: string) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kherep-install-capacity-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "codex"), workspace = path.join(root, "workspace");
+  const registry = path.join(root, "synthetic-registry.json");
+  fs.mkdirSync(home);
+  fs.writeFileSync(registry, '{"mcpServers":{}}');
+  const config = path.join(home, "config.toml");
+  if (initial !== undefined) fs.writeFileSync(config, initial);
+  const receipt = path.join(home, "orchestra", "parity-receipt.json");
+  const run = (overrides: InstallOptions = {}) => install({
+    ...fixtureModelOptions(), codexHome: home, workspace, homeDir: root,
+    registryFile: registry, claudeRegistryFile: registry, claudeConfigDir: path.join(root, "synthetic-claude"),
+    controlPlaneOutbox: path.join(root, "outbox"), nodePath: process.execPath, skipPluginRegistration: true,
+    installAtlassianTools: false, memoryProvider: { provider: "unconfigured" }, resolveRegistryRuntime: () => ({}),
+    runCodex: () => "codex-cli synthetic", log: () => {}, ...overrides,
+  });
+  return { root, home, workspace, config, receipt, run };
+}
+
+function cli(script: string, args: string[]) {
+  return spawnSync(process.execPath, [path.join(import.meta.dirname, script), ...args], { encoding: "utf8", timeout: 20_000 });
+}
+
+test("the full installer CLI has an explicit capacity opt-out", () => {
+  assert.deepEqual(parseArgs(["--preserve-agent-limits"]), { preserveAgentLimits: true });
+});
+
+test("full install raises limits, records the actual values and backs up the exact config", (t) => {
+  const before = '# operator comment\n[agents]\nenabled = false\nmax_depth = 2 # depth\nmax_concurrent_threads_per_session = 4 # threads\n';
+  const f = fixture(t, before);
+  const result = f.run();
+  const expected = { ...managed, concurrencyKey: "max_concurrent_threads_per_session" };
+  assert.deepEqual(result.receipt.advisorCapacity, expected);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.receipt, "utf8")).advisorCapacity, expected);
+  const config = fs.readFileSync(f.config, "utf8");
+  assert.ok(config.includes(before.replace("2 # depth", "5 # depth").replace("4 # threads", "8 # threads")));
+  assert.doesNotMatch(config, /^max_threads\s*=/m);
+  assert.equal(fs.readFileSync(path.join(result.backupRoot, "config.toml"), "utf8"), before);
+});
+
+test("full install re-reads the latest config and retains a higher operator limit", (t) => {
+  const f = fixture(t, "[agents]\nmax_depth=2\nmax_threads=3\n");
+  let wroteLatest = false;
+  const latest = "[agents]\nmax_depth=7\nmax_threads=12\n";
+  const result = f.run({ afterWrite() {
+    if (!wroteLatest) { fs.writeFileSync(f.config, latest); wroteLatest = true; }
+  } });
+  assert.ok(wroteLatest);
+  assert.ok(fs.readFileSync(f.config, "utf8").includes(latest));
+  assert.deepEqual(result.receipt.advisorCapacity, { ...managed, maxDepth: 7, maxThreads: 12 });
+});
+
+test("full install rejects conflicting settings before opening its transaction", (t) => {
+  const before = "[agents]\nmax_threads=8\nmax_concurrent_threads_per_session=8\n";
+  const f = fixture(t, before);
+  let writes = 0;
+  assert.throws(() => f.run({ afterWrite() { writes++; } }), /advisor-capacity-unsupported-config/);
+  assert.equal(writes, 0);
+  assert.equal(fs.readFileSync(f.config, "utf8"), before);
+  assert.equal(fs.existsSync(path.join(f.home, "backups")), false);
+});
+
+for (const before of ["[agents]\nmax_threads=2 # preserve\n", undefined]) {
+  test("late failure restores " + (before ? "the exact original config" : "config absence"), (t) => {
+    const f = fixture(t, before);
+    let reached = false;
+    assert.throws(() => f.run({ afterWrite() {
+      if (!fs.existsSync(f.receipt)) return;
+      assert.deepEqual(JSON.parse(fs.readFileSync(f.receipt, "utf8")).advisorCapacity, managed);
+      assert.match(fs.readFileSync(f.config, "utf8"), /max_threads\s*=\s*8/);
+      reached = true;
+      throw new Error("synthetic late capacity failure");
+    } }), /synthetic late capacity failure/);
+    assert.ok(reached);
+    assert.equal(fs.existsSync(f.receipt), false);
+    if (before === undefined) assert.equal(fs.existsSync(f.config), false);
+    else assert.equal(fs.readFileSync(f.config, "utf8"), before);
+  });
+}
+
+test("full installer records opt-out without changing the operator's supplied agents form", (t) => {
+  const before = "agents = { enabled = false, max_depth = 2 }\n";
+  const f = fixture(t, before);
+  assert.deepEqual(f.run({ preserveAgentLimits: true }).receipt.advisorCapacity, { status: "opted-out" });
+  assert.ok(fs.readFileSync(f.config, "utf8").includes(before));
+});
+
+test("targeted command checks append capacity evidence only on explicit opt-in and never write it", (t) => {
+  const f = fixture(t);
+  f.run();
+  const binding = { configRoot: path.join(f.root, "synthetic-node"), exampleTarget: "fixture/session" };
+  const routing = path.join(f.home, "orchestra", "ROUTING.md");
+  const source = fs.readFileSync(path.join(import.meta.dirname, "ROUTING.md"), "utf8");
+  const routedText = renderIntercom(source, { command: launcherCommand(binding.configRoot, process.platform), exampleTarget: binding.exampleTarget });
+  fs.writeFileSync(routing, routedText);
+  const observationArgs = ["--check", "--codex-home", f.home, "--workspace", f.workspace];
+  const routingArgs = ["check", "--codex-home", f.home, "--config-root", binding.configRoot, "--example-target", binding.exampleTarget];
+
+  for (const [script, args] of [["install-routing.mts", routingArgs], ["install-observations.mts", observationArgs]] as const) {
+    const normal = cli(script, args);
+    assert.equal(normal.status, 0, normal.stderr);
+    assert.equal(Object.hasOwn(JSON.parse(normal.stdout), "advisorCapacity"), false);
+    const checked = cli(script, [...args, "--check-advisor-capacity"]);
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.deepEqual(JSON.parse(checked.stdout).advisorCapacity, managed);
+  }
+  fs.writeFileSync(f.config, fs.readFileSync(f.config, "utf8").replace("max_threads = 8", "max_threads = 4"));
+  const files = [f.config, f.receipt, routing];
+  const before = files.map((file) => ({ bytes: fs.readFileSync(file), mtime: fs.statSync(file).mtimeMs }));
+  for (const [script, args] of [["install-routing.mts", routingArgs], ["install-observations.mts", observationArgs]] as const) {
+    const result = cli(script, [...args, "--check-advisor-capacity"]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).advisorCapacity, { status: "drift", reason: "limits-mismatch" });
+  }
+  assert.deepEqual(files.map((file) => ({ bytes: fs.readFileSync(file), mtime: fs.statSync(file).mtimeMs })), before);
+  assert.equal(cli("install-routing.mts", ["apply", ...routingArgs.slice(1), "--check-advisor-capacity"]).status, 1);
+  assert.equal(cli("install-observations.mts", [...observationArgs.slice(1), "--check-advisor-capacity"]).status, 1);
+});
