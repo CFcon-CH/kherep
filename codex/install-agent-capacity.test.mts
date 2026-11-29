@@ -167,6 +167,39 @@ test("full installer keeps the BOM and schema at the true first line, and model 
   assert.equal(fs.readFileSync(f.config, "utf8"), raised);
 });
 
+test("approval re-anchoring retains raised capacity bytes and refuses an unowned extra scalar", (t) => {
+  const prefix = "\ufeff#:schema https://example.invalid/codex.schema.json\r\nmodel = 'synthetic'\r\n";
+  const f = fixture(t, prefix);
+  f.run();
+  const config = fs.readFileSync(f.config, "utf8");
+  const raised = config.replace("max_depth = 5", "max_depth = +12 # keep depth")
+    .replace("max_threads = 8", "max_concurrent_threads_per_session = 0x10 # keep alias");
+  const end = "# <<< Kherep Codex Maestro <<<";
+  const approval = "[mcp_servers.kherep_observations.tools.publish_observations]\napproval_mode = \"approve\"";
+  const interleave = (source: string) => source.replace(end, approval + "\n" + end);
+  fs.writeFileSync(f.config, interleave(raised));
+  const first = f.run();
+  const lifted = fs.readFileSync(f.config, "utf8");
+  assert.deepEqual(first.receipt.advisorCapacity, { ...managed, maxDepth: 12, maxThreads: 16, concurrencyKey: "max_concurrent_threads_per_session" });
+  assert.ok(lifted.startsWith(prefix));
+  assert.match(lifted, /max_depth = \+12 # keep depth\r\n/);
+  assert.match(lifted, /max_concurrent_threads_per_session = 0x10 # keep alias\r\n/);
+  assert.ok(lifted.slice(lifted.indexOf(end)).includes(approval));
+  f.run();
+  assert.equal(fs.readFileSync(f.config, "utf8"), lifted);
+
+  const withOperator = raised.replace("[agents]\r\n", "[agents]\r\nenabled = false # operator\r\n");
+  fs.writeFileSync(f.config, withOperator);
+  f.run();
+  assert.equal(fs.readFileSync(f.config, "utf8"), withOperator);
+  const ambiguous = interleave(withOperator);
+  fs.writeFileSync(f.config, ambiguous);
+  let writes = 0;
+  assert.throws(() => f.run({ afterWrite() { writes++; } }), /unmatched MCP tables/);
+  assert.equal(writes, 0);
+  assert.equal(fs.readFileSync(f.config, "utf8"), ambiguous);
+});
+
 test("unknown capacity intent refuses implicit writes and permits explicit preserve or manage", (t) => {
   const before = "[agents]\nmax_depth=2\nmax_threads=4\n";
   const f = fixture(t, before);

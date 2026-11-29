@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { advisorCapacityFragments } from "./agent-capacity-config.mts";
 import { hasExactExternalDeliverHooks, pointControlPlaneHooksAt } from "./control-plane-hook-path.mts";
 import type { McpCompatibilityOptions, McpProjection, McpServerSpec, PluginMcpServer } from "./contracts.mts";
 import * as managedConfig from "./managed-config.mts";
@@ -37,6 +38,7 @@ export interface ConfigUpgradeResult {
 }
 
 export interface ManagedConfigOptions {
+  includeOwnedAdvisorCapacity?: boolean;
   // Issue #737. Only with --apply-root-model-policy: the effective root role pair.
   applyRootModel?: { model: string; effort: string };
   observationPublisher?: import("./observation-projection.mts").ObservationProjection;
@@ -223,8 +225,11 @@ export function prepareManagedConfig(config: string, options: ManagedConfigOptio
     // again once the split is undone; any other unknown block still refuses.
     if (!(error instanceof UnknownManagedFragmentError)) throw error;
     // Issue #921: a retired server's tables, which the install removes anyway, hold no lift back.
-    anchored = reanchorSplitManagedBlock(managedConfig.removeMcpTables(config, options.retiredMcpServerNames, markers(options)),
-      options.startMarker, options.endMarker, error.knownFragments);
+    const candidate = managedConfig.removeMcpTables(config, options.retiredMcpServerNames, markers(options));
+    const withCapacity = options.includeOwnedAdvisorCapacity
+      ? advisorCapacityFragments(candidate, markers(options), error.knownFragments) : [];
+    const reanchor = (fragments: string[]) => reanchorSplitManagedBlock(candidate, options.startMarker, options.endMarker, fragments);
+    anchored = (withCapacity.length ? reanchor(withCapacity) : undefined) ?? reanchor(error.knownFragments);
     if (!anchored) throw error;
     baseline = anchored.config;
     result = prepareAnchoredConfig(baseline, options, config);

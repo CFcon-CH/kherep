@@ -500,6 +500,7 @@ export function install(options: InstallOptions = {}) {
   const intercom = intercomValues(messagingClient.configRoot);
   const root = selection.resolution.roles.root.effective;
   const managedConfigOptions = {
+    includeOwnedAdvisorCapacity: true,
     applyRootModel: options.applyRootModelPolicy === true ? { model: root.model, effort: root.effort } : undefined,
     observationPublisher: { entry: path.join(workspace, "tools", "observation-stdio.mts"), home: codexHome },
     memoryProvider: memoryProvider.provider,

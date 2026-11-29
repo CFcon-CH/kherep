@@ -47,6 +47,11 @@ before writing. The operator's `agents.enabled`
 setting stays as supplied. The receipt confirms file settings. The runtime can
 still withhold spawn tools, including when `agents.enabled = false`.
 
+An intact managed block preserves extra operator settings in `[agents]`.
+If Codex has split the block around trust or approval tables, a generated
+capacity table with extra settings may prevent the installer from verifying
+ownership. In that case it stops before writing.
+
 Use the full installer with `--preserve-agent-limits` to keep the limits you
 supplied, including absent settings. For example:
 

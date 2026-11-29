@@ -167,6 +167,34 @@ function preparedTableOffset(config: string, placement: Placement): number {
   return intro.start;
 }
 
+// Re-anchor only a generated table with both exact regions and no operator keys.
+export function advisorCapacityFragments(source: string, placement: Placement, known: string[]): string[] {
+  const config = source.replace(/^\ufeff/u, "");
+  try {
+    const limits = limitsIn(config);
+    const table = limits.table;
+    if (!table || (!limits.maxDepth?.marked && !limits.empty.has("depth"))
+      || (!limits.maxThreads?.marked && !limits.empty.has("concurrency"))) return [];
+    const { multiline } = scanDocument(config.replace(/\r(?=\n)/g, " "));
+    const lines = [...structuralLines(config, multiline)];
+    const starts = lines.filter(({ text }) => text === placement.start);
+    const ends = lines.filter(({ text }) => text === placement.end);
+    const intros = lines.filter(({ text }) => text === PARITY_INTRO);
+    if (starts.length !== 1 || ends.length !== 1 || intros.length !== 1) return [];
+    const [start] = starts, [end] = ends, [intro] = intros;
+    if (table.start < start.end || intro.start <= table.start || intro.start >= end.start || intro.end > table.end
+      || !/^\[agents\]\r?\n$/.test(config.slice(table.start, nextLine(config, table.start)))
+      || !/^[ \t\r\n]*$/.test(config.slice(start.end, table.start))) return [];
+    const allowed = new Set([limits.maxDepth?.line.start, limits.maxThreads?.line.start]);
+    const body = lines.filter(line => line.start > table.start && line.start < intro.start);
+    const prefix = config.slice(table.start, intro.start);
+    if (!/\r?\n[ \t]*\r?\n$/.test(prefix) || body.some(line => !allowed.has(line.start)
+      && !MARKER_LINES.has(line.text) && !/^[ \t]*$/.test(line.text))) return [];
+    return known.filter(fragment => fragment.trimStart().startsWith(PARITY_INTRO + "\n"))
+      .map(fragment => prefix + fragment.trimStart());
+  } catch { return []; }
+}
+
 export function planAdvisorCapacity(config: string, preserve = false, placement?: Placement): { config: string; receipt: AdvisorCapacityReceipt } {
   if (preserve) return { config, receipt: { status: "opted-out" } };
   const bom = config.startsWith("\ufeff") ? "\ufeff" : "";

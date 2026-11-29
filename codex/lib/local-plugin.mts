@@ -178,7 +178,7 @@ export function ownedPluginConfig(config: string): { config: string; preferredEn
   }
   const enabledValue = enabled[0]?.match(/^\s*enabled\s*=\s*(true|false)\b/);
   const preferredEnabled = enabledValue ? enabledValue[1] === "true" : true;
-  return { config: lines.join(config.includes("\r\n") ? "\r\n" : "\n"), preferredEnabled };
+  return { config, preferredEnabled };
 }
 
 export function registerLocalPlugin(marketplaceRoot: string, pluginId: string, options: LocalPluginOptions = {}): void {
