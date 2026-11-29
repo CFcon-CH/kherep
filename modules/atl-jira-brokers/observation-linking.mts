@@ -26,7 +26,6 @@ export interface LinkingContext {
     session: ConfluenceSession;
     home: string;
     semantic: SemanticSearch;
-    env: Record<string, string | undefined>;
     authority: () => Promise<Authority>;
     assertAuthorityUnchanged: () => Promise<void>;
     now?: () => number;
@@ -74,7 +73,7 @@ export function observationLinking(ctx: LinkingContext) {
     const { session } = ctx;
     const now = ctx.now ?? Date.now;
     const semantic = (query: string, limit?: number, options?: SemanticOptions) =>
-        ctx.semantic(query, limit ?? 25, { env: ctx.env, ...options });
+        ctx.semantic(query, limit ?? 25, options);
     const deps = (spaceId: string, spaceKey: string, errors: string[], log: (line: string) => void, createdId?: string): NeighbourDeps => ({ session, spaceId, spaceKey, semantic,
         log, logError: (line: string) => errors.push(line), update: async (id: string, value: string, message: string) => {
             await ctx.assertAuthorityUnchanged();

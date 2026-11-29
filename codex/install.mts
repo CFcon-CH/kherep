@@ -12,6 +12,9 @@ import { resolveTarget as resolveCredentialTarget } from "../bootstrap/atl-crede
 import { ATLASSIAN_MCP_SERVER, resolveTokenBinding, tokenBindingProblem } from "../lib/atlassian-mcp-binding.mts";
 import { mergeLocalInferenceConfig } from "../bootstrap/render-profile.mts";
 import { intercomValues, renderIntercom } from "../bootstrap/render-intercom.mts";
+import { CODEX_CONSENT_COMMAND } from "../modules/atl-jira-brokers/confluence-luna-auth.mts";
+import { windowsLunaGrantPresence } from "../modules/atl-jira-brokers/confluence-luna-windows.mts";
+import { selectSemanticBackend } from "../modules/atl-jira-brokers/confluence-semantic.mts";
 import * as registryBridgeModule from "../modules/mcp-auth-bridge/registry-http-wrapper.mts";
 import { setPluginEnabled } from "./lib/plugin-config.mts";
 import {
@@ -160,7 +163,11 @@ export type ModelCatalogReader = (options: { codexHome: string }) => Promise<unk
 // The async entry point collects metadata before the synchronous transaction.
 // A reinstall plans from the anchored, verified support snapshot and reads a
 // catalog only when the selection needs fresh support (issue #737).
-export async function installFromCli(options: InstallOptions, readCatalog: ModelCatalogReader = readAvailableModels) {
+export async function installFromCli(
+  options: InstallOptions,
+  readCatalog: ModelCatalogReader = readAvailableModels,
+  readWindowsGrant = windowsLunaGrantPresence,
+) {
   const codexHome = resolvedCodexHome(options);
   const repoRoot = path.resolve(import.meta.dirname, "..");
   let modelCatalog = options.modelCatalog;
@@ -173,7 +180,20 @@ export async function installFromCli(options: InstallOptions, readCatalog: Model
     try { modelCatalog = await readCatalog({ codexHome }); }
     catch (error) { throw error instanceof CatalogReadError ? error : new CatalogReadError(); }
   }
-  return install({ ...options, codexHome, modelCatalog });
+  const result = install({ ...options, codexHome, modelCatalog });
+  const platform = options.platform || process.platform;
+  if (selectSemanticBackend(process.env.KHEREP_SEMANTIC_BACKEND) === "model") {
+    const log = options.log ?? ((line) => process.stderr.write(line + "\n"));
+    if (platform === "win32" && await readWindowsGrant(options.homeDir) === "missing") {
+      log("install: WARNING Codex Terra needs app authorization. From the Kherep source checkout, run " + CODEX_CONSENT_COMMAND
+        + ". Terra ranks the configured knowledge space using the query, candidate titles and indexed excerpts.");
+    }
+    if (platform === "darwin") {
+      log("install: Codex Terra on macOS uses the login Keychain. For first-time setup from the Kherep source checkout, run "
+        + CODEX_CONSENT_COMMAND + ".");
+    }
+  }
+  return result;
 }
 
 // Issue #507, part 4 (lead decision 8). Codex skips a changed hook definition until it is
@@ -291,6 +311,15 @@ export function install(options: InstallOptions = {}) {
     confluenceModelRunner: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-model-runner.mts"),
     confluenceSemanticPool: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-semantic-pool.mts"),
     confluenceSemanticModel: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-semantic-model.mts"),
+    confluenceLunaHttp: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-http.mts"),
+    confluenceLunaResponses: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-responses.mts"),
+    confluenceLunaMetadata: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-metadata.mts"),
+    confluenceLunaAuth: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-auth.mts"),
+    confluenceLunaWindows: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-windows.mts"),
+    confluenceLunaPlatform: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-platform.mts"),
+    confluenceLunaMacos: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos.mts"),
+    confluenceLunaMacosNative: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos-native.mts"),
+    confluenceLunaMacosPipe: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos-pipe.mts"),
     confluenceSemanticTwg: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-semantic-twg.mts"),
     confluencePageCli: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-page-cli.mts"),
     confluenceSpaceIndex: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-space-index.mts"),
@@ -356,6 +385,15 @@ export function install(options: InstallOptions = {}) {
     confluenceModelRunner: path.join(workspace, "tools", "confluence-model-runner.mts"),
     confluenceSemanticPool: path.join(workspace, "tools", "confluence-semantic-pool.mts"),
     confluenceSemanticModel: path.join(workspace, "tools", "confluence-semantic-model.mts"),
+    confluenceLunaHttp: path.join(workspace, "tools", "confluence-luna-http.mts"),
+    confluenceLunaResponses: path.join(workspace, "tools", "confluence-luna-responses.mts"),
+    confluenceLunaMetadata: path.join(workspace, "tools", "confluence-luna-metadata.mts"),
+    confluenceLunaAuth: path.join(workspace, "tools", "confluence-luna-auth.mts"),
+    confluenceLunaWindows: path.join(workspace, "tools", "confluence-luna-windows.mts"),
+    confluenceLunaPlatform: path.join(workspace, "tools", "confluence-luna-platform.mts"),
+    confluenceLunaMacos: path.join(workspace, "tools", "confluence-luna-macos.mts"),
+    confluenceLunaMacosNative: path.join(workspace, "tools", "confluence-luna-macos-native.mts"),
+    confluenceLunaMacosPipe: path.join(workspace, "tools", "confluence-luna-macos-pipe.mts"),
     confluenceSemanticTwg: path.join(workspace, "tools", "confluence-semantic-twg.mts"),
     confluencePageCli: path.join(workspace, "tools", "confluence-page-cli.mts"),
     confluenceSpaceIndex: path.join(workspace, "tools", "confluence-space-index.mts"),
@@ -525,6 +563,15 @@ export function install(options: InstallOptions = {}) {
       [sources.confluenceModelRunner, targets.confluenceModelRunner],
       [sources.confluenceSemanticPool, targets.confluenceSemanticPool],
       [sources.confluenceSemanticModel, targets.confluenceSemanticModel],
+      [sources.confluenceLunaHttp, targets.confluenceLunaHttp],
+      [sources.confluenceLunaResponses, targets.confluenceLunaResponses],
+      [sources.confluenceLunaMetadata, targets.confluenceLunaMetadata],
+      [sources.confluenceLunaAuth, targets.confluenceLunaAuth],
+      [sources.confluenceLunaWindows, targets.confluenceLunaWindows],
+      [sources.confluenceLunaPlatform, targets.confluenceLunaPlatform],
+      [sources.confluenceLunaMacos, targets.confluenceLunaMacos],
+      [sources.confluenceLunaMacosNative, targets.confluenceLunaMacosNative],
+      [sources.confluenceLunaMacosPipe, targets.confluenceLunaMacosPipe],
       [sources.confluenceSemanticTwg, targets.confluenceSemanticTwg],
       [sources.confluencePageCli, targets.confluencePageCli],
       [sources.confluenceSpaceIndex, targets.confluenceSpaceIndex],

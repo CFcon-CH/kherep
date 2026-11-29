@@ -6,14 +6,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { install } from './install.mts';
 import { installObservationPublisher, checkObservationPublisher } from './install-observations.mts';
+import { workingTreeReader } from './lib/model-selection-git.mts';
 import { fixtureModelOptions, legacyModelHome } from './lib/model-policy.fixture.mts';
 import { OBSERVATION_ENV_VARS, OBSERVATION_TOOLS, PREDECESSOR_OBSERVATION_ENV_VARS, PREDECESSOR_OBSERVATION_TOOLS,
     renderObservationPublisher } from './lib/observation-projection.mts';
 const REPO = path.resolve(import.meta.dirname, '..');
 const BASE = 'ba8cf9b9f40bb0c8ff9c5cd636d085db416d17e4';
+const release = '6546ad68b1c0383a21f23de915a44268f04aebf3';
+const terra = JSON.parse(fs.readFileSync(path.join(REPO, 'codex/parity/observation-terra-predecessor.json'), 'utf8')) as { revision: string; sha256: Record<string, string> };
 const old = JSON.parse(fs.readFileSync(path.join(REPO, 'codex/parity/observation-semantic-backend-predecessor.json'), 'utf8')) as Record<string, string>;
 const source = (relative: string) => fs.readFileSync(path.join(REPO, relative), 'utf8');
 function snapshot(root: string) {
@@ -29,22 +33,24 @@ function snapshot(root: string) {
     walk(root);
     return rows;
 }
-function fixture(t: { after(fn: () => void): void }, tools: readonly string[]) {
+function fixture(t: { after(fn: () => void): void }, tools: readonly string[], earlier = true) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'observation-semantic-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const home = path.join(root, 'home'), workspace = path.join(root, 'workspace');
     fs.mkdirSync(home);
     const registry = path.join(root, 'synthetic-registry.json');
     fs.writeFileSync(registry, '{"mcpServers":{}}', { mode: 0o600 });
-    install({ ...fixtureModelOptions(), codexHome: home, workspace, claudeRegistryFile: registry, claudeConfigDir: path.join(root, 'empty-claude'),
+    const modelSource = workingTreeReader(REPO);
+    const modelSelectionGit = { head: () => release, at: () => modelSource, workingTree: () => modelSource, assertClean() {} };
+    install({ ...fixtureModelOptions(), modelSelectionGit, codexHome: home, workspace, claudeRegistryFile: registry, claudeConfigDir: path.join(root, 'empty-claude'),
         nodePath: process.execPath, skipPluginRegistration: true, resolveRegistryRuntime: () => ({}), log: () => {}, controlPlaneOutbox: path.join(root, 'outbox') });
     legacyModelHome(home);
     // The ba8cf9b9 broker bytes of every closure file this change touches; files new in #1020 did not exist then.
-    for (const [relative, bytes] of Object.entries(old)) fs.writeFileSync(path.join(workspace, 'tools', path.basename(relative)), bytes);
+    if (earlier) for (const [relative, bytes] of Object.entries(old)) fs.writeFileSync(path.join(workspace, 'tools', path.basename(relative)), bytes);
     const config = path.join(home, 'config.toml'), entry = { entry: path.join(workspace, 'tools', 'observation-stdio.mts'), home };
     const text = fs.readFileSync(config, 'utf8'), current = renderObservationPublisher(entry, process.execPath);
     assert.equal(text.split(current).length, 2);
-    fs.writeFileSync(config, text.replace(current, renderObservationPublisher(entry, process.execPath, tools, PREDECESSOR_OBSERVATION_ENV_VARS)));
+    if (earlier) fs.writeFileSync(config, text.replace(current, renderObservationPublisher(entry, process.execPath, tools, PREDECESSOR_OBSERVATION_ENV_VARS)));
     return { root, home, workspace, config };
 }
 test('the env_vars change adds exactly the semantic backend variables', () => {
@@ -112,4 +118,75 @@ test('a closure file that matches neither source nor a predecessor still refuses
     const file = path.join(f.workspace, 'tools', 'confluence-semantic.mts');
     fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8')}x`);
     assert.throws(() => installObservationPublisher({ codexHome: f.home, workspace: f.workspace }), /observation-broker-drift/);
+});
+
+test('the exact public predecessor upgrades to Terra without touching config or allowing broker drift', { skip: !hasGit && 'no git history' }, t => {
+    assert.equal(terra.revision, release);
+    const f = fixture(t, OBSERVATION_TOOLS, false);
+    const beforeConfig = fs.readFileSync(f.config);
+    const closure = new Set<string>(), queue = ['observation-stdio.mts'];
+    const rows: Record<string, string> = {};
+    while (queue.length) {
+        const name = queue.shift()!;
+        if (closure.has(name)) continue;
+        closure.add(name);
+        const key = 'modules/atl-jira-brokers/' + name;
+        const before = git('show', release + ':' + key);
+        for (const [, spec] of before.matchAll(/(?:from\s*|import\s*)['"]\.\/([^'"]+\.mts)['"]/g)) queue.push(spec);
+        if (before === source(key)) continue;
+        rows[key] = createHash('sha256').update(before).digest('hex');
+        fs.writeFileSync(path.join(f.workspace, 'tools', name), before);
+    }
+    assert.deepEqual(terra.sha256, rows);
+    installObservationPublisher({ codexHome: f.home, workspace: f.workspace });
+    assert.deepEqual(fs.readFileSync(f.config), beforeConfig);
+    for (const name of Object.keys(rows)) assert.equal(fs.readFileSync(path.join(f.workspace, 'tools', path.basename(name)), 'utf8'), source(name));
+    const after = snapshot(f.root);
+    installObservationPublisher({ codexHome: f.home, workspace: f.workspace });
+    assert.deepEqual(snapshot(f.root), after);
+});
+
+const macBase = '7731b040834d632bff0e0505f205c33fe0f1cfcd';
+const hasMacBase = (() => { try { git('cat-file', '-e', `${macBase}^{commit}`); return true; } catch { return false; } })();
+
+test('the exact Windows Terra closure upgrades to macOS with rollback and drift refusal', { skip: !hasMacBase && 'no predecessor history' }, t => {
+    const f = fixture(t, OBSERVATION_TOOLS, false);
+    const manifest = JSON.parse(source('codex/parity/observation-terra-macos-predecessor.json')) as { revision: string; sha256: Record<string, string> };
+    assert.equal(manifest.revision, macBase);
+    const oldFiles = new Set<string>();
+    const queue = ['observation-stdio.mts'];
+    const rows: Record<string, string> = {};
+    const tools = path.join(f.workspace, 'tools');
+    while (queue.length) {
+        const name = queue.shift()!;
+        if (oldFiles.has(name)) continue;
+        oldFiles.add(name);
+        const relative = 'modules/atl-jira-brokers/' + name;
+        const bytes = git('show', macBase + ':' + relative);
+        for (const [, spec] of bytes.matchAll(/(?:from\s*|import\s*)['"]\.\/([^'"]+\.mts)['"]/g)) queue.push(spec);
+        if (bytes === source(relative)) continue;
+        rows[relative] = createHash('sha256').update(bytes).digest('hex');
+        fs.writeFileSync(path.join(tools, name), bytes);
+    }
+    assert.deepEqual(manifest.sha256, rows);
+    const newFiles = fs.readdirSync(tools).filter(name => name === 'confluence-luna-platform.mts' || name.startsWith('confluence-luna-macos'));
+    assert.ok(newFiles.includes('confluence-luna-platform.mts') && newFiles.includes('confluence-luna-macos.mts'));
+    for (const name of newFiles) fs.unlinkSync(path.join(tools, name));
+    const beforeConfig = fs.readFileSync(f.config);
+    const before = snapshot(f.root);
+    const options = { codexHome: f.home, workspace: f.workspace };
+    const edited = path.join(tools, 'confluence-semantic-model.mts');
+    const predecessor = fs.readFileSync(edited);
+    fs.appendFileSync(edited, '\n// foreign change\n');
+    assert.throws(() => installObservationPublisher(options), /observation-broker-drift/);
+    assert.deepEqual(fs.readFileSync(f.config), beforeConfig);
+    fs.writeFileSync(edited, predecessor);
+    assert.throws(() => installObservationPublisher({ ...options, afterWrite() {
+        if (newFiles.every(name => fs.existsSync(path.join(tools, name)))) throw new Error('synthetic failure after helper closure copy');
+    } }), /rolled-back/);
+    assert.deepEqual(snapshot(f.root), before);
+    const result = installObservationPublisher(options);
+    assert.equal(result.receipt.installedHashesMatch, true);
+    for (const name of newFiles) assert.equal(fs.readFileSync(path.join(tools, name), 'utf8'), source('modules/atl-jira-brokers/' + name));
+    assert.deepEqual(fs.readFileSync(f.config), beforeConfig);
 });

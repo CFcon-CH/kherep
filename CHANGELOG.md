@@ -11,23 +11,20 @@ increments the minor version; every other release increments the patch version.
 
 ### Added
 
-- Semantic search backend `model` beside `twg` (#1020). The small model of the
-  calling runtime ranks a candidate pool built on the host (BM25 over the
-  space's leaf titles plus one CQL full-text request): Claude Haiku through
-  `claude -p` under the Claude broker, Luna through `codex exec` under the
-  Codex broker, through the existing CLI sign-ins. `KHEREP_SEMANTIC_BACKEND=
-  model|twg` selects it. Claude defaults to `model` after passing the frozen
-  comparison against twg (20 queries, on-topic top-3 pages 38 vs 32, no
-  errors, model stage median 5 s); Codex stays on `twg`, and its `model` path
-  fails closed without starting a process until a tool-free Luna path exists.
-  The child has an environment allowlist, an empty
-  fixed working directory, no session file and a 45 s limit with a tree kill;
-  Claude Code below 2.1.293 and an unlisted Codex feature name fail closed.
-  `related` prints `semantic<TAB>unavailable<TAB><reason>` when the semantic
-  half did not run, and `claude-obs` then reports UNKNOWN instead of "found no
-  page". `search` matches a hit by page id first. The Codex observation table
-  forwards `KHEREP_SEMANTIC_BACKEND` and `KHEREP_CODEX_BIN`; both earlier
-  tables upgrade in place.
+- Codex defaults to Terra (`gpt-6.1-terra`) for Central Brain search on native Windows
+  and macOS (#1020), using Kherep's separate app authorization under the user's ChatGPT
+  account. The broker verifies the site's resolved space key and ID against the
+  canonical configuration before sending the query, candidate titles and
+  indexed excerpts in one tool-free Responses request. The CLI and
+  `related_candidates` share the route. Model selection is the default on
+  every host. Interactive macOS consent registers a dedicated helper for the
+  OS user's login Keychain. Codex reports model ranking unavailable on Linux. Set `KHEREP_SEMANTIC_BACKEND=twg`
+  to use Rovo. Provider failure ends the attempt. Claude
+  retains Haiku 5.5 as its default.
+  Terra completed 20/20 comparison queries. The top-three relevance total
+  was 40 versus 38 for the saved Rovo baseline (research subset 9 versus 7).
+  The model median was 2.7705 s and the maximum was under 7.35 s. The maximum
+  in-process broker time was 12.272 s.
 - Attribution for a slow node event loop (#1012), metadata only. An exchange
   round that takes 2 s (its cadence) or longer logs `kherep-node: round slow`
   with the wall and CPU time of each step, the process CPU time and how busy

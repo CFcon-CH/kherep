@@ -1,6 +1,7 @@
 // Shared fakes for the model backend tests (issue #1020): an inventory, a
 // recording Confluence session, a fake CLI gate and a fake model child. No
 // network, no process, no clock.
+import path from "node:path";
 import { requestError, SCOPES, type ConfluenceSession, type RequestSpec } from "./confluence-contract.mts";
 import { CODEX_DISABLED_FEATURES, type GateExec } from "./confluence-model-gates.mts";
 import type { ChildResult, ChildRun, SpawnModel } from "./confluence-model-runner.mts";
@@ -42,7 +43,7 @@ export function fakeGate(options: { claude?: string; codex?: string; features?: 
     calls.push([file, ...args]);
     if (options.fail) throw new Error("spawn failed");
     if (args[0] === "features") return { stdout: (options.features ?? CODEX_DISABLED_FEATURES).map((n) => `${n}  stable  true`).join("\n") };
-    return { stdout: /codex/.test(file) ? `codex-cli ${options.codex ?? "0.169.0"}` : `${options.claude ?? "2.1.332"} (Claude Code)` };
+    return { stdout: /codex/.test(path.basename(file)) ? `codex-cli ${options.codex ?? "0.169.0"}` : `${options.claude ?? "2.1.332"} (Claude Code)` };
   };
   return { exec, calls };
 }

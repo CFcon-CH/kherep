@@ -92,8 +92,10 @@ workspace path uses forward slashes, including Windows paths. The file is fully
 managed and rewritten on every install; the same install transaction restores
 prior bytes or removes a newly created file on failure. Other rule files are
 untouched. Only these two read-only knowledge lookup verbs run outside the
-sandbox without approval review. Broker `search` also executes `twg rovo search`
-as a child under the local Teamwork Graph sign-in. The rule excludes all other
+sandbox without approval review. The explicit Rovo backend executes `twg rovo search`
+as a child under the local Teamwork Graph sign-in. Codex defaults to model ranking,
+with Terra available on native Windows and macOS through Kherep's separately authorized ChatGPT
+app. The rule excludes all other
 verbs and `atl-confluence-ccoder.mts`. A compound shell command such as
 `x && node ... search` does not match this rule; other installed rules are
 evaluated separately.
@@ -225,6 +227,7 @@ flowchart TB
         CT --> AD
         MA -.->|independent target read| CB
         CB --> CS[Configured Confluence space]
+        CB -.->|verified site and space, separate app consent| OR[OpenAI Responses: Terra]
     end
 
     subgraph P[MCP projection]
@@ -275,6 +278,14 @@ Repairs accept the exact owned environment as either an inline table or Codex's 
 All writes use the existing install transaction and backup. Rollback restores the prior configuration and managed files.
 
 The Central Brain Confluence space is the supported shared knowledge base. Configured unrelated MCP services remain optional and preserve their transport and authorization rules. Obsolete or edited managed configurations require explicit operator recovery when exact ownership cannot be verified.
+
+## Knowledge-space semantic ranking
+
+The Codex broker defaults to `gpt-6.1-terra` through Kherep's separate ChatGPT app authorization on native Windows and macOS. The CLI and `related_candidates` share the same runtime binding. The Confluence session's origin must match the broker's configured Atlassian site, and the resolved key and ID must match `<CODEX_HOME>/kherep/confluence.json`. The standalone read-only CLI uses this scope independently of publication authority. The observation workflow retains its own authority gate.
+
+The broker builds candidates locally from the resolved space. It checks the account's Terra catalog entry, then sends one Responses request with the query, numbered candidate titles and indexed excerpts, a fixed instruction, streaming and `store: false`. The broker accepts one validated tool-free completion and maps candidate numbers back to the inventory. A failure ends the attempt. On Linux the model route stops before ranking because it lacks a supported ChatGPT credential store. `KHEREP_SEMANTIC_BACKEND=twg` selects Rovo explicitly on any platform.
+
+Consent uses the system browser and a loopback OAuth callback. On Windows, DPAPI protects the separate app session and a kernel-held file lock protects each transaction. On macOS, consent builds a dedicated native helper once. The helper targets the OS account's file-based login Keychain and owns both the kernel lock and all synchronous Keychain operations for a transaction. The child and broker exchange credential state over private pipes. If the broker exits, the helper completes an in-flight write before yielding the lock. The browser wait happens outside the lock. The final exchange and save recheck the account binding under the lock. The fixed synthetic probe shares the production transport. The scoped observation updater recognizes changed broker files by their exact public predecessor digests. [Codex Terra authorization and probe](../modules/atl-jira-brokers/README.md#codex-terra-ranking-on-windows-and-macos)
 
 ## Knowledge-space maintenance
 

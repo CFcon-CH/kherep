@@ -9,14 +9,15 @@
 // the result, so a caller can say "nothing matched" only when nothing matched.
 // No backend ever calls the other: a failure is reported, never papered over.
 import type { ConfluenceSession } from "./confluence-contract.mts";
-import { runtimeOf, type Runtime } from "./confluence-runtime-label.mts";
+import { runtimeOf } from "./confluence-runtime-label.mts";
+import { codexHome } from "./confluence-model-gates.mts";
+import { siteOrigin } from "./confluence-session.mts";
 import { modelProposals, type ModelDeps } from "./confluence-semantic-model.mts";
 import { twgProposals, type TwgDeps } from "./confluence-semantic-twg.mts";
 import type { SpaceIndex } from "./confluence-space-index.mts";
 
 export { itemsFrom, resolveTwg, titlesFrom, twgProposals, type TwgDeps, type TwgLookup } from "./confluence-semantic-twg.mts";
-// The name every caller and test used before #1020. It stays the twg backend.
-export { twgProposals as semanticProposals } from "./confluence-semantic-twg.mts";
+export { semanticSearch as semanticProposals };
 
 // One search hit as the search returned it. The id is the Confluence page id
 // when the hit carried a readable one, else empty and the title decides; the
@@ -51,6 +52,7 @@ export type ExecLike = (
 export interface SemanticPool {
   session: ConfluenceSession;
   spaceKey: string;
+  spaceId: string;
   pages: SpaceIndex;
 }
 
@@ -63,29 +65,24 @@ export interface SemanticOptions {
 
 export type SemanticBackend = "model" | "twg";
 
-// The default per runtime. Each value is set from that runtime's comparison
-// against twg (issue #1020): passed = "model", not passed or not run = "twg".
-// Claude passed all five criteria on 2026-11-27 (N = 20, P3 38 vs 32); Codex
-// has no tool-free Luna path yet and stays on twg.
-// Versioned and installed like every broker file; no host setting carries it.
-export const DEFAULT_BACKEND: Readonly<Record<Runtime, SemanticBackend>> = { "claude-code": "model", codex: "twg" };
-
-export interface SemanticDeps extends TwgDeps, ModelDeps {
-  defaults?: Readonly<Record<Runtime, SemanticBackend>>;
+export function selectSemanticBackend(override?: string): SemanticBackend | undefined {
+  const chosen = override?.trim() || "model";
+  return chosen === "model" || chosen === "twg" ? chosen : undefined;
 }
+
+export type SemanticDeps = TwgDeps & ModelDeps;
 
 export type SemanticSearch = (query: string, limit?: number, deps?: SemanticDeps) => Promise<Proposals>;
 
-// Precedence: an injected search (tests) never reaches here; then
-// KHEREP_SEMANTIC_BACKEND; then the default of the bound runtime. A call without
-// a bound runtime keeps the pre-#1020 behaviour, the twg backend.
+// An explicit backend overrides the model default. The model route checks
+// runtime binding and platform support separately from backend selection.
 export async function semanticSearch(query: string, limit = 25, deps: SemanticDeps = {}): Promise<Proposals> {
   const env = deps.env ?? process.env;
-  const chosen = (env.KHEREP_SEMANTIC_BACKEND ?? "").trim();
-  if (chosen && chosen !== "model" && chosen !== "twg") {
+  const chosen = env.KHEREP_SEMANTIC_BACKEND?.trim();
+  const backend = selectSemanticBackend(chosen);
+  if (!backend) {
     return { titles: [], items: [], error: `semantic search did not run: KHEREP_SEMANTIC_BACKEND "${chosen}" is not one of model, twg` };
   }
-  const backend = (chosen || (deps.runtime ? (deps.defaults ?? DEFAULT_BACKEND)[deps.runtime] : "twg")) as SemanticBackend;
   if (backend === "twg") return { ...(await twgProposals(query, limit, { ...deps, env })), backend: "twg" };
   const answer = await modelProposals(query, limit, { ...deps, env });
   return { ...answer, backend: deps.runtime ? `model:${deps.runtime}` : "model" };
@@ -93,7 +90,20 @@ export async function semanticSearch(query: string, limit = 25, deps: SemanticDe
 
 // The broker entry file is the runtime (design section 3): each entry binds
 // its own credential variable here once. No environment sniffing.
-export function semanticFor(credEnv: string, env?: Record<string, string | undefined>): SemanticSearch {
+// Test I/O is supplied at construction, never through a CLI flag or MCP argument.
+export type SemanticIO = Pick<SemanticDeps, "platform" | "luna" | "trace" | "cli" | "exec" | "read" | "remove">;
+
+export function semanticFor(credEnv: string, env?: NodeJS.ProcessEnv, options: {
+  home?: string;
+  io?: SemanticIO;
+} = {}): SemanticSearch {
   const runtime = runtimeOf(credEnv);
-  return (query, limit, deps = {}) => semanticSearch(query, limit, { env, ...deps, runtime });
+  if (runtime === "claude-code") {
+    return (query, limit, deps = {}) => semanticSearch(query, limit, { env, ...deps, ...options.io, runtime });
+  }
+  const boundEnv = { ...env ?? process.env };
+  const siteBinding = { KHEREP_ATL_SITE: boundEnv.KHEREP_ATL_SITE };
+  const codexScope = { home: options.home ?? codexHome(boundEnv), origin: () => siteOrigin(siteBinding) };
+  return (query, limit, deps = {}) =>
+    semanticSearch(query, limit, { ...deps, ...options.io, env: boundEnv, runtime, codexScope });
 }

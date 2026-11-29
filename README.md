@@ -79,6 +79,7 @@ flowchart LR
   end
 
   confluence[("Confluence space<br/>Central Brain")]
+  terra["OpenAI Responses<br/>Codex Terra ranking on Windows and macOS"]
   model["Local model server"]
   mcp["Configured MCP services"]
   worker["Control Plane Worker<br/>Cloudflare, pair loop admission"]
@@ -91,6 +92,7 @@ flowchart LR
   bootstrap -->|one resolved model snapshot| codex
   bootstrap -->|binds| githook
   runtimes --> brokers --> confluence
+  brokers -.->|configured-space query and candidates, account consent| terra
   runtimes --> githubBroker --> github["GitHub.com public repository"]
   codex -->|validated native main-turn IDs, installed observer model, read-only filesystem| observationAdapter["Narrow observation MCP adapter"]
   observationAdapter -->|authority, journal, readback| brokers
@@ -133,7 +135,7 @@ cache; see the [service adoption contract](docs/INSTALLATION.md).
 
 [![Relief: scribes of Claude Code and Codex bring findings to one archive; a scale weighs the evidence, the broker seals each scroll, private matters stay in a locked shrine.](assets/illustrations/kherep-brain-relief.svg)](https://raw.githubusercontent.com/CFcon-CH/kherep/main/assets/illustrations/kherep-brain.svg)
 
-Sessions are asked to search the space before answering, and a substantial turn that shows neither research nor a stated reason to skip it is sent back once. The matching pages come back with their evidence status. After a substantial turn, the observation agent files what the turn established through the broker. See the [detailed diagram](https://raw.githubusercontent.com/CFcon-CH/kherep/main/assets/illustrations/kherep-brain.svg). Clients that read the space directly, including through the Atlassian MCP server, follow [Reading the Central Brain](docs/CENTRAL-BRAIN-READING.md).
+Sessions are asked to search the space before answering, and a substantial turn that shows neither research nor a stated reason to skip it is sent back once. The matching pages come back with their evidence status. Semantic search defaults to model ranking on every host. Claude uses Haiku. On native Windows and macOS, Codex uses Terra through your separately authorized ChatGPT account. Codex reports model ranking unavailable on Linux because it lacks a supported ChatGPT credential store. Set `KHEREP_SEMANTIC_BACKEND=twg` to use Rovo. [Semantic search setup](docs/INSTALLATION.md#semantic-search-backend-1020) After a substantial turn, the observation agent files what the turn established through the broker. See the [detailed diagram](https://raw.githubusercontent.com/CFcon-CH/kherep/main/assets/illustrations/kherep-brain.svg). Clients that read the space directly, including through the Atlassian MCP server, follow [Reading the Central Brain](docs/CENTRAL-BRAIN-READING.md).
 
 ### Control Plane
 
