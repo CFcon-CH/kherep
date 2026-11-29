@@ -80,7 +80,8 @@ test("the worker lib copies NAME and SHA of the observation lib literally", () =
 
 test("the files of this contract stay within 250 lines", () => {
   for (const file of ["claude/agents/kherep-builder.md", "claude/agents/dc-plugin-build-runner.md", "claude/hooks/lib/worker-brief-policy.mts",
-    "claude/hooks/dispatch-contract-guard.mts", "codex/hooks/dispatch-contract-guard.mts", "bootstrap/worker-brief-contract.test.mts"]) {
+    "claude/hooks/dispatch-contract-guard.mts", "codex/hooks/dispatch-contract-guard.mts",
+    "codex/hooks/blocker-advisor-dispatch.mts", "bootstrap/worker-brief-contract.test.mts"]) {
     assert.ok(read(file).split("\n").length <= 251, `${file} has at most 250 lines`);
   }
 });

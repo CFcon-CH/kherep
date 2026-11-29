@@ -1267,6 +1267,8 @@ test("default install projects observation delivery without optional Jira toolin
   const obsModel = observationAgent.match(/^model = "(.*)"$/m)?.[1] ?? "";
   const installedGuard = path.join(result.targets.hookDir, "codex-dispatch-contract-guard.mts");
   assert.deepEqual(fs.readFileSync(installedGuard), fs.readFileSync(path.join(here, "hooks", "dispatch-contract-guard.mts")));
+  assert.deepEqual(fs.readFileSync(path.join(result.targets.hookDir, "blocker-advisor-dispatch.mts")),
+    fs.readFileSync(path.join(here, "hooks", "blocker-advisor-dispatch.mts")));
   const installedCapabilities = JSON.parse(fs.readFileSync(
     path.join(result.targets.hookDir, "..", "parity", "capabilities.json"), "utf8")) as Capabilities;
   assert.equal((installedCapabilities.modelResolution as { selectionId: string }).selectionId, result.receipt.modelResolution.selectionId);

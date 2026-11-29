@@ -258,6 +258,7 @@ export function install(options: InstallOptions = {}) {
     claudeHooks: path.join(repoRoot, "claude", "hooks"),
     cbmHook: path.join(sourceRoot, "hooks", "cbm-reminder.mts"),
     dispatchHook: path.join(sourceRoot, "hooks", "dispatch-contract-guard.mts"),
+    advisorDispatch: path.join(sourceRoot, "hooks", "blocker-advisor-dispatch.mts"),
     precompactHook: path.join(sourceRoot, "hooks", "precompact-checkpoint.mts"),
     acceptanceHook: path.join(sourceRoot, "hooks", "acceptance-gate.mts"),
     acceptancePolicy: path.join(sourceRoot, "hooks", "acceptance-policy.mts"),
@@ -653,6 +654,7 @@ export function install(options: InstallOptions = {}) {
     }
     transaction.copyFile(sources.cbmHook, path.join(targets.hookDir, "codex-cbm-reminder.mts"));
     transaction.copyFile(sources.dispatchHook, path.join(targets.hookDir, "codex-dispatch-contract-guard.mts"));
+    transaction.copyFile(sources.advisorDispatch, path.join(targets.hookDir, "blocker-advisor-dispatch.mts"));
     transaction.copyFile(sources.precompactHook, path.join(targets.hookDir, "codex-precompact-checkpoint.mts"));
     transaction.copyFile(sources.acceptancePolicy, path.join(targets.hookDir, "acceptance-policy.mts"));
     transaction.copyFile(sources.acceptanceHook, path.join(targets.hookDir, "codex-acceptance-gate.mts"));

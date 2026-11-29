@@ -96,7 +96,7 @@ test("missing or corrupt stdin helper retains fixed deny, quiet fallback and con
     fs.copyFileSync(path.join(SOURCE, "claude/hooks", name), path.join(hooks, name));
   }
   const codex = path.join(root, "codex-hooks"); fs.mkdirSync(codex);
-  for (const name of ["dispatch-contract-guard.mts", "acceptance-gate.mts", "acceptance-policy.mts"]) {
+  for (const name of ["dispatch-contract-guard.mts", "blocker-advisor-dispatch.mts", "acceptance-gate.mts", "acceptance-policy.mts"]) {
     fs.copyFileSync(path.join(SOURCE, "codex/hooks", name), path.join(codex, name));
   }
   const child = (file: string) => spawnSync(process.execPath, [file], { cwd: root, input: "{}", encoding: "utf8", timeout: 10_000,

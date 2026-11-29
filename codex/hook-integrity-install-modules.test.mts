@@ -13,12 +13,13 @@ import { install } from "./install.mts";
 import { fixtureModelOptions } from "./lib/model-policy.fixture.mts";
 
 const REPO = path.resolve(import.meta.dirname, "..");
-const ADAPTER_IMPORTERS: Record<string, string[]> = {
+const MODULE_IMPORTERS: Record<string, string[]> = {
   "hook-adapter-payload.mts": ["codex-hook-adapter.mts", "hook-adapter.mts", "hook-adapter-run.mts"],
   "hook-adapter-verdict.mts": ["codex-hook-adapter.mts", "hook-adapter.mts", "hook-adapter-run.mts"],
   "hook-adapter-run.mts": ["codex-hook-adapter.mts", "hook-adapter.mts"],
+  "blocker-advisor-dispatch.mts": ["codex-dispatch-contract-guard.mts"],
 };
-const MODULES = [...Object.keys(ADAPTER_IMPORTERS), "hook-integrity-repair.mts", "hook-integrity-sources.mts"];
+const MODULES = [...Object.keys(MODULE_IMPORTERS), "hook-integrity-repair.mts", "hook-integrity-sources.mts"];
 
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-codex-modules-"));
@@ -83,7 +84,7 @@ function journal(ctx: Ctx): Record<string, unknown>[] {
 const same = (ctx: Ctx, name: string): boolean =>
   fs.readFileSync(path.join(ctx.hookDir, name)).equals(fs.readFileSync(path.join(REPO, "codex", "hooks", name)));
 
-for (const [name, importers] of Object.entries(ADAPTER_IMPORTERS)) {
+for (const [name, importers] of Object.entries(MODULE_IMPORTERS)) {
   test(`${name}: 0 bytes and then a syntax error are named with their direct importers and restored from codex/hooks`, (t) => {
     const ctx = fixture(t);
     const file = path.join(ctx.hookDir, name);

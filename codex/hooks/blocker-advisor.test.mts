@@ -86,6 +86,8 @@ function installedFixture(t: TestContext) {
   for (const name of ["cbm-reminder", "dispatch-contract-guard"]) {
     fs.copyFileSync(path.join(import.meta.dirname, `${name}.mts`), path.join(hookDir, `codex-${name}.mts`));
   }
+  const helper = "blocker-advisor-dispatch.mts";
+  fs.copyFileSync(path.join(import.meta.dirname, helper), path.join(hookDir, helper));
   fs.copyFileSync(path.join(repoRoot, "claude", "hooks", "lib", "stdin-reader.mts"), path.join(hookDir, "stdin-reader.mts"));
   const policyFile = path.join(codexHome, "hooks", "parity", "capabilities.json");
   fs.mkdirSync(path.dirname(policyFile), { recursive: true });
