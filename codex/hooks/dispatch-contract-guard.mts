@@ -233,7 +233,7 @@ async function main(): Promise<void> {
 }
 
 // Match both real and symlink-preserved paths, including macOS /var.
-// Keep compatibility with Node versions without import.meta.main.
+// This also works on Node versions without the native main-module flag.
 function isMainModule(): boolean {
   const entry = process.argv[1] || "";
   try {

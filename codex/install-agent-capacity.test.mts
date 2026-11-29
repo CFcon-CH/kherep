@@ -151,16 +151,20 @@ test("full reinstall preserves a valid prior opt-out until explicit re-opt-in", 
   assert.match(config, /^enabled = false$/m);
 });
 
-test("full installer refuses every managed BOM layout before a transaction", (t) => {
-  for (const text of ["model='synthetic'\n", "[agents]\nmax_depth=2\n", "agents.max_depth=2\n"]) {
-    const source = "\ufeff" + text;
-    const f = fixture(t, source);
-    let writes = 0;
-    assert.throws(() => f.run({ afterWrite() { writes++; } }), /advisor-capacity-unsupported-config/);
-    assert.equal(writes, 0);
-    assert.equal(fs.readFileSync(f.config, "utf8"), source);
-    assert.equal(fs.existsSync(path.join(f.home, "backups")), false);
-  }
+test("full installer keeps the BOM and schema at the true first line, and model settings at the top", (t) => {
+  const prefix = "\ufeff#:schema https://example.invalid/codex.schema.json\nmodel = 'synthetic'\n";
+  const f = fixture(t, prefix + "\n[operator]\nkeep = true\n");
+  const first = f.run();
+  assert.deepEqual(first.receipt.advisorCapacity, managed);
+  const installed = fs.readFileSync(f.config, "utf8");
+  assert.ok(installed.startsWith(prefix));
+  assert.match(installed, /# >>> Kherep Codex Maestro >>>[\s\S]*\[agents\][\s\S]*# Managed Kherep Codex Maestro parity projection\./);
+  assert.doesNotMatch(installed, /^agents\./m);
+  const raised = installed.replace("max_depth = 5", "max_depth = +9").replace("max_threads = 8", "max_threads = 0x10");
+  fs.writeFileSync(f.config, raised);
+  const second = f.run();
+  assert.deepEqual(second.receipt.advisorCapacity, { ...managed, maxDepth: 9, maxThreads: 16 });
+  assert.equal(fs.readFileSync(f.config, "utf8"), raised);
 });
 
 test("unknown capacity intent refuses implicit writes and permits explicit preserve or manage", (t) => {
