@@ -86,8 +86,8 @@ function installed(t: { after: (fn: () => void) => void }, libs: string[], edit:
   fs.mkdirSync(path.join(root, "hooks", "parity"));
   const guard = path.join(hookDir, "codex-dispatch-contract-guard.mts");
   fs.copyFileSync(GUARD, guard);
-  fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
-  declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
+  fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
+  declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
   fs.copyFileSync(path.join(REPO, "claude/hooks/lib/stdin-reader.mts"), path.join(hookDir, "stdin-reader.mts"));
   declareCopy(GUARD, guard);
   for (const lib of libs) {
@@ -144,8 +144,8 @@ test("actual installed hook processes enforce build routes for both roles and to
   fs.mkdirSync(path.join(root, "hooks", "parity"));
   const hook = path.join(hookDir, "codex-dispatch-contract-guard.mts");
   fs.copyFileSync(GUARD, hook);
-  fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
-  declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
+  fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
+  declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
   fs.copyFileSync(path.join(REPO, "claude/hooks/lib/stdin-reader.mts"), path.join(hookDir, "stdin-reader.mts"));
   declareCopy(GUARD, hook);
   for (const lib of ["worker-brief-policy.mts", "obs-brief-policy.mts"]) {

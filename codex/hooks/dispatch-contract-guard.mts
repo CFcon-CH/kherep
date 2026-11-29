@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { advisorIssue, dispatchTaskIssue, advisorTargetVerifier, projectedAdvisor, type AdvisorDispatchPolicy, type Pair } from "./blocker-advisor-dispatch.mts";
+import { advisorIssue, dispatchTaskIssue, advisorTargetVerifier, projectedAdvisor, type AdvisorDispatchPolicy, type Pair } from "./codex-blocker-advisor-dispatch.mts";
 
 const DISPATCH_TOOLS = new Set(["Agent", "spawn_agent"]);
 

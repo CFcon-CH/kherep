@@ -65,8 +65,8 @@ function runGuard(stdin: string, advisorFiles?: Record<string, string>, trustedO
     fs.mkdirSync(path.join(root, "hooks", "parity"));
     const guard = path.join(hookDir, "codex-dispatch-contract-guard.mts");
     fs.copyFileSync(GUARD, guard);
-    fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
-    declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
+    fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
+    declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
     declareCopy(GUARD, guard);
   fs.copyFileSync(path.join(REPO, "claude/hooks/lib/stdin-reader.mts"), path.join(hookDir, "stdin-reader.mts"));
     fs.copyFileSync(path.join(REPO, "claude", "hooks", "lib", "obs-brief-policy.mts"), path.join(hookDir, "lib", "obs-brief-policy.mts"));
@@ -255,8 +255,8 @@ test("the installed guard loads the brief check from its lib sibling and fails c
   fs.mkdirSync(path.join(root, "hooks", "parity"));
   const guard = path.join(hookDir, "codex-dispatch-contract-guard.mts");
   fs.copyFileSync(GUARD, guard);
-  fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
-  declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
+  fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
+  declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
   declareCopy(GUARD, guard);
   fs.copyFileSync(path.join(REPO, "claude/hooks/lib/stdin-reader.mts"), path.join(hookDir, "stdin-reader.mts"));
   fs.writeFileSync(path.join(root, "hooks", "parity", "capabilities.json"), JSON.stringify(capabilities));
@@ -420,8 +420,8 @@ test("the installed guard writes the notice as context and a system message, and
   fs.mkdirSync(path.join(root, "hooks", "parity"));
   const guard = path.join(hookDir, "codex-dispatch-contract-guard.mts");
   fs.copyFileSync(GUARD, guard);
-  fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
-  declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, ADVISOR_MODULE));
+  fs.copyFileSync(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
+  declareCopy(path.join(import.meta.dirname, ADVISOR_MODULE), path.join(hookDir, "codex-" + ADVISOR_MODULE));
   declareCopy(GUARD, guard);
   fs.copyFileSync(path.join(REPO, "claude/hooks/lib/stdin-reader.mts"), path.join(hookDir, "stdin-reader.mts"));
   fs.writeFileSync(path.join(root, "hooks", "parity", "capabilities.json"), JSON.stringify(capabilities));

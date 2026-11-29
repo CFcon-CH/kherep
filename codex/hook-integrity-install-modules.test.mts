@@ -17,7 +17,7 @@ const MODULE_IMPORTERS: Record<string, string[]> = {
   "hook-adapter-payload.mts": ["codex-hook-adapter.mts", "hook-adapter.mts", "hook-adapter-run.mts"],
   "hook-adapter-verdict.mts": ["codex-hook-adapter.mts", "hook-adapter.mts", "hook-adapter-run.mts"],
   "hook-adapter-run.mts": ["codex-hook-adapter.mts", "hook-adapter.mts"],
-  "blocker-advisor-dispatch.mts": ["codex-dispatch-contract-guard.mts"],
+  "codex-blocker-advisor-dispatch.mts": ["codex-dispatch-contract-guard.mts"],
 };
 const MODULES = [...Object.keys(MODULE_IMPORTERS), "hook-integrity-repair.mts", "hook-integrity-sources.mts"];
 
@@ -82,7 +82,7 @@ function journal(ctx: Ctx): Record<string, unknown>[] {
 }
 
 const same = (ctx: Ctx, name: string): boolean =>
-  fs.readFileSync(path.join(ctx.hookDir, name)).equals(fs.readFileSync(path.join(REPO, "codex", "hooks", name)));
+  fs.readFileSync(path.join(ctx.hookDir, name)).equals(fs.readFileSync(path.join(REPO, "codex", "hooks", name.replace(/^codex-/, ""))));
 
 for (const [name, importers] of Object.entries(MODULE_IMPORTERS)) {
   test(`${name}: 0 bytes and then a syntax error are named with their direct importers and restored from codex/hooks`, (t) => {
