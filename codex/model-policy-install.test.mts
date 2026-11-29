@@ -128,13 +128,24 @@ test("first install rejects absent or incomplete model evidence before any write
 for (const personalDesigner of [false, true]) test(`first install shares native TOMLs, receipt and snapshot with ${personalDesigner ? "colliding personal" : "normal"} designer`, (t) => {
   const f = fixture(t, personalDesigner);
   f.run({ modelCatalog: catalog() });
-  const { receipt, snapshot, policy } = readInstallation(f);
-  const designers = Object.entries(receipt.projection.agentDefaults).filter(([, defaults]) => defaults.role === "designer");
-  assert.equal(designers.length, 1);
-  const [name, designer] = designers[0];
-  assert.equal(name, personalDesigner ? "feature-dev-code-architect" : "code-architect");
-  const { selection } = readInstallation(f);
-  assert.equal(designer.model, selection.resolution.roles.designer.effective.model);
+  const { receipt, selection, snapshot, policy } = readInstallation(f);
+  const name = personalDesigner ? "feature-dev-code-architect" : "code-architect";
+  const designerSource = "feature-dev@claude-plugins-official";
+  const designers = receipt.projection.agents.filter((row) =>
+    row.source === designerSource && receipt.projection.agentDefaults[row.name]?.role === "designer");
+  assert.deepEqual(designers, [{ name, source: designerSource, status: "projected" }]);
+  const designer = receipt.projection.agentDefaults[name];
+  const designerPair = selection.resolution.roles.designer.effective;
+  assert.deepEqual(designer, { role: "designer", model: designerPair.model, reasoning: designerPair.effort });
+
+  const advisorName = "blocker-advisor-astra";
+  const advisorSource = `codex/agents/${advisorName}.md`;
+  const advisors = selection.resolution.agents.filter((row) => row.sourceProvider === "kherep" && row.sourcePath === advisorSource);
+  assert.deepEqual(advisors.map((row) => row.installedName), [advisorName]);
+  assert.deepEqual(receipt.projection.agents.filter((row) => row.name === advisorName), [{ name: advisorName, status: "installed" }]);
+  assert.deepEqual(receipt.projection.agentDefaults[advisorName], designer);
+  assert.equal(snapshot.agents[advisorName].source, advisorSource);
+  assert.match(fs.readFileSync(path.join(f.codexHome, "agents", `${advisorName}.toml`), "utf8"), /^sandbox_mode = "read-only"$/m);
   if (personalDesigner) assert.equal(fs.readFileSync(path.join(f.codexHome, "agents", "code-architect.toml"), "utf8"), f.personalToml);
   const observer = policy.agentDefaults.get("codex-obs")!.model;
   assert.equal(observer, snapshot.agents["claude-obs"].model);
