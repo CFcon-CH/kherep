@@ -89,7 +89,7 @@ function reanchor(
   if (doc.multiline.some((span) => span.start < end && span.end > startLineEnd)) return undefined;
   const block = blockPieces(doc, startLineEnd, end, endLineEnd);
   if (hasKeys(block.preamble)) return undefined;
-  const fragments = knownFragments.map((fragment) => fragment.trim()).sort((left, right) => right.length - left.length)
+  const fragments = [...new Set(knownFragments.map((fragment) => fragment.trim()))].sort((left, right) => right.length - left.length)
     .map((fragment) => ({ fragment, pieces: fragmentPieces(fragment) }));
   // Only a table whose binding does not depend on its position may move: plain,
   // under no array of tables, and a trust table or one no fragment defines, or
