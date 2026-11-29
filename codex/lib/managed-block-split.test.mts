@@ -6,6 +6,7 @@ import { legacyForm } from "./legacy-control-plane-form.mts";
 import {
   BEFORE, END, FRESH, HEAD, OPTIONS, REFUSAL, START, TAIL, managedBlock, tomlDocument,
 } from "./managed-block-split.fixture.mts";
+import { reanchorSplitManagedBlock } from "./managed-block-split.mts";
 import { render } from "./parity-config.mts";
 import { scanDocument } from "./toml-block-structure.mts";
 
@@ -37,6 +38,26 @@ test("the split fixture holds the measured layout", () => {
   assert.deepEqual(tomlDocument(config).arrays, tomlDocument(FRESH).arrays);
   assert.deepEqual(tomlDocument(config).tables['hooks.state."fixture-b.json:stop:0:0"'],
     ['trusted_hash = "sha256:fixture-b"', SEPARATED_KEY]);
+});
+
+test("trimmed duplicate candidates keep tied first matches and edited tables still refuse", () => {
+  const tables = "[mcp_servers.fixture]\ncommand = \"fixture\"\n\n[mcp_servers.fixture.tools.publish]\n";
+  const first = tables + "approval_mode = \"approve\"";
+  const tied = tables + "approval_mode =  \"prompt\"";
+  const operator = "approval_mode = \"prompt\" # operator choice";
+  const splitConfig = [START, tables + operator, "", STATE_INSIDE, END, ""].join("\n");
+  assert.equal(first.length, tied.length);
+  for (const [one, two] of [[first, tied], [tied, first]]) {
+    const repeated = ["\n" + one + "\n", two, one, two];
+    const result = reanchorSplitManagedBlock(splitConfig, START, END, repeated);
+    assert.ok(result);
+    assert.equal(managedBlock(result.config), [START, one, END].join("\n"));
+    assert.deepEqual(result.held, [{ path: ["mcp_servers", "fixture", "tools", "publish"],
+      text: "[mcp_servers.fixture.tools.publish]\n" + operator }]);
+    assert.ok(result.config.slice(result.config.indexOf(END)).includes(STATE_INSIDE.trimEnd()));
+    assert.equal(reanchorSplitManagedBlock(splitConfig.replace('command = "fixture"', 'command = "edited"'),
+      START, END, repeated), undefined);
+  }
 });
 
 test("re-anchors a block whose tail the Codex app moved behind the end marker", () => {
