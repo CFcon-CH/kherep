@@ -35,7 +35,7 @@ export const RENDERED = new Set(["kherep-maestro/codex-observation-stop.mts", "k
 // Copied from codex/hooks under their own name; every other plain name is a shared Claude guard.
 export const CODEX_HELPERS = new Set(["acceptance-policy.mts", "obs-candidate-policy.mts", "obs-result-policy.mts", "research-common.mts", "research-exec-parser.mts",
   "research-transcript.mts", "post-edit-tool-calls.mts", "hook-adapter.mts", "hook-adapter-payload.mts", "hook-adapter-verdict.mts",
-  "hook-adapter-run.mts", "blocker-advisor-dispatch.mts", "hook-integrity-repair.mts", "hook-integrity-sources.mts"]);
+  "hook-adapter-run.mts", "hook-integrity-repair.mts", "hook-integrity-sources.mts"]);
 
 // The checkout path of the versioned source of an installed file (rel to
 // <CODEX_HOME>/hooks), or why there is none.
