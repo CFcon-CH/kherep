@@ -98,6 +98,21 @@
       "source": "codex/agents/kherep-lead.md",
       "role": "root"
     },
+    "blocker-advisor-terra": {
+      "source": "codex/agents/blocker-advisor-terra.md",
+      "sandbox": "read-only",
+      "role": "support"
+    },
+    "blocker-advisor-sol": {
+      "source": "codex/agents/blocker-advisor-sol.md",
+      "sandbox": "read-only",
+      "role": "builder"
+    },
+    "blocker-advisor-astra": {
+      "source": "codex/agents/blocker-advisor-astra.md",
+      "sandbox": "read-only",
+      "role": "designer"
+    },
     "kherep-team-lead": {
       "source": "codex/agents/kherep-team-lead.md",
       "role": "root"

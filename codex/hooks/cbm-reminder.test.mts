@@ -21,16 +21,29 @@ function run(input: string, script = HOOK, flags: string[] = []): string {
   return result.stdout;
 }
 
-for (const event of ["SessionStart", "SubagentStart"]) {
-  test(`${event} emits the discovery protocol in its own event envelope`, () => {
-    assert.deepEqual(JSON.parse(run(JSON.stringify({ hook_event_name: event }))), {
-      hookSpecificOutput: { hookEventName: event, additionalContext: CONTEXT },
-    });
+test("SessionStart keeps the original discovery-only envelope", () => {
+  assert.deepEqual(JSON.parse(run(JSON.stringify({ hook_event_name: "SessionStart" }))), {
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CONTEXT },
   });
-}
+});
+
+test("SubagentStart delivers the standing blocker policy directly to each child", () => {
+  const { hookSpecificOutput } = JSON.parse(run(JSON.stringify({ hook_event_name: "SubagentStart" })));
+  assert.equal(hookSpecificOutput.hookEventName, "SubagentStart");
+  const context = hookSpecificOutput.additionalContext;
+  assert.ok(context.startsWith(CONTEXT + "\n\n"));
+  assert.match(context, /focused attempt/i);
+  assert.match(context, /luna → terra → sol → astra/i);
+  assert.match(context, /effective model/i);
+  assert.match(context, /fork_turns: "none"/i);
+  assert.match(context, /fork_context: false/i);
+  assert.match(context, /no advice on success/i);
+  assert.match(context, /denied|capacity/i);
+  assert.match(context, /If your assignment or its policy forbids spawning or sharing the necessary evidence/i);
+});
 
 test("malformed, empty and unrelated events are silent", () => {
-  for (const input of ["{broken", "", "{}", "[]", "42", '{"hook_event_name":false}', '{"hook_event_name":"PreToolUse"}']) {
+  for (const input of ["{broken", "", "null", "{}", "[]", "42", '{"hook_event_name":false}', '{"hook_event_name":"PreToolUse"}']) {
     assert.equal(run(input), "", input);
   }
 });
