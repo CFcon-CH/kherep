@@ -163,7 +163,11 @@ export type ModelCatalogReader = (options: { codexHome: string }) => Promise<unk
 // The async entry point collects metadata before the synchronous transaction.
 // A reinstall plans from the anchored, verified support snapshot and reads a
 // catalog only when the selection needs fresh support (issue #737).
-export async function installFromCli(options: InstallOptions, readCatalog: ModelCatalogReader = readAvailableModels) {
+export async function installFromCli(
+  options: InstallOptions,
+  readCatalog: ModelCatalogReader = readAvailableModels,
+  readWindowsGrant = windowsLunaGrantPresence,
+) {
   const codexHome = resolvedCodexHome(options);
   const repoRoot = path.resolve(import.meta.dirname, "..");
   let modelCatalog = options.modelCatalog;
@@ -180,7 +184,7 @@ export async function installFromCli(options: InstallOptions, readCatalog: Model
   const platform = options.platform || process.platform;
   if (selectSemanticBackend(process.env.KHEREP_SEMANTIC_BACKEND) === "model") {
     const log = options.log ?? ((line) => process.stderr.write(line + "\n"));
-    if (platform === "win32" && await windowsLunaGrantPresence(options.homeDir) === "missing") {
+    if (platform === "win32" && await readWindowsGrant(options.homeDir) === "missing") {
       log("install: WARNING Codex Terra needs app authorization. From the Kherep source checkout, run " + CODEX_CONSENT_COMMAND
         + ". Terra ranks the configured knowledge space using the query, candidate titles and indexed excerpts.");
     }
