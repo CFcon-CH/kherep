@@ -37,11 +37,13 @@ The two names are [Codex configuration aliases](https://developers.openai.com/co
 An `[agents]` table and root dotted keys are supported. The installer wraps
 only the limit lines in named managed regions at their existing TOML scope.
 It adopts unmarked limit lines from earlier Kherep installs and preserves
-operator tables, comments and line endings around them. When the config has
-no `[agents]` table it adds missing limits as root dotted keys. Conflicting
-aliases, duplicate keys, invalid managed markers, a leading BOM, inline tables,
-array tables and unsupported limit values stop a managed install before
-writing. The operator's `agents.enabled`
+operator tables, comments, line endings, a leading BOM and a first-line schema
+directive. A fresh installation adds a plain `[agents]` table within the
+managed Codex block when the operator has supplied neither a table nor root
+dotted agent keys. It recovers a deleted scalar inside a valid empty capacity
+region. Conflicting aliases, duplicate keys, ambiguous exact markers, inline
+or array agent tables and unsupported limit values stop the managed install
+before writing. The operator's `agents.enabled`
 setting stays as supplied. The receipt confirms file settings. The runtime can
 still withhold spawn tools, including when `agents.enabled = false`.
 
@@ -86,10 +88,10 @@ matches the generated native TOML against its anchored V2 output digest,
 and checks the native model and reasoning pair. A reserved dispatch requires
 a recognized caller model from the native event and the immediate next
 family. A legacy V1 model manifest supplies no advisor proof. The native
-V1 tool supports isolated dispatch through `fork_context: false`. Its native
+V1 tool supports isolated advisor dispatch through `fork_context: false`. Its native
 `PreToolUse` event for `spawn_agent` supplies an explicit boolean
 `fork_context` in place of the wrapper fields. The normal wrapper contract
-still requires `task_name`, and both routes validate the message and role.
+still requires `task_name` for ordinary agents. Both routes validate the message and role.
 
 The advisor answers from the supplied evidence. A Terra or Sol advisor that
 reaches its own genuine blocker may use its immediate next route once. Astra

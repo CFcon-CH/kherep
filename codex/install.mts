@@ -527,7 +527,7 @@ export function install(options: InstallOptions = {}) {
     controlPlaneOutbox: controlPlaneOutboxPath,
     messagingClient,
   };
-  prepareManagedConfig(existingPlugin.config, managedConfigOptions);
+  planAdvisorCapacity(prepareManagedConfig(existingPlugin.config, managedConfigOptions).config, preserveAgentLimits, markers);
 
   let backupRoot = path.join(codexHome, "backups", "kherep", timestamp());
   if (fs.existsSync(backupRoot)) backupRoot = `${backupRoot}-${process.pid}`;
@@ -740,9 +740,10 @@ export function install(options: InstallOptions = {}) {
     transaction.writeFile(targets.agents, agents);
 
     const latestConfig = fs.existsSync(targets.config) ? fs.readFileSync(targets.config, "utf8") : "";
-    const capacity = planAdvisorCapacity(latestConfig, preserveAgentLimits);
-    const latestPlugin = localPlugin.ownedPluginConfig(capacity.config);
+    planAdvisorCapacity(latestConfig, preserveAgentLimits);
+    const latestPlugin = localPlugin.ownedPluginConfig(latestConfig);
     const preparedConfig = prepareManagedConfig(latestPlugin.config, managedConfigOptions);
+    const capacity = planAdvisorCapacity(preparedConfig.config, preserveAgentLimits, markers);
     if (preparedConfig.managedFragment === "replaced") {
       (options.log || ((line) => process.stdout.write(`${line}\n`)))(trustReviewLine(latestPlugin.config, mcp.node, targets.hookDir, messagingClient));
     }
@@ -750,8 +751,7 @@ export function install(options: InstallOptions = {}) {
       existingManagedMcp, pluginMcpServers, recoveredMcpServers,
       repairedMcpServers, retiredMcpServers,
     } = preparedConfig;
-    let config = preparedConfig.config;
-    config = setPluginEnabled(config, LOCAL_PLUGIN_ID, existingPlugin.preferredEnabled);
+    const config = setPluginEnabled(capacity.config, LOCAL_PLUGIN_ID, existingPlugin.preferredEnabled);
     transaction.writeFile(targets.config, config);
 
     const receipt = {

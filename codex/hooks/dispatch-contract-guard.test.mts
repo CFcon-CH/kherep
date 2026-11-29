@@ -475,13 +475,14 @@ function nativeSpawn(input: Record<string, unknown> = {}, model = "gpt-6-luna") 
     tool_input: { message: "Bounded synthetic blocker", fork_context: false, ...input } };
 }
 
-test("native V1 dispatch accepts its nameless wire shape while preserving wrapper and role contracts", () => {
-  const native = nativeSpawn();
-  assert.equal(validate(native, POLICY), null);
-  assert.equal(validate(nativeSpawn({ fork_context: true }), POLICY), null);
-  assert.match(validate(nativeSpawn({ message: "" }), POLICY) ?? "", /bounded message/i);
-  assert.match(validate(nativeSpawn({ agent_type: "kherep-builder" }), POLICY) ?? "", /revision/i);
-  assert.match(validate(nativeSpawn({ agent_type: "codex-obs" }), POLICY) ?? "", /brief/i);
+test("only reserved advisors may use the native V1 nameless wire shape", () => {
+  const native = nativeSpawn({ agent_type: "blocker-advisor-terra" });
+  for (const agent_type of [undefined, "default", "kherep-builder", "codex-obs", "blocker-advisor-extra"]) {
+    for (const fork_context of [true, false]) assert.match(validate(nativeSpawn({ agent_type, fork_context }), POLICY) ?? "", /task_name/i);
+  }
+  assert.match(validate(nativeSpawn({ agent_type: "blocker-advisor-terra", message: "" }), POLICY) ?? "", /bounded message/i);
+  assert.match(validate(nativeSpawn({ agent_type: "kherep-builder", task_name: "build" }), POLICY) ?? "", /revision/i);
+  assert.match(validate(nativeSpawn({ agent_type: "codex-obs", task_name: "observe" }), POLICY) ?? "", /brief/i);
   for (const altered of [
     { ...native, tool_name: "Agent" },
     { ...native, hook_event_name: "PostToolUse" },
@@ -503,7 +504,8 @@ test("native V1 spawn retains its tool name through the installed dispatch adapt
     return [name, renderAgent(name, source, { ...POLICY.agentDefaults.get(name)!, sandbox: "read-only" })];
   }));
   for (const adapted of [false, true]) {
-    assert.equal(runGuard(JSON.stringify(nativeSpawn()), undefined, false, adapted), "");
+    assert.match(denied(runGuard(JSON.stringify(nativeSpawn()), undefined, false, adapted)), /task_name/i);
+    assert.equal(runGuard(JSON.stringify(nativeSpawn({ task_name: "review" })), undefined, false, adapted), "");
     assert.equal(runGuard(JSON.stringify(nativeSpawn({ agent_type: terra })), profiles, true, adapted), "");
     assert.match(denied(runGuard(JSON.stringify(nativeSpawn({ agent_type: sol })), profiles, true, adapted)), /next family/i);
     assert.match(denied(runGuard(JSON.stringify(nativeSpawn({ fork_context: undefined })), undefined, false, adapted)), /task_name/i);

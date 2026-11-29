@@ -128,12 +128,12 @@ export function projectedAdvisor(name: string, agent: Record<string, unknown>, a
 }
 
 export function dispatchTaskIssue(payload: Record<string, unknown>, input: Record<string, unknown>): string | null {
-  // The native V1 spawn schema has fork_context and no task_name.
-  const nativeSpawn = payload.hook_event_name === "PreToolUse" && payload.tool_name === "spawn_agent" && !Object.hasOwn(input, "task_name");
+  // Only the reserved advisors may use the native V1 wire without task_name.
+  const nativeAdvisor = payload.hook_event_name === "PreToolUse" && payload.tool_name === "spawn_agent"
+    && !Object.hasOwn(input, "task_name") && typeof input.agent_type === "string" && ADVISOR_ROLES.has(input.agent_type);
   const hasTurns = Object.hasOwn(input, "fork_turns");
-  if (nativeSpawn && !hasTurns && !Object.hasOwn(input, "fork_context")
-    && typeof input.agent_type === "string" && ADVISOR_ROLES.has(input.agent_type)) return ADVISOR_ISOLATION_REQUIRED;
-  const nativeV1 = nativeSpawn && !hasTurns && typeof input.fork_context === "boolean";
+  if (nativeAdvisor && !hasTurns && !Object.hasOwn(input, "fork_context")) return ADVISOR_ISOLATION_REQUIRED;
+  const nativeV1 = nativeAdvisor && !hasTurns && typeof input.fork_context === "boolean";
   if (!nativeV1 && (typeof input.task_name !== "string" || !input.task_name.trim())) return "Agent dispatch requires task_name.";
   return null;
 }

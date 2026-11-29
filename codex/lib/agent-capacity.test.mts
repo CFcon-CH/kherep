@@ -12,10 +12,10 @@ function region(key: "depth" | "concurrency", line: string, eol = "\n") {
     "# <<< Kherep Codex Advisor Capacity " + key + " <<<", ""].join(eol);
 }
 
-test("adds only marked root dotted settings without altering operator tables", () => {
+test("appends marked capacity in a plain table after the exact operator prefix", () => {
   const before = 'model = "synthetic"\n\n[profiles.synthetic.agents]\nmax_depth = 1\n';
   const result = planAdvisorCapacity(before);
-  assert.equal(result.config, region("depth", "agents.max_depth = 5") + region("concurrency", "agents.max_threads = 8") + before);
+  assert.equal(result.config, before + "\n[agents]\n" + region("depth", "max_depth = 5") + region("concurrency", "max_threads = 8"));
   assert.deepEqual(result.receipt, managed);
   assert.deepEqual(planAdvisorCapacity(result.config), result);
 });
@@ -36,19 +36,19 @@ test("adopts higher exact integer text and native concurrency spelling", () => {
 });
 
 test("wraps root dotted keys and fills only the missing setting at the root", () => {
-  const tail = "agents.enabled = false\n[other]\nvalue = 7\n";
-  const before = "# operator\n'agents' . \"max_concurrent_threads_per_session\" = 2 # preserve\n" + tail;
+  const tail = "[other]\nvalue = 7\n";
+  const before = "# operator\n'agents' . \"max_concurrent_threads_per_session\" = 2 # preserve\nagents.enabled = false\n" + tail;
   const result = planAdvisorCapacity(before);
-  assert.equal(result.config, region("depth", "agents.max_depth = 5") + "# operator\n" +
-    region("concurrency", "'agents' . \"max_concurrent_threads_per_session\" = 8 # preserve") + tail);
+  assert.equal(result.config, "# operator\n" + region("concurrency", "'agents' . \"max_concurrent_threads_per_session\" = 8 # preserve") +
+    "agents.enabled = false\n" + region("depth", "agents.max_depth = 5") + tail);
   assert.deepEqual(result.receipt, { ...managed, concurrencyKey: "max_concurrent_threads_per_session" });
 });
 
 test("ignores apparent settings and marks inside multiline strings and nested tables", () => {
   const before = 'value = """\n' + region("depth", 'max_depth = 1') +
     '"""\n[agents.example]\nconfig_file = "example.toml"\n';
-  assert.equal(planAdvisorCapacity(before).config, region("depth", "agents.max_depth = 5") +
-    region("concurrency", "agents.max_threads = 8") + before);
+  assert.equal(planAdvisorCapacity(before).config, before + "\n[agents]\n" + region("depth", "max_depth = 5") +
+    region("concurrency", "max_threads = 8"));
 });
 
 test("refuses aliases, duplicate keys, inline or array agents, and malformed values", () => {
@@ -66,12 +66,43 @@ test("refuses aliases, duplicate keys, inline or array agents, and malformed val
   ]) assert.throws(() => planAdvisorCapacity(config), /advisor-capacity-unsupported-config/, config);
 });
 
-test("BOM refuses absent, table and dotted capacity layouts while explicit opt-out keeps bytes", () => {
-  for (const source of ["model = 'synthetic'\n", "[agents]\nmax_depth=2\n", "agents.max_depth=2\n"]) {
-    const config = "\ufeff" + source;
-    assert.throws(() => planAdvisorCapacity(config), /advisor-capacity-unsupported-config/);
-    assert.deepEqual(planAdvisorCapacity(config, true), { config, receipt: { status: "opted-out" } });
+test("keeps a leading BOM and first-line schema across supported capacity layouts", () => {
+  const schema = "#:schema https://example.invalid/codex.schema.json\r\n";
+  for (const source of ["model = 'synthetic'\r\n", "[agents]\r\nmax_depth=2\r\n", "agents.max_depth=2\r\n"]) {
+    for (const prefix of ["\ufeff" + schema, "\ufeff", schema]) {
+      const config = prefix + source;
+      const result = planAdvisorCapacity(config);
+      assert.ok(result.config.startsWith(prefix));
+      assert.equal(result.config.indexOf("\ufeff"), prefix.startsWith("\ufeff") ? 0 : -1);
+      assert.deepEqual(result.receipt, managed);
+      assert.deepEqual(planAdvisorCapacity(result.config), result);
+      assert.deepEqual(planAdvisorCapacity(config, true), { config, receipt: { status: "opted-out" } });
+    }
   }
+});
+
+test("capacity-looking remarks are operator comments unless the marker line is exact", () => {
+  const comments = "# Kherep Codex Advisor Capacity is documented below\n# >>> Kherep Codex Advisor Capacity depth >>> (example)\n";
+  const result = planAdvisorCapacity(comments + "[agents]\nmax_depth=5\nmax_threads=8\n");
+  assert.ok(result.config.startsWith(comments));
+  assert.deepEqual(result.receipt, managed);
+});
+
+test("recovers a deleted scalar inside its exact empty region and refuses ambiguous claims", () => {
+  const root = "model = \"synthetic\"\n" + region("depth", "") + "agents.enabled = false\n";
+  const recovered = planAdvisorCapacity(root);
+  assert.ok(recovered.config.startsWith(root.replace(region("depth", ""), region("depth", "agents.max_depth = 5"))));
+  assert.deepEqual(planAdvisorCapacity(recovered.config), recovered);
+  const table = "[agents]\r\n" + region("concurrency", "", "\r\n") + "enabled = false\r\n";
+  const repaired = planAdvisorCapacity(table);
+  assert.ok(repaired.config.includes(region("concurrency", "max_threads = 8", "\r\n") + "enabled = false\r\n"));
+  assert.deepEqual(planAdvisorCapacity(repaired.config), repaired);
+  for (const config of [
+    "[agents]\nmax_depth = 7\n" + region("depth", ""),
+    "[operator]\n" + region("depth", ""),
+    "# >>> Kherep Codex Advisor Capacity depth >>\n[agents]\n",
+    "[agents]\n" + region("depth", "# operator content"),
+  ]) assert.throws(() => planAdvisorCapacity(config), /advisor-capacity-unsupported-config.*(?:review|restore|remove|repair)/i);
 });
 
 test("preserve mode keeps an unsupported operator form and records explicit opt-out", () => {
