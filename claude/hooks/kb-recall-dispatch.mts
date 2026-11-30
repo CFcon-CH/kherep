@@ -3,10 +3,11 @@
  * kb-recall-dispatch.mts  -  PreToolUse hook on Agent|Task (issue #1031)
  *
  * Dispatch-time knowledge-space recall. Searches the knowledge space for the
- * brief (tool_input.prompt) and appends the recall block to it through
- * hookSpecificOutput.updatedInput (the whole original input, prompt extended),
- * plus the same block as additionalContext so the dispatching session sees what
- * its worker got. It never returns a permissionDecision: the dispatch guards
+ * brief (tool_input.prompt) and records the recall block in the state file,
+ * where the SubagentStart hook kb-recall-subagent.mts hands it to the started
+ * subagent (issue #1039), plus the same block as additionalContext so the
+ * dispatching session sees what its worker got. It never returns a
+ * permissionDecision and, by default, no updatedInput: the dispatch guards
  * decide, and a guard deny wins.
  *
  * No search and no output: KHEREP_RECALL=off, cwd outside the workspace, the
@@ -15,12 +16,13 @@
  * auto-mode re-issue or a pasted block), a banal brief.
  * Private brief (the dispatch guard's own predicate): "KB RECALL skipped:
  * privacy" as additionalContext, no search, no rewrite; the guard denies it.
- * Loop guard (lead decision 2): the same query rewritten within 2 minutes gets
- * its earlier block as additionalContext only, no second rewrite, no search.
  *
- * DISPATCH_DELIVERY (lib/kb-recall-gate.mts) "subagentStart" switches the
- * rewrite off and leaves the block for the SubagentStart fallback
- * (lib/kb-recall-fallback.mts, not wired yet).
+ * DISPATCH_DELIVERY (lib/kb-recall-gate.mts) "updatedInput" restores the
+ * #1031 path: the block appended to the brief through updatedInput (the whole
+ * original input, prompt extended). Its loop guard (lead decision 2): the same
+ * query rewritten within 2 minutes gets its earlier block as additionalContext
+ * only, no second rewrite, no search. In the default "subagentStart" mode no
+ * record is a rewrite, so every dispatch searches and gets its own record.
  *
  * Wired in reader mode, "timeout": 30. Fail-open: any error prints nothing and
  * the dispatch goes on; the brief is never printed or logged.
@@ -93,13 +95,15 @@ export async function dispatchRecall(value: unknown, deps: DispatchDeps): Promis
 
   (deps.release ?? releaseReader)();
   const search = deps.search ?? runRecall;
-  const found = await search({ workspace, query, budgetMs: searchBudget(deps.start ?? entryStart()), configPath: deps.configPath, env: env as NodeJS.ProcessEnv });
+  const entered = deps.start ?? entryStart();
+  const found = await search({ workspace, query, budgetMs: searchBudget(entered), configPath: deps.configPath, env: env as NodeJS.ProcessEnv });
   const result = withoutPrivateTitles(found, (title) => isPrivate(title, payload));
   appendRecall(deps.home, payload.session_id, recordOf("dispatch", result, query, now() - started, ids));
   const block = briefBlock(result, workspace);
   const rewrite = (deps.delivery ?? DISPATCH_DELIVERY) === "updatedInput";
   saveDispatch(deps.home, payload.session_id, {
     ts: now(), query_sha256: sha, tool_use_id: idOrNull(payload.tool_use_id), agent: idOrNull(tool.subagent_type), block, rewritten: rewrite,
+    started: entered,
   });
   return rewrite ? context(block, { ...tool, prompt: `${brief}\n\n${block}` }) : context(block);
 }

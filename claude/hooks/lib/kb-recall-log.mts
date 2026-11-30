@@ -9,7 +9,9 @@
 //   <session>.dispatch.jsonl  one line per dispatch recall with its rendered
 //                             block (page ids and titles, never the brief): the
 //                             loop guard of lead decision 2 and the hand-over to
-//                             the SubagentStart fallback (kb-recall-fallback.mts).
+//                             the SubagentStart delivery (kb-recall-fallback.mts).
+//   <session>.claims/         one empty marker per delivered dispatch record
+//                             (sha256 of its tool_use_id), created exclusively.
 //
 // Nothing is written before a search or a skip happened. Every write failure is
 // swallowed and never changes what the hook prints.
@@ -47,6 +49,9 @@ export interface DispatchRecord {
   agent: string | null;
   block: string;
   rewritten: boolean;
+  // The dispatch hook's start (ms): the queue order of the SubagentStart delivery.
+  started?: number;
+  // Claim lines of the #1037 fallback; claims are marker files since #1039.
   claim?: string;
 }
 

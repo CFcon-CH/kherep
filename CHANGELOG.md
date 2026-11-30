@@ -233,6 +233,15 @@ increments the minor version; every other release increments the patch version.
 
 ### Changed
 
+- Claude delivers the dispatch recall to the started subagent instead of
+  rewriting the brief (#1039). In desktop auto mode every Agent call that
+  `kb-recall-dispatch` changed through `updatedInput` was refused once and had
+  to be re-issued. `kb-recall-dispatch` now leaves the brief unchanged and
+  records the block, and the new SubagentStart hook `kb-recall-subagent` adds
+  it to the subagent's context before its first prompt. Parallel dispatches of
+  one agent type get one block each, matched by the order their dispatch hooks
+  started, since SubagentStart input carries no brief and no tool call id. The
+  `updatedInput` path remains behind the source constant `DISPATCH_DELIVERY`.
 - `research-stop` on Claude counts a recall that `research-first` delivered
   into the turn (hits or a verified empty, read from the transcript) as the
   knowledge-space lookup. With the recall on, the opt-out

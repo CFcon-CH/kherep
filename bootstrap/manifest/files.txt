@@ -69,6 +69,8 @@ hooks/research-first-recall.test.mts
 hooks/research-stop-recall.test.mts
 hooks/kb-recall-dispatch.mts
 hooks/kb-recall-dispatch.test.mts
+hooks/kb-recall-subagent.mts
+hooks/kb-recall-subagent.test.mts
 hooks/kb-recall.fixture.mts
 hooks/dispatch-contract-guard.mts
 hooks/dispatch-contract-guard.test.mts
