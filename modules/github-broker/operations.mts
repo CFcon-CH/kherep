@@ -45,7 +45,7 @@ export const HANDLERS: Record<Operation, Handler> = {
 export function permissionsFor(operation:Operation, labels:boolean):Permissions {
   if (operation.startsWith('issue.')) return {issues:'write'};
   if (operation==='branch.push'||operation==='pr.merge'||operation==='branch.delete') return {contents:'write'};
-  if (operation==='pr.ready') return {pull_requests:'write',actions:'read',checks:'read'};
+  if (operation==='pr.ready') return {pull_requests:'write',actions:'read',checks:'read',statuses:'read'};
   if (operation.startsWith('run.')) return {actions:'write'};
   return operation==='pr.create' && labels ? {pull_requests:'write', issues:'write'} : {pull_requests:'write'};
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { association, fixture, gqlPull, OTHER, PERMS, policy, pr, REPO, request, rollup, run, SHA } from './ready.fixture.mts';
+import { association, baseChange, fixture, gqlPull, OTHER, PERMS, policy, pr, REPO, request, rollup, run, RUN_CREATED_AT, RUN_SINCE, SHA, timeline } from './ready.fixture.mts';
 import { READY_CHECK_QUERY, READY_MUTATION, transport } from './transport.mts';
 
 for (const runtime of ['codex','claude'] as const) {
@@ -11,6 +11,7 @@ for (const runtime of ['codex','claude'] as const) {
     assert.deepEqual(f.state.tokenRequest,{repository_ids:[42],permissions:PERMS});
     assert.equal(f.state.pulls,2);
     assert.equal(f.state.reads,2);
+    assert.deepEqual(f.state.checkVariables,[{pullRequestId:'PR_demo',since:RUN_SINCE},{pullRequestId:'PR_demo',since:RUN_SINCE}]);
     assert.equal(f.state.writes,1);
     assert.equal((await f.verify()).ok,true);
     assert.equal(f.state.pulls,3);
@@ -18,6 +19,7 @@ for (const runtime of ['codex','claude'] as const) {
     assert.equal((await f.send({...request,sha:OTHER})).error,'operation-conflict');
     assert.equal(f.state.writes,1);
     assert.equal(f.receipts()[0].version,2);
+    assert.equal(f.receipts()[0].runCreatedAt,RUN_CREATED_AT);
     assert.equal(f.receipts()[0].status,'verified');
   });
 }
@@ -107,6 +109,102 @@ for (const [name, rows, count, reason] of [
     assert.equal(f.receipts().length,0);
   });
 }
+
+function checkWithTimeline(timelineItems:unknown) {
+  return {data:{node:{...gqlPull,timelineItems,commits:{nodes:[{commit:{oid:SHA,statusCheckRollup:rollup}}]}}}};
+}
+
+test('Ready sees a failing StatusContext alongside a green CheckRun using its exact token scope', async t => {
+  const f=fixture(t);
+  f.state.hasFailingStatus=true;
+  const result=await f.send();
+  assert.equal(result.error,'target-refused');
+  assert.equal(result.reason,'checks-not-green');
+  assert.deepEqual(f.state.tokenRequest,{repository_ids:[42],permissions:PERMS});
+  assert.equal(f.state.writes,0);
+  assert.equal(f.receipts().length,0);
+});
+
+test('the same head, PR and base after an away-and-back retarget cannot use the older run', async t => {
+  const f=fixture(t);
+  f.state.read=checkWithTimeline(timeline([
+    baseChange('BRE_away',RUN_CREATED_AT),
+    baseChange('ABCS_back','2026-11-01T12:00:01Z','AutomaticBaseChangeSucceededEvent'),
+  ]));
+  const result=await f.send();
+  assert.equal(result.error,'target-refused');
+  assert.equal(result.reason,'workflow-unbound');
+  assert.equal(f.state.writes,0);
+  assert.equal(f.receipts().length,0);
+});
+
+test('an original run newer than a retarget qualifies despite an older run in the same listing', async t => {
+  const f=fixture(t);
+  f.state.runs=()=>({total_count:2,workflow_runs:[run,{...run,id:457,run_number:9,created_at:'2026-11-01T12:00:02Z'}]});
+  f.state.read=checkWithTimeline(timeline([baseChange('BRE_older','2026-11-01T12:00:01Z')]));
+  assert.equal((await f.send()).ok,true);
+  assert.deepEqual(f.state.checkVariables,[{pullRequestId:'PR_demo',since:'2026-11-01T12:00:01Z'},{pullRequestId:'PR_demo',since:'2026-11-01T12:00:01Z'}]);
+  assert.equal(f.state.writes,1);
+});
+
+for (const [name, createdAt] of [
+  ['missing original run timestamp',undefined],
+  ['invalid original run date','2026-02-30T12:00:00Z'],
+  ['non-UTC original run timestamp','2026-11-01T12:00:00+00:00'],
+] as const) {
+  test(`refuses ${name} even with a later run attempt timestamp`, async t => {
+    const f=fixture(t);
+    f.state.runs=()=>({total_count:1,workflow_runs:[{...run,created_at:createdAt,run_attempt:2,run_started_at:'2026-11-01T12:20:00Z'}]});
+    const result=await f.send();
+    assert.equal(result.error,'target-refused');
+    assert.equal(result.reason,'workflow-incomplete');
+    assert.equal(f.state.reads,0);
+    assert.equal(f.state.writes,0);
+    assert.equal(f.receipts().length,0);
+  });
+}
+
+for (const [name, timelineItems] of [
+  ['missing connection',undefined],
+  ['missing page info',{nodes:[]}],
+  ['missing nodes',{pageInfo:{hasNextPage:false}}],
+  ['another page',{nodes:[],pageInfo:{hasNextPage:true}}],
+  ['ambiguous page info',{nodes:[],pageInfo:{hasNextPage:'false'}}],
+  ['null event',timeline([null])],
+  ['unexpected event',timeline([baseChange('BRE_unknown',RUN_SINCE,'IssueComment')])],
+  ['missing event ID',timeline([{__typename:'BaseRefChangedEvent',createdAt:RUN_SINCE}])],
+  ['malformed event timestamp',timeline([baseChange('BRE_bad_time','2026-11-01T11:69:59Z')])],
+  ['duplicate event ID',timeline([baseChange('BRE_repeat',RUN_SINCE),baseChange('BRE_repeat',RUN_SINCE)])],
+  ['more than 25 events',timeline(Array.from({length:26},(_,i)=>baseChange(`BRE_${i}`,RUN_SINCE)))],
+] as const) {
+  test(`refuses incomplete or ambiguous retarget evidence with ${name}`, async t => {
+    const f=fixture(t);
+    f.state.read=checkWithTimeline(timelineItems);
+    const result=await f.send();
+    assert.equal(result.error,'target-refused');
+    assert.equal(result.reason,'unexpected-answer');
+    assert.equal(f.state.writes,0);
+    assert.equal(f.receipts().length,0);
+  });
+}
+
+test('a same-second retarget alone is stale', async t => {
+  const f=fixture(t);
+  f.state.read=checkWithTimeline(timeline([baseChange('BRE_equal',RUN_CREATED_AT)]));
+  assert.equal((await f.send()).reason,'workflow-unbound');
+  assert.equal(f.state.writes,0);
+  assert.equal(f.receipts().length,0);
+});
+
+test('a retarget visible only after the pending receipt refuses the mutation and cannot replay', async t => {
+  const f=fixture(t);
+  f.state.beforeMutation=checkWithTimeline(timeline([baseChange('ABCS_raced','2026-11-01T12:00:01Z','AutomaticBaseChangeSucceededEvent')]));
+  assert.equal((await f.send()).error,'outcome-unknown');
+  assert.equal(f.receipts()[0].status,'pending');
+  assert.deepEqual(f.state.checkVariables,[{pullRequestId:'PR_demo',since:RUN_SINCE},{pullRequestId:'PR_demo',since:RUN_SINCE}]);
+  assert.equal((await f.send()).error,'outcome-unknown');
+  assert.equal(f.state.writes,0);
+});
 
 test('preflight names a missing PR separately from an unavailable provider response', async t => {
   const f=fixture(t);
@@ -217,13 +315,44 @@ test('known retry performs readback and recovers when the exact target can be ve
   assert.equal(f.state.writes,1);
 });
 
+test('a known or verified receipt without the new timestamp still supports readback without another mutation', async t => {
+  const f=fixture(t);
+  f.state.after={};
+  assert.equal((await f.send()).error,'verification-failed');
+  assert.equal(f.receipts()[0].status,'known');
+  f.editReceipt(receipt => {delete receipt.runCreatedAt;});
+  f.state.after=undefined;
+  assert.equal((await f.verify()).ok,true);
+  assert.equal(f.receipts()[0].status,'known');
+  assert.equal((await f.send()).ok,true);
+  assert.equal(f.receipts()[0].status,'verified');
+  assert.equal((await f.verify()).ok,true);
+  assert.equal(f.state.reads,2);
+  assert.equal(f.state.writes,1);
+});
+
+test('a legacy pending receipt stays non-replayable without the original run timestamp', async t => {
+  const f=fixture(t);
+  f.state.reply=()=>{throw new Error('synthetic lost acknowledgment');};
+  assert.equal((await f.send()).error,'outcome-unknown');
+  f.editReceipt(receipt => {delete receipt.runCreatedAt;});
+  assert.equal((await f.send()).error,'outcome-unknown');
+  assert.equal((await f.verify()).error,'outcome-unknown');
+  assert.equal(f.state.reads,2);
+  assert.equal(f.state.writes,1);
+});
+
 test('transport rejects arbitrary GraphQL and arbitrary object-list query destinations', async () => {
   let calls=0;
   const http=transport(async () => {calls++;return Response.json({});});
   for (const [method, endpoint, body] of [
     ['POST','/graphql',{query:'mutation { closePullRequest }',variables:{}}],
     ['POST','/graphql/',{query:READY_CHECK_QUERY,variables:{pullRequestId:'PR_demo'}}],
-    ['POST','/graphql',{query:READY_CHECK_QUERY,variables:{pullRequestId:'invalid id'}}],
+    ['POST','/graphql',{query:READY_CHECK_QUERY,variables:{pullRequestId:'invalid id',since:RUN_SINCE}}],
+    ['POST','/graphql',{query:READY_CHECK_QUERY,variables:{pullRequestId:'PR_demo',until:RUN_SINCE}}],
+    ['POST','/graphql',{query:READY_CHECK_QUERY,variables:{pullRequestId:'PR_demo'}}],
+    ['POST','/graphql',{query:READY_CHECK_QUERY,variables:{pullRequestId:'PR_demo',since:'2026-02-30T12:00:00Z'}}],
+    ['POST','/graphql',{query:READY_CHECK_QUERY,variables:{pullRequestId:'PR_demo',since:RUN_SINCE,extra:true}}],
     ['POST','/graphql',{query:READY_MUTATION,variables:{pullRequestId:'PR_demo',clientMutationId:request.operationId,extra:'field'}}],
     ['GET','/graphql',undefined],
     ['GET','/repos/demo/ready/actions/workflows/12/runs?status=success',undefined],

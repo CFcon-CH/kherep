@@ -27,17 +27,21 @@ const keys = [1,2].map(() => generateKeyPairSync('rsa',{modulusLength:2048}));
 export const SHA = 'a'.repeat(40), OTHER = 'b'.repeat(40);
 export const REPO = {id:42,full_name:'demo/ready',private:false,node_id:'R_demo',default_branch:'main'};
 export const HEAD = 'feature/ready';
-export const PERMS = {pull_requests:'write',actions:'read',checks:'read'};
+export const PERMS = {pull_requests:'write',actions:'read',checks:'read',statuses:'read'};
 const identity = (n:number) => ({appId:n,clientId:`app-${n}`,botId:n+10,botLogin:`ready-${n}[bot]`,installationId:n+20,keyRef:`key-${n}.pem`,
   operations:['pr.ready','pr.update'],repositories:[{slug:REPO.full_name,id:REPO.id,ready:{workflowId:12}}]});
 export const policy = () => ({version:2,enabled:true,runtimes:{codex:identity(1),claude:identity(2)}});
 export const pr = {number:7,id:74,node_id:'PR_demo',state:'open',merged:false,draft:true,
   base:{ref:'main',repo:REPO},head:{ref:HEAD,sha:SHA,repo:REPO}};
 export const association = {number:7,id:74,base:{ref:'main',repo:{id:42}},head:{ref:HEAD,sha:SHA,repo:{id:42}}};
-export const run = {id:456,workflow_id:12,run_number:8,run_attempt:1,event:'pull_request',head_sha:SHA,head_branch:HEAD,
+export const RUN_CREATED_AT = '2026-11-01T12:00:00Z';
+export const RUN_SINCE = '2026-11-01T11:59:59Z';
+export const run = {created_at:RUN_CREATED_AT,id:456,workflow_id:12,run_number:8,run_attempt:1,event:'pull_request',head_sha:SHA,head_branch:HEAD,
   repository:REPO,head_repository:REPO,pull_requests:[association],status:'completed',conclusion:'success'};
 export const gqlPull = {id:'PR_demo',number:7,state:'OPEN',merged:false,isDraft:true,headRefOid:SHA,headRefName:HEAD,baseRefName:'main',
   repository:{id:'R_demo'},headRepository:{id:'R_demo'}};
+export const timeline = (nodes:unknown[]=[]) => ({nodes,pageInfo:{hasNextPage:false}});
+export const baseChange = (id:string, createdAt:string, __typename='BaseRefChangedEvent') => ({__typename,id,createdAt});
 export const rollup = {state:'SUCCESS',contexts:{totalCount:27}};
 export const request = {operation:'pr.ready',operationId:'16a5f30f-1c0b-40d4-8f20-ded0c4b67f9e',repository:REPO.full_name,prNumber:7,sha:SHA};
 
@@ -60,9 +64,10 @@ export function fixture(t:TestContext, runtime:Runtime='codex', configured=polic
 
   const r = policy().runtimes[runtime], prefix = `/repos/${REPO.full_name}`;
   const state = {
-    pulls:0, writes:0, reads:0, auths:0, actions:0, draft:true, tokenRequest:undefined as unknown,
+    pulls:0, writes:0, reads:0, auths:0, actions:0, draft:true, tokenRequest:undefined as {permissions:Record<string,string>}|undefined,
+    checkVariables:[] as unknown[], hasFailingStatus:false,
     initial:pr as unknown, initialStatus:200, after:undefined as unknown, runs:(_page:number) => ({workflow_runs:[run],total_count:1}) as unknown,
-    read: {data:{node:{...gqlPull,commits:{nodes:[{commit:{oid:SHA,statusCheckRollup:rollup}}]}}}} as unknown,
+    read: {data:{node:{...gqlPull,timelineItems:timeline(),commits:{nodes:[{commit:{oid:SHA,statusCheckRollup:rollup}}]}}}} as unknown,
     beforeMutation: undefined as unknown,
     reply:(clientMutationId:unknown):unknown => ({data:{markPullRequestReadyForReview:{clientMutationId,pullRequest:{...gqlPull,isDraft:false}}}}),
   };
@@ -83,7 +88,7 @@ export function fixture(t:TestContext, runtime:Runtime='codex', configured=polic
     if (endpoint === `${prefix}/installation`) return json({id:r.installationId,app_id:r.appId,suspended_at:null,permissions:PERMS});
     if (endpoint === `/app/installations/${r.installationId}/access_tokens`) {
       state.tokenRequest = JSON.parse(String(init?.body));
-      return json({token:'synthetic-token',permissions:PERMS,expires_at:'2030-01-01T00:00:00Z'});
+      return json({token:'synthetic-token',permissions:state.tokenRequest?.permissions,expires_at:'2030-01-01T00:00:00Z'});
     }
     if (endpoint === `/users/${encodeURIComponent(r.botLogin)}`) return json({id:r.botId,login:r.botLogin,type:'Bot'});
     if (endpoint === prefix) return json(REPO);
@@ -107,10 +112,27 @@ export function fixture(t:TestContext, runtime:Runtime='codex', configured=polic
       assert.equal(target.search,'');
       const body = JSON.parse(String(init?.body));
       if (body.query.startsWith('query ')) {
-        assert.deepEqual(body.variables,{pullRequestId:'PR_demo'});
+        assert.equal(body.variables.pullRequestId,'PR_demo');
         assert.match(body.query,/statusCheckRollup/);
+        state.checkVariables.push(body.variables);
         state.reads++;
-        return json(state.reads===2 ? state.beforeMutation ?? state.read : state.read);
+        const answer = structuredClone(state.reads===2 ? state.beforeMutation ?? state.read : state.read) as {
+          data?:{node?:{timelineItems?:unknown; commits?:{nodes:[{commit:{statusCheckRollup:unknown}}]}}}
+        };
+        if (answer.data?.node && !body.query.includes('timelineItems')) delete answer.data.node.timelineItems;
+        if (state.hasFailingStatus && answer.data?.node?.commits) {
+          // The installation token scopes control which contexts the GraphQL rollup sees.
+          const permissions = state.tokenRequest?.permissions;
+          const visible = [
+            {type:'CheckRun',state:'SUCCESS',visible:permissions?.checks === 'read'},
+            {type:'StatusContext',state:'FAILURE',visible:permissions?.statuses === 'read'},
+          ].filter(context => context.visible);
+          answer.data.node.commits.nodes[0].commit.statusCheckRollup = {
+            state:visible.some(context => context.state === 'FAILURE') ? 'FAILURE' : 'SUCCESS',
+            contexts:{totalCount:visible.length},
+          };
+        }
+        return json(answer);
       }
       assert.match(body.query,/^mutation .*markPullRequestReadyForReview/s);
       assert.deepEqual(body.variables,{pullRequestId:'PR_demo',clientMutationId:request.operationId});
@@ -121,7 +143,16 @@ export function fixture(t:TestContext, runtime:Runtime='codex', configured=polic
     assert.fail(`Unexpected provider request: ${init?.method} ${endpoint}`);
   };
   const send = (value:unknown=request, selected=runtime) => execute(selected,JSON.stringify(value),{root,fetch:fetcher,now:()=>1700000000000});
-  const receipts = () => fs.readdirSync(path.join(root,'receipts')).filter(name=>name.endsWith('.json')).map(name=>JSON.parse(fs.readFileSync(path.join(root,'receipts',name),'utf8')));
+  const receiptDir = path.join(root,'receipts');
+  const receiptPaths = () => fs.readdirSync(receiptDir).filter(name=>name.endsWith('.json')).map(name=>path.join(receiptDir,name));
+  const receipts = () => receiptPaths().map(file=>JSON.parse(fs.readFileSync(file,'utf8')));
+  const editReceipt = (edit:(receipt:Record<string,unknown>)=>void) => {
+    const paths = receiptPaths();
+    assert.equal(paths.length,1);
+    const receipt = receipts()[0];
+    edit(receipt);
+    fs.writeFileSync(paths[0],JSON.stringify(receipt));
+  };
   const verify = () => send({operation:'verify',repository:REPO.full_name,operationId:request.operationId});
-  return {state, send, receipts, verify};
+  return {state, send, receipts, editReceipt, verify};
 }
