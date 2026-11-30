@@ -1,0 +1,20 @@
+{
+  "about": "Synthetic, public probe pairs for the local ranker (issue #1028). `verify` checks the JS tokenizer against Rust token ids and every device against PyTorch FP32 reference logits. The reference is computed once by the lead (docs: modules/atl-jira-brokers/README.md, section local backend) and committed here; until then it is null and no device can pass.",
+  "pairs": [
+    { "query": "what is panda?", "passage": "hi" },
+    { "query": "what is panda?", "passage": "The giant panda (Ailuropoda melanoleuca), sometimes called a panda bear or simply panda, is a bear species endemic to China." },
+    { "query": "How do I rotate the service account credential?", "passage": "Rotating the service account credential\nCreate a new secret, store it in the vault, then revoke the old one." },
+    { "query": "How do I rotate the service account credential?", "passage": "Printer setup on the third floor" },
+    { "query": "Wie erneuere ich das Zertifikat für den Proxy?", "passage": "Zertifikat des Proxys erneuern\nDas neue Zertifikat wird im Schlüsselspeicher hinterlegt und der Dienst neu gestartet." },
+    { "query": "Wie erneuere ich das Zertifikat für den Proxy?", "passage": "Renewing the proxy certificate\nPut the new certificate in the key store and restart the service." },
+    { "query": "Warum schlägt der nächtliche Export fehl?", "passage": "Nightly export fails after the database upgrade" },
+    { "query": "Warum schlägt der nächtliche Export fehl?", "passage": "Weekly report layout for the sales dashboard" },
+    { "query": "Straßenbahn „Linie 7“ fährt um 23:45 Uhr – gilt das Ticket noch?", "passage": "Fahrkarten gelten bis Betriebsschluss, also auch für die letzte Straßenbahn der Linie 7." },
+    { "query": "ÄÖÜ äöü ß ẞ 1234 MixedCase", "passage": "Umlaute und Eszett: Größe, Maße, Öl, Übung, Ärger; 5678 MiXeD cAsE." },
+    { "query": "node.js upgrade notes", "passage": "node.js upgrade notes for vite-plugin" },
+    { "query": "node.js upgrade notes", "passage": "Node.js upgrade notes for the vite plugin" },
+    { "query": "Wie lange dauert die Freigabe einer Bestellung?", "passage": { "repeat": "Eine Freigabe einer Bestellung dauert in der Regel zwei Werktage, bei Sonderfällen länger. ", "times": 120 } },
+    { "query": "long synthetic passage truncation", "passage": { "repeat": "This synthetic sentence exists only to exceed the position limit of the model. ", "times": 200 } }
+  ],
+  "reference": null
+}

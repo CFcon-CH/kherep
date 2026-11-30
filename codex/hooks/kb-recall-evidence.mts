@@ -4,6 +4,17 @@ import path from "node:path";
 
 import { codexConfigPath } from "./research-common.mts";
 
+// The broker's semantic-trace grammar (issues #1020, #1028). The summary is
+// written by the machine-format CLI; a ranking line by the backend that ranked.
+// Each backend's ranking line is strict, so a line of one backend never passes
+// as the other's.
+export const RECALL_SUMMARY = /^semantic-trace\tbackend=(model:codex|local|twg)\tstatus=(hit|no match|unavailable)$/;
+const TERRA_RANKING = /^semantic-trace\tbackend=model:codex\tmodel=gpt-6\.1-terra\tcandidates=\d{1,6}\tpool_ms=\d{1,10}\tmodel_ms=\d{1,10}\tinput_tokens=(?:\d{1,10}|unknown)\toutput_tokens=(?:\d{1,10}|unknown)$/;
+export const LOCAL_RANKING = /^semantic-trace\tbackend=local\tmodel=[a-z0-9.-]{1,48}\tmodel_sha256=[0-9a-f]{12}\tengine=ort-\d{1,3}\.\d{1,3}\.\d{1,3}\tdevice=(?:dml|coreml|cpu)\tfallback=(?:none|no-ep|ep-init|oom|probe|forced)\tcandidates=\d{1,6}\tpool_ms=\d{1,10}\tload_ms=\d{1,10}\tmodel_ms=\d{1,10}$/;
+export function rankingBackend(line: string): "model:codex" | "local" | null {
+  return TERRA_RANKING.test(line) ? "model:codex" : LOCAL_RANKING.test(line) ? "local" : null;
+}
+
 const NATIVE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 interface Identity { session_id?: unknown; turn_id?: unknown }
 type Status = "hit" | "empty" | "privacy";
