@@ -19,7 +19,7 @@
 // them, and no TAP file is written (measured, Node 26.10.0, npm 11.19.1).
 // Exit 0 pass, 1 check failure or the failing test status, 2 usage or read error.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,6 +27,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { errorCode, errorMessage } from "../../bootstrap/shape.mts";
+import { prepareWorkerTiming, workerTimingEnabled, WORKER_TIMING_ENV } from "./codex-run-worker-timing.mts";
 import { compareSkips, formatSkips, observedSkips, parseTap, reconcile, type ParsedTap, type SkipEntry } from "./codex-run-tap.mts";
 
 const REPO = path.resolve(import.meta.dirname, "../..");
@@ -158,20 +159,50 @@ function check(tap: string, { platform, expected, repo, patterns }: Inputs): num
   return 1;
 }
 
-function run(tap: string, ready: Inputs): number {
+async function run(tap: string, ready: Inputs): Promise<number> {
   fs.rmSync(tap, { force: true });
   // A `node --test` child that inherits NODE_TEST_CONTEXT=child-v8 runs as a test
   // child: status 0, no reporter output, no TAP file (measured, Node 26.10.0).
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
+  delete env[WORKER_TIMING_ENV];
   const reporters = ["--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=tap", `--test-reporter-destination=${tap}`];
-  const child = spawnSync(process.execPath, ["--test", ...reporters, ...ready.patterns], { cwd: ready.repo, stdio: "inherit", env });
-  if (child.error) throw child.error;
-  if (child.status !== 0) return child.status ?? 1;
-  return check(tap, ready);
+  let timing: ReturnType<typeof prepareWorkerTiming> | undefined;
+  if (workerTimingEnabled(ready.platform, process.platform, process.env.GITHUB_ACTIONS)) {
+    try {
+      const files = ready.patterns.flatMap(pattern => selectedFiles(ready.repo, pattern)
+        .map(name => pattern.slice(0, -SUFFIX.length) + "/" + name));
+      timing = prepareWorkerTiming(ready.repo, files);
+    } catch { console.error("codex-worker-timing: setup unavailable"); }
+  }
+  if (!timing) {
+    const child = spawnSync(process.execPath, ["--test", ...reporters, ...ready.patterns], { cwd: ready.repo, stdio: "inherit", env });
+    if (child.error) throw child.error;
+    return child.status === 0 ? check(tap, ready) : child.status ?? 1;
+  }
+  const workerTiming = timing;
+  let timer: NodeJS.Timeout | undefined;
+  let pid: number | undefined;
+  try {
+    const child = spawn(process.execPath, ["--test", ...reporters, ...workerTiming.args, ...ready.patterns], {
+      cwd: ready.repo, stdio: "inherit", env: { ...env, ...workerTiming.environment },
+    });
+    pid = child.pid;
+    timer = setInterval(() => workerTiming.report(pid, true), 30_000);
+    const status = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    if (status !== 0) return status ?? 1;
+    return check(tap, ready);
+  } finally {
+    clearInterval(timer);
+    workerTiming.report(pid, true);
+    workerTiming.close();
+  }
 }
 
-function main(args: string[]): number {
+async function main(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args, allowPositionals: true, strict: true,
     options: { platform: { type: "string" }, tap: { type: "string" }, repo: { type: "string" }, expected: { type: "string" } },
@@ -205,6 +236,6 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-  try { process.exitCode = main(process.argv.slice(2)); }
+  try { process.exitCode = await main(process.argv.slice(2)); }
   catch (error) { console.error(`codex-run-guard: ${errorMessage(error)}`); process.exitCode = 2; }
 }
