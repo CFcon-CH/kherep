@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Issue #1031. kb-recall-dispatch.mts as Claude Code runs it, against a fake
-// broker: the brief rewrite through updatedInput, the loop guard, idempotence,
-// the privacy skip, the excluded agents, the kill switch, the fallback switch,
-// and an unchanged dispatch-guard verdict for a brief carrying the block.
+// Issues #1031 and #1039. kb-recall-dispatch.mts as Claude Code runs it, against
+// a fake broker: by default no rewrite and a pending record for the SubagentStart
+// hook; behind DISPATCH_DELIVERY "updatedInput" (in process) the brief rewrite,
+// the loop guard and idempotence; the privacy skip, the excluded agents, the kill
+// switch, and an unchanged dispatch-guard verdict for a brief carrying the block.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -29,11 +30,41 @@ function dispatch(input: Record<string, unknown>, spec: Parameters<typeof box.sc
   assert.equal(run.status, 0);
   return { out: run.stdout ? JSON.parse(run.stdout) as Out : null, spawns: box.starts().length - before, stdout: run.stdout };
 }
+// The #1031 rewrite path, selected in process: DISPATCH_DELIVERY defaults to "subagentStart" (#1039).
+async function rewrite(input: Record<string, unknown>, spec: Parameters<typeof box.script>[0] = HITS, id = `toolu_${seq}`) {
+  const before = box.starts().length;
+  const out = await dispatchRecall({ session_id: SESSION, cwd: box.cwd, tool_name: "Agent", tool_use_id: id, tool_input: input },
+    { env: box.env({ KB_RECALL_FAKE_SCRIPT: box.script(spec) }), configPath: box.config, home: box.home, delivery: "updatedInput" }) as Out | null;
+  return { out, spawns: box.starts().length - before };
+}
+const fieldsOf = (out: Out | null) => Object.keys(out!.hookSpecificOutput).sort();
 
-test("rewrite: updatedInput keeps every field and appends the block; the same block as additionalContext; no decision", () => {
+test("default: no updatedInput, no decision, the block as context and a pending record the SubagentStart path delivers once", () => {
+  const { out, spawns } = dispatch(toolInput(brief("default"), "Explore"), HITS, {}, "toolu_default");
+  assert.equal(spawns, 1);
+  assert.deepEqual(fieldsOf(out), ["additionalContext", "hookEventName"]);
+  const block = out!.hookSpecificOutput.additionalContext;
+  assert.ok(block.startsWith("KB RECALL (backend=model:claude-code, hits=1):\n101 | evidence-verified | Hook order"));
+  assert.equal(claimPending({ session_id: SESSION, agent_id: "agent-1", agent_type: "Explore" }, box.home), block);
+  assert.equal(claimPending({ session_id: SESSION, agent_id: "agent-2", agent_type: "Explore" }, box.home), "");
+});
+
+test("default: the same brief twice searches twice and leaves one pending record per dispatch, no loop guard", () => {
+  const prompt = brief("repeat");
+  const first = dispatch(toolInput(prompt, "Plan"), HITS, {}, "toolu_repeat_1");
+  const second = dispatch(toolInput(prompt, "Plan"), HITS, {}, "toolu_repeat_2");
+  assert.deepEqual([first.spawns, second.spawns], [1, 1]);
+  assert.deepEqual(fieldsOf(second.out), ["additionalContext", "hookEventName"]);
+  for (const id of ["agent-a", "agent-b"]) {
+    assert.equal(claimPending({ session_id: SESSION, agent_id: id, agent_type: "Plan" }, box.home), first.out!.hookSpecificOutput.additionalContext);
+  }
+  assert.equal(claimPending({ session_id: SESSION, agent_id: "agent-c", agent_type: "Plan" }, box.home), "");
+});
+
+test("updatedInput: keeps every field and appends the block; the same block as additionalContext; no decision", async () => {
   const prompt = brief();
   const input = toolInput(prompt);
-  const { out, spawns } = dispatch(input);
+  const { out, spawns } = await rewrite(input);
   assert.equal(spawns, 1);
   const hso = out!.hookSpecificOutput;
   assert.equal(hso.hookEventName, "PreToolUse");
@@ -43,26 +74,27 @@ test("rewrite: updatedInput keeps every field and appends the block; the same bl
   assert.equal(box.log().at(-1)!.kind, "dispatch");
 });
 
-test("loop guard: the same brief within two minutes gets the earlier block as context only, no search, no rewrite", () => {
+test("updatedInput loop guard: the same brief within two minutes gets the earlier block as context only, no search, no rewrite", async () => {
   const prompt = brief("loop guard");
-  const first = dispatch(toolInput(prompt));
-  const second = dispatch(toolInput(prompt));
+  const first = await rewrite(toolInput(prompt));
+  const second = await rewrite(toolInput(prompt));
   assert.equal(second.spawns, 0);
   assert.equal(second.out!.hookSpecificOutput.updatedInput, undefined);
   assert.equal(second.out!.hookSpecificOutput.additionalContext, first.out!.hookSpecificOutput.additionalContext);
 });
 
-test("idempotence: a brief that already carries a recall block is left alone", () => {
-  const first = dispatch(toolInput(brief("idempotence")));
+test("idempotence: a brief that already carries a recall block is left alone", async () => {
+  const first = await rewrite(toolInput(brief("idempotence")));
   const reissued = dispatch(first.out!.hookSpecificOutput.updatedInput!);
   assert.equal(reissued.stdout, "");
   assert.equal(reissued.spawns, 0);
 });
 
-test("privacy: skipped as context only, nothing spawned, no rewrite", () => {
-  const { out, spawns } = dispatch(toolInput(`Read ${MARKER} of the host and summarise them in detail please.`));
+test("privacy: skipped as context only, nothing spawned, no rewrite, no pending record", () => {
+  const { out, spawns } = dispatch(toolInput(`Read ${MARKER} of the host and summarise them in detail please.`, "privacy-agent"));
   assert.deepEqual(out, { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "KB RECALL skipped: privacy" } });
   assert.equal(spawns, 0);
+  assert.equal(claimPending({ session_id: SESSION, agent_id: "agent-p", agent_type: "privacy-agent" }, box.home), "");
 });
 
 test("claude-obs, atlassian-broker, a banal brief, the kill switch and another tool: no output, no search", async () => {
@@ -80,22 +112,11 @@ test("claude-obs, atlassian-broker, a banal brief, the kill switch and another t
   assert.equal(box.starts().length, before);
 });
 
-test("failure and verified empty are appended as well", () => {
+test("failure and verified empty are delivered as well", async () => {
   const failed = dispatch(toolInput(brief("failure")), { stdout: "status: unavailable\n", stderr: "Space KB not found.\n", exit: 2 });
   assert.equal(failed.out!.hookSpecificOutput.additionalContext, "KB RECALL unavailable: Space KB not found.");
-  const empty = dispatch(toolInput(brief("empty")), { stdout: EMPTY_STDOUT, exit: 1 });
+  const empty = await rewrite(toolInput(brief("empty")), { stdout: EMPTY_STDOUT, exit: 1 });
   assert.match(String(empty.out!.hookSpecificOutput.updatedInput!.prompt), /\n\nKB RECALL: no matching page \(backend=twg\)$/);
-});
-
-test("fallback switch: no rewrite, a pending record the SubagentStart path delivers once", async () => {
-  const out = await dispatchRecall({ session_id: SESSION, cwd: box.cwd, tool_name: "Task", tool_use_id: "toolu_fallback",
-    tool_input: toolInput(brief("fallback"), "Explore") }, {
-    env: box.env({ KB_RECALL_FAKE_SCRIPT: box.script(HITS) }), configPath: box.config, home: box.home, delivery: "subagentStart",
-  });
-  assert.equal(out!.hookSpecificOutput.updatedInput, undefined);
-  const block = claimPending({ session_id: SESSION, agent_id: "agent-1", agent_type: "Explore" }, box.home);
-  assert.equal(block, out!.hookSpecificOutput.additionalContext);
-  assert.equal(claimPending({ session_id: SESSION, agent_id: "agent-2", agent_type: "Explore" }, box.home), "");
 });
 
 test("the reader hold is released before the search, never for a skipped brief", async () => {
@@ -110,14 +131,14 @@ test("the reader hold is released before the search, never for a skipped brief",
   assert.deepEqual(order, ["release", "search"]);
 });
 
-test("through the hook runtime entry in reader mode: updatedInput passes unfiltered", () => {
-  const prompt = brief("entry");
+test("through the hook runtime entry in reader mode: context only, the brief is not rewritten", () => {
   const run = box.runEntry("kb-recall-dispatch.mts",
-    { session_id: SESSION, cwd: box.cwd, tool_name: "Agent", tool_use_id: "toolu_entry", tool_input: toolInput(prompt) },
+    { session_id: SESSION, cwd: box.cwd, tool_name: "Agent", tool_use_id: "toolu_entry", tool_input: toolInput(brief("entry")) },
     { KB_RECALL_FAKE_SCRIPT: box.script(HITS) });
   assert.equal(run.status, 0, run.stderr);
   const out = JSON.parse(run.stdout) as Out;
-  assert.equal(String(out.hookSpecificOutput.updatedInput!.prompt), `${prompt}\n\n${out.hookSpecificOutput.additionalContext}`);
+  assert.deepEqual(fieldsOf(out), ["additionalContext", "hookEventName"]);
+  assert.match(out.hookSpecificOutput.additionalContext, /^KB RECALL \(backend=/);
 });
 
 test("the dispatch guard gives the same verdict with and without the appended block", () => {

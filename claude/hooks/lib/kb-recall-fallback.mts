@@ -1,18 +1,23 @@
-// Issue #1031, lead decision 2, fallback path. Used only when DISPATCH_DELIVERY
-// (lib/kb-recall-gate.mts) is "subagentStart": the dispatch hook then leaves the
-// brief unchanged and records its block as pending in
-// <claude-home>/.cache/kb-recall/<session>.dispatch.jsonl; a SubagentStart hook
-// hands it to the subagent as additionalContext. That hook is NOT wired yet; it
-// is wired only if the live spike shows auto mode denying or re-issuing an
-// Agent call because of the rewrite.
+// Issues #1031 and #1039. The SubagentStart delivery of the dispatch recall,
+// the default since #1039 (DISPATCH_DELIVERY in lib/kb-recall-gate.mts): the
+// dispatch hook leaves the brief unchanged and records its block as pending in
+// <claude-home>/.cache/kb-recall/<session>.dispatch.jsonl; kb-recall-subagent.mts
+// (SubagentStart) hands it to the started subagent as additionalContext.
 //
 // SubagentStart input carries agent_id and agent_type, no brief and no
-// tool_use_id, so the mapping record -> subagent is by agent type and age. With
-// more than one pending record of that type younger than 60 s it is a guess,
-// and nothing is delivered: the dispatching session's additionalContext stays
-// the only carrier. Two subagents of one type starting at the same instant
-// against a single pending record can both claim it (no lock): accepted.
-import { dispatchFile, readLines, saveDispatch, sessionName, type DispatchRecord } from "./kb-recall-log.mts";
+// tool_use_id (hooks reference), so the mapping record -> subagent is by agent
+// type and order: each start takes the oldest unclaimed record of its type
+// younger than 60 s, ordered by the dispatch hook's start time (the order of the
+// Agent calls; the record's ts is written after the search). Parallel dispatches
+// of one type therefore get one block each. That the harness starts them in the
+// order their PreToolUse hooks started is UNKNOWN: two briefs of one type whose
+// hooks overlap can swap blocks. A claim is an exclusive-create marker file per
+// tool_use_id, so two subagents starting at once never take the same record.
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+import { dispatchFile, readLines, recallDir, sessionName, type DispatchRecord } from "./kb-recall-log.mts";
 
 export const PENDING_MS = 60_000;
 
@@ -23,21 +28,35 @@ export interface SubagentStartPayload {
   [key: string]: unknown;
 }
 
-// The block for this subagent, or "" when there is none or it is ambiguous.
-// Claiming appends a record, so a record is delivered once.
+const orderOf = (r: DispatchRecord): number => (typeof r.started === "number" ? r.started : r.ts);
+
+// True when this process created the marker; false when another one did or the
+// marker cannot be written (then nothing is delivered rather than twice).
+function claim(home: string, session: string, toolUseId: string): boolean {
+  const dir = path.join(recallDir(home), `${session}.claims`);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, createHash("sha256").update(toolUseId, "utf8").digest("hex")), "", { flag: "wx", mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The block for this subagent, or "" when no unclaimed record of its type is pending.
 export function claimPending(payload: SubagentStartPayload, home: string, now: number = Date.now()): string {
   if (!payload || typeof payload !== "object") return "";
   const agent = typeof payload.agent_type === "string" ? payload.agent_type : "";
-  if (!agent || sessionName(payload.session_id) === "unknown") return "";
-  const records = readLines<DispatchRecord>(dispatchFile(home, payload.session_id));
-  const claimed = new Set(records.filter((r) => r && typeof r.claim === "string").map((r) => r.claim));
-  const pending = records.filter((r) => r && r.rewritten === false && !r.claim && r.agent === agent
-    && typeof r.ts === "number" && now - r.ts >= 0 && now - r.ts <= PENDING_MS
-    && typeof r.tool_use_id === "string" && !claimed.has(r.tool_use_id) && typeof r.block === "string");
-  if (pending.length !== 1) return "";
-  const record = pending[0]!;
-  saveDispatch(home, payload.session_id, {
-    ts: now, query_sha256: record.query_sha256, tool_use_id: null, agent, block: "", rewritten: false, claim: record.tool_use_id!,
-  });
-  return record.block;
+  const session = sessionName(payload.session_id);
+  if (!agent || session === "unknown") return "";
+  const pending = readLines<DispatchRecord>(dispatchFile(home, payload.session_id))
+    .map((record, index) => ({ record, index }))
+    .filter(({ record: r }) => r && r.rewritten === false && !r.claim && r.agent === agent
+      && typeof r.ts === "number" && now - r.ts >= 0 && now - r.ts <= PENDING_MS
+      && typeof r.tool_use_id === "string" && typeof r.block === "string" && r.block !== "")
+    .sort((a, b) => orderOf(a.record) - orderOf(b.record) || a.index - b.index);
+  for (const { record } of pending) {
+    if (claim(home, session, record.tool_use_id!)) return record.block;
+  }
+  return "";
 }

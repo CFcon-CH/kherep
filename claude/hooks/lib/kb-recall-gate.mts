@@ -12,11 +12,12 @@ import { dispatchIsPrivate } from "./dispatch-policy.mts";
 import { stripRecall } from "./kb-recall-format.mts";
 import type { EnvLike, ScopePayload } from "./workspace-scope.mts";
 
-// Lead decision 2: the dispatch recall rewrites the brief through PreToolUse
-// updatedInput. "subagentStart" switches the rewrite off and leaves the block
-// in the state file for a SubagentStart hook (lib/kb-recall-fallback.mts),
-// which is NOT wired yet; flip this only together with that wiring.
-export const DISPATCH_DELIVERY: "updatedInput" | "subagentStart" = "updatedInput";
+// Lead decision 2 fallback, taken in #1039: in desktop auto mode every Agent
+// call rewritten through PreToolUse updatedInput was refused once and had to be
+// re-issued. "subagentStart" (the default) leaves the brief unchanged and the
+// block in the state file for the SubagentStart hook kb-recall-subagent.mts
+// (lib/kb-recall-fallback.mts); "updatedInput" restores the brief rewrite.
+export const DISPATCH_DELIVERY: "updatedInput" | "subagentStart" = "subagentStart";
 
 export const QUERY_CHARS = 600;
 const BANAL_CHARS = 25;

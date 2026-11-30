@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Issue #1031. The recall log holds hash and length, never the query; the loop
-// guard finds a rewrite within two minutes only; the SubagentStart fallback
-// delivers one pending block per agent type once, and nothing when ambiguous.
+// guard finds a rewrite within two minutes only; the SubagentStart delivery
+// hands each start the oldest unclaimed block of its type, once (#1039).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -46,7 +46,7 @@ test("the loop guard finds the same query rewritten within two minutes, nothing 
   assert.equal(recentRewrite(HOME, "22222222-2222-4222-8222-222222222222", "fresh", now), null);
 });
 
-test("fallback: one pending block per agent type, delivered once; ambiguous or stale delivers nothing", () => {
+test("SubagentStart delivery: the oldest unclaimed block of the type, each once; stale or rewritten delivers nothing", () => {
   const session = "33333333-3333-4333-8333-333333333333";
   const now = 20_000_000;
   saveDispatch(HOME, session, { ts: now - 5000, query_sha256: "s", tool_use_id: "toolu_1", agent: "kherep-builder", block: "BLOCK-1", rewritten: false });
@@ -57,9 +57,11 @@ test("fallback: one pending block per agent type, delivered once; ambiguous or s
   assert.equal(start("kherep-builder"), "", "claimed once");
   assert.equal(start("Explore"), "", "older than 60 s");
   assert.equal(start("Plan"), "", "a rewritten brief already carries its block");
-  saveDispatch(HOME, session, { ts: now - 10, query_sha256: "a", tool_use_id: "toolu_2", agent: "Explore", block: "A", rewritten: false });
-  saveDispatch(HOME, session, { ts: now - 10, query_sha256: "b", tool_use_id: "toolu_3", agent: "Explore", block: "B", rewritten: false });
-  assert.equal(start("Explore"), "", "two pending of one type is a guess");
+  saveDispatch(HOME, session, { ts: now - 10, query_sha256: "b", tool_use_id: "toolu_3", agent: "Explore", block: "B", rewritten: false, started: now - 900 });
+  saveDispatch(HOME, session, { ts: now - 20, query_sha256: "a", tool_use_id: "toolu_2", agent: "Explore", block: "A", rewritten: false, started: now - 1000 });
+  saveDispatch(HOME, session, { ts: now - 10, query_sha256: "c", tool_use_id: "toolu_4", agent: "Explore", block: "C", rewritten: false });
+  assert.deepEqual([start("Explore"), start("Explore"), start("Explore"), start("Explore")], ["A", "B", "C", ""],
+    "by dispatch-hook start, a record without one by its ts");
   assert.equal(claimPending({ session_id: "../x", agent_type: "Explore" }, HOME, now), "");
   assert.ok(fs.existsSync(dispatchFile(HOME, session)));
 });
