@@ -21,10 +21,12 @@ const REASONS: ShapeReason[] = ["EVENT_ENVELOPE_INVALID", "TOOL_NAME_MISSING", "
   "TOOL_INPUT_INVALID", "COMMAND_MISSING", "COMMAND_INVALID"];
 
 // The guards the template wires under PreToolUse; guard-dispatch is the dispatcher that runs them.
+// Only pretool-mode commands run guards: a reader-mode PreToolUse hook (kb-recall-dispatch, issue
+// #1031) adds context and never decides, so it has no blocking contract to check here.
 function wiredGuards(): string[] {
   const settings = JSON.parse(fs.readFileSync(path.join(REPO, "claude", "settings.user.json"), "utf8")) as
     { hooks: { PreToolUse: { hooks: { command: string }[] }[] } };
-  const stems = settings.hooks.PreToolUse.flatMap((group) => group.hooks.flatMap((hook) =>
+  const stems = settings.hooks.PreToolUse.flatMap((group) => group.hooks.filter((hook) => / pretool "/.test(hook.command)).flatMap((hook) =>
     [...hook.command.matchAll(/__KHEREP_CLAUDE_HOME__\/hooks\/([\w-]+)\.mts/g)].map((match) => match[1]!)));
   return [...new Set(stems)].filter((stem) => stem !== "guard-dispatch").sort();
 }
