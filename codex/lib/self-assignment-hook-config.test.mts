@@ -12,7 +12,7 @@ const options = { contextHook: "/synthetic/context.mts", hookDir: "/synthetic/ho
 for (const contextWorkspace of [undefined, "/synthetic/workspace with spaces"])
  test(`self-assignment recognizes the exact ${contextWorkspace ? "workspace-bound" : "unbound"} predecessor and preserves operator trust`, () => {
   const selected = { ...options, contextWorkspace };
-  const old = renderBeforeSelfAssignment(selected), next = render({ ...selected, omitRecall: true });
+  const old = renderBeforeSelfAssignment(selected), next = render(selected);
   assert.equal(old.replace("sessions|send|inbox|reply|status)", "sessions|send|inbox|reply|status|assign_self)"), next);
   const trust = '[hooks.state."config.toml:pre_tool_use:5:0"]\ntrusted_hash = "old-definition"\n';
   const custom = '[[hooks.PreToolUse]]\nmatcher = "operator"\n[[hooks.PreToolUse.hooks]]\ncommand = "operator"\n';

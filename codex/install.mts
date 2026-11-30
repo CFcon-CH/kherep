@@ -519,6 +519,7 @@ export function install(options: InstallOptions = {}) {
     predecessorOptionalPluginMcpServers,
     contextHook: targets.contextHook,
     contextWorkspace: workspace,
+    recallHooks: true,
     hookDir: targets.hookDir,
     node: mcp.node,
     registry: mcp.registry,
