@@ -246,6 +246,9 @@ export function fixedPairs(home: string, workspace: string): ManagedPair[] {
     { live: joinPathLike(workspace, "tools/confluence-local-encode.mts"), source: "modules/atl-jira-brokers/confluence-local-encode.mts" },
     { live: joinPathLike(workspace, "tools/confluence-local-scorer.mts"), source: "modules/atl-jira-brokers/confluence-local-scorer.mts" },
     { live: joinPathLike(workspace, "tools/confluence-semantic-local.mts"), source: "modules/atl-jira-brokers/confluence-semantic-local.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-local-channel.mts"), source: "modules/atl-jira-brokers/confluence-local-channel.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-local-client.mts"), source: "modules/atl-jira-brokers/confluence-local-client.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-local-worker.mts"), source: "modules/atl-jira-brokers/confluence-local-worker.mts" },
     ...["attribution.mts", "auth.mts", "branch-delete.mts", "broker.mts", "cli.mts", "commit-range.mts", "config.mts", "contract.mts", "credential.mts", "git-push.mts", "issues.mts", "key-access.mts", "merge.mts", "operations.mts",
       "pulls.mts", "receipt.mts", "runs.mts", "transport.mts", "windows-access.mts", "github-claude.mts", "github-codex.mts", "github-claude-credential.mts", "github-codex-credential.mts"]
       .map((name) => ({

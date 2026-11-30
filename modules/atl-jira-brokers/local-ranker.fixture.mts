@@ -8,8 +8,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { BenchRecord, DevicesRecord } from "./confluence-local-cache.mts";
+import { channelOf, readToken } from "./confluence-local-channel.mts";
 import { LOCAL_PIN, manifestId, short, type Device, type LocalManifest } from "./confluence-local-manifest.mts";
 import type { CreateScorer } from "./confluence-local-scorer.mts";
+import { startWorker, type Worker } from "./confluence-local-worker.mts";
 
 const FAKE_BYTES: Record<string, string> = {
   "model.onnx": "fake graph",
@@ -82,4 +84,18 @@ export function fakeScorer(table: Record<string, number> = {}, options: { failLo
     };
   };
   return { create, loads, scored, released: () => released };
+}
+
+// Workers started in this test process through the broker's launch seam: the
+// real worker server and channel, with the fake scorer and the fake manifest.
+export function inProcessWorkers(manifest: LocalManifest, create: CreateScorer, options: { idleMs?: number } = {}) {
+  const workers: Worker[] = [];
+  const launches: Device[] = [];
+  let exits = 0;
+  const launch = async (home: string, device: Device) => {
+    launches.push(device);
+    workers.push(await startWorker({ home, channel: channelOf(home), token: await readToken(home), device, create, manifest,
+      idleMs: options.idleMs ?? 60_000, onExit: () => { exits++; } }));
+  };
+  return { launch, workers, launches, exits: () => exits, closeAll: () => Promise.all(workers.map((worker) => worker.close())) };
 }

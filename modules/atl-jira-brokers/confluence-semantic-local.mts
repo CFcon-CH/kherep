@@ -2,30 +2,33 @@
 // the model backend, ranked on this host by the pinned cross-encoder. Nothing
 // leaves the host except the one CQL request the pool already makes.
 //
-// Every failure is an error with one reason, never a fallback to `model` or
-// `twg` and never a partial ranking. A GPU that fails during an explicit search
-// hands the WHOLE query to CPU; in recall it fails closed, because CPU does not
-// fit the recall budget (lead decision 4). Devices are never mixed.
+// The model lives in ONE resident worker per host and user, shared by the
+// Claude and Codex brokers (confluence-local-worker.mts); this module checks
+// readiness, chooses the device, connects to or starts the worker, and orders
+// its scores. Every failure is an error with one reason, never a fallback to
+// `model` or `twg` and never a partial ranking. A GPU that fails during an
+// explicit search hands the WHOLE query to CPU; in recall it fails closed,
+// because CPU does not fit the recall budget (lead decision 4).
 import os from "node:os";
 
-import { hashFiles, readiness, type BenchEntry, type DevicesRecord, type Ready } from "./confluence-local-cache.mts";
+import { connectWorker, rankOnWorker, type WorkerDeps } from "./confluence-local-client.mts";
+import { readiness, type BenchEntry, type DevicesRecord } from "./confluence-local-cache.mts";
 import { passageOf, rankOrder } from "./confluence-local-encode.mts";
-import { acquireLock, type LockDeps } from "./confluence-local-lock.mts";
+import type { LockDeps } from "./confluence-local-lock.mts";
 import { gpuDeviceFor, LOCAL_PIN, RECALL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, short, weightsOf, type Device, type Fallback,
   type LocalManifest } from "./confluence-local-manifest.mts";
-import { createScorer, firstLine, ScorerError, type CreateScorer } from "./confluence-local-scorer.mts";
-import { buildPool, type PoolEntry } from "./confluence-semantic-pool.mts";
+import { buildPool } from "./confluence-semantic-pool.mts";
 import type { Proposals, SemanticPool } from "./confluence-semantic.mts";
 
-// The seams a test replaces: no model, no clock, no host memory.
+// The seams a test replaces: no model process, no clock, no host memory.
 export interface LocalRanker {
   manifest?: LocalManifest;
   home?: string;
   arch?: string;
-  createScorer?: CreateScorer;
   freemem?: () => number;
   start?: number;
   lock?: LockDeps;
+  worker?: WorkerDeps;
 }
 
 export interface LocalDeps {
@@ -38,7 +41,8 @@ export interface LocalDeps {
 }
 
 // The strict trace grammar; the Codex recall hook holds the same pattern.
-export const LOCAL_TRACE = /^semantic-trace\tbackend=local\tmodel=[a-z0-9.-]{1,48}\tmodel_sha256=[0-9a-f]{12}\tengine=ort-\d{1,3}\.\d{1,3}\.\d{1,3}\tdevice=(?:dml|coreml|cpu)\tfallback=(?:none|no-ep|ep-init|oom|probe|forced)\tcandidates=\d{1,6}\tpool_ms=\d{1,10}\tload_ms=\d{1,10}\tmodel_ms=\d{1,10}$/;
+// worker=none only for an empty pool, where no worker is contacted.
+export const LOCAL_TRACE = /^semantic-trace\tbackend=local\tmodel=[a-z0-9.-]{1,48}\tmodel_sha256=[0-9a-f]{12}\tengine=ort-\d{1,3}\.\d{1,3}\.\d{1,3}\tdevice=(?:dml|coreml|cpu)\tfallback=(?:none|no-ep|ep-init|oom|probe|forced)\tworker=(?:started|reused|none)\tcandidates=\d{1,6}\tpool_ms=\d{1,10}\tload_ms=\d{1,10}\tmodel_ms=\d{1,10}$/;
 
 export const GPU_REQUIRED = "local backend needs a GPU within the recall budget";
 
@@ -71,7 +75,6 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   const io = deps.localRanker ?? {};
   const manifest = io.manifest ?? LOCAL_PIN;
   const freemem = io.freemem ?? os.freemem;
-  const create = io.createScorer ?? createScorer;
   const now = deps.now ?? Date.now;
   const platform = deps.platform ?? process.platform;
   const arch = io.arch ?? process.arch;
@@ -88,82 +91,42 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   const choice = chooseDevice(gpuDeviceFor(platform, arch), ready.devices, env.KHEREP_LOCAL_DEVICE);
   if ("error" in choice) return fail(choice.error);
   if (recall && choice.device === "cpu") return fail(GPU_REQUIRED);
-  const memory = memoryError(ready.bench.devices[choice.device], choice.device, freemem());
+  // Checked before the CQL request and again, against a fresh reading, before a worker starts.
+  const memoryFor = (device: Device) => memoryError(ready.bench.devices[device], device, freemem());
+  const memory = memoryFor(choice.device);
   if (memory) return fail(memory);
 
   const started = now();
-  const [built, hashed] = await Promise.all([buildPool(query, pool), timed(now, () => hashFiles(ready.models, manifest))]);
-  if (hashed.value) return fail(hashed.value.error);
+  const built = await buildPool(query, pool);
   if ("error" in built) return fail(built.error);
   const pooled = now();
-  const trace = (device: Device, fallback: Fallback, loadMs: number, modelMs: number) => (deps.trace ?? ((line: string) => console.error(line)))(
+  const trace = (device: Device, fallback: Fallback, worker: string, loadMs: number, modelMs: number) => (deps.trace ?? ((line: string) => console.error(line)))(
     ["semantic-trace", "backend=local", `model=${manifest.model}`, `model_sha256=${short(weightsOf(manifest).sha256)}`,
-      `engine=ort-${manifest.runtime.onnxruntime}`, `device=${device}`, `fallback=${fallback}`, `candidates=${built.entries.length}`,
-      `pool_ms=${pooled - started}`, `load_ms=${loadMs}`, `model_ms=${modelMs}`].join("\t"));
+      `engine=ort-${manifest.runtime.onnxruntime}`, `device=${device}`, `fallback=${fallback}`, `worker=${worker}`,
+      `candidates=${built.entries.length}`, `pool_ms=${pooled - started}`, `load_ms=${loadMs}`, `model_ms=${modelMs}`].join("\t"));
   if (!built.entries.length) {
-    trace(choice.device, choice.fallback, 0, 0);
+    trace(choice.device, choice.fallback, "none", 0, 0);
     return { titles: [], items: [] };
   }
   if (now() >= deadlineAt) return exceeded("before the model loaded");
 
-  const lock = await acquireLock(ready.home, deadlineAt, io.lock);
-  if ("error" in lock) return fail(lock.error);
-  try {
-    let run = await rank(query, built.entries, choice.device, ready, create, now, deadlineAt);
-    let fallback = choice.fallback;
-    if ("failure" in run && choice.device !== "cpu" && (run.failure.kind === "ep-init" || run.failure.kind === "oom")) {
-      if (recall) return fail(GPU_REQUIRED);
-      // Memory is read again: the GPU attempt may have changed it.
-      const cpuShort = ready.devices.devices.cpu?.ok ? memoryError(ready.bench.devices.cpu, "cpu", freemem())
-        : "no device of the local ranker passed verify on this host";
-      if (cpuShort) return fail(cpuShort);
-      fallback = run.failure.kind;
-      run = await rank(query, built.entries, "cpu", ready, create, now, deadlineAt);
-    }
-    if ("failure" in run) return fail(run.failure.message);
-    if ("late" in run) return exceeded(run.late);
-    trace(run.device, fallback, run.loadMs + hashed.ms, run.modelMs);
-    const order = rankOrder(built.entries, run.scores);
-    const items = order.slice(0, limit).map((i) => ({ id: built.entries[i]!.id, title: built.entries[i]!.title, snippet: built.entries[i]!.excerpt }));
-    return { titles: items.map((item) => item.title), items };
-  } finally {
-    await lock.release();
+  const connection = await connectWorker(ready.home, choice.device, deadlineAt, { now, ...io.worker }, io.lock, () => memoryFor(choice.device));
+  if ("error" in connection) return fail(connection.error);
+  if ("late" in connection) return exceeded(connection.late);
+  const passages = built.entries.map(passageOf);
+  let answer = await rankOnWorker(connection, query, passages, choice.device, deadlineAt, now);
+  let fallback = choice.fallback;
+  if ("kind" in answer && choice.device !== "cpu" && (answer.kind === "ep-init" || answer.kind === "oom")) {
+    if (recall) return fail(GPU_REQUIRED);
+    const cpuShort = ready.devices.devices.cpu?.ok ? memoryFor("cpu") : "no device of the local ranker passed verify on this host";
+    if (cpuShort) return fail(cpuShort);
+    fallback = answer.kind;
+    answer = await rankOnWorker(connection, query, passages, "cpu", deadlineAt, now);
   }
+  if ("error" in answer) return fail(answer.error);
+  if ("late" in answer) return exceeded(answer.late);
+  trace(answer.device, fallback, connection.started ? "started" : "reused", connection.startMs + answer.load_ms, answer.model_ms);
+  const order = rankOrder(built.entries, answer.scores);
+  const items = order.slice(0, limit).map((i) => ({ id: built.entries[i]!.id, title: built.entries[i]!.title, snippet: built.entries[i]!.excerpt }));
+  return { titles: items.map((item) => item.title), items };
 }
-
-async function timed<T>(now: () => number, task: () => Promise<T>): Promise<{ value: T; ms: number }> {
-  const t = now();
-  const value = await task();
-  return { value, ms: now() - t };
-}
-
-type Run = { device: Device; scores: number[]; loadMs: number; modelMs: number } | { failure: ScorerError } | { late: string };
-
-async function rank(query: string, entries: readonly PoolEntry[], device: Device, ready: Ready, create: CreateScorer,
-  now: () => number, deadlineAt: number): Promise<Run> {
-  const loading = now();
-  let scorer;
-  try {
-    scorer = await create({ runtime: ready.runtime, models: ready.models, device });
-  } catch (error) {
-    return { failure: asScorerError(error) };
-  }
-  try {
-    const loaded = now();
-    if (loaded >= deadlineAt) return { late: "while the model loaded" };
-    const scores: number[] = [];
-    for (const entry of entries) {
-      if (now() >= deadlineAt) return { late: `after ${scores.length} of ${entries.length} candidates` };
-      try {
-        scores.push(await scorer.score(query, passageOf(entry)));
-      } catch (error) {
-        return { failure: asScorerError(error) };
-      }
-    }
-    return { device, scores, loadMs: loaded - loading, modelMs: now() - loaded };
-  } finally {
-    await scorer.release();
-  }
-}
-
-const asScorerError = (error: unknown) => (error instanceof ScorerError ? error : new ScorerError("score", firstLine(error)));

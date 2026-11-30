@@ -542,6 +542,9 @@ test("rolls every managed target back when installation fails", (t) => {
     "confluence-local-encode",
     "confluence-local-scorer",
     "confluence-semantic-local",
+    "confluence-local-channel",
+    "confluence-local-client",
+    "confluence-local-worker",
 
   ];
   for (const name of brokerNames) {

@@ -359,6 +359,9 @@ export function install(options: InstallOptions = {}) {
     confluenceLocalEncode: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-local-encode.mts"),
     confluenceLocalScorer: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-local-scorer.mts"),
     confluenceSemanticLocal: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-semantic-local.mts"),
+    confluenceLocalChannel: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-local-channel.mts"),
+    confluenceLocalClient: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-local-client.mts"),
+    confluenceLocalWorker: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-local-worker.mts"),
     codexConfluenceBroker: path.join(repoRoot, "modules", "atl-jira-brokers", "atl-confluence.mts"),
     claudeConfluenceBroker: path.join(repoRoot, "modules", "atl-jira-brokers", "atl-confluence-ccoder.mts"),
   };
@@ -439,6 +442,9 @@ export function install(options: InstallOptions = {}) {
     confluenceLocalEncode: path.join(workspace, "tools", "confluence-local-encode.mts"),
     confluenceLocalScorer: path.join(workspace, "tools", "confluence-local-scorer.mts"),
     confluenceSemanticLocal: path.join(workspace, "tools", "confluence-semantic-local.mts"),
+    confluenceLocalChannel: path.join(workspace, "tools", "confluence-local-channel.mts"),
+    confluenceLocalClient: path.join(workspace, "tools", "confluence-local-client.mts"),
+    confluenceLocalWorker: path.join(workspace, "tools", "confluence-local-worker.mts"),
     codexConfluenceBroker: path.join(workspace, "tools", "atl-confluence.mts"),
     claudeConfluenceBroker: path.join(workspace, "tools", "atl-confluence-ccoder.mts"),
     hook: contextHook,
@@ -626,6 +632,9 @@ export function install(options: InstallOptions = {}) {
       [sources.confluenceLocalEncode, targets.confluenceLocalEncode],
       [sources.confluenceLocalScorer, targets.confluenceLocalScorer],
       [sources.confluenceSemanticLocal, targets.confluenceSemanticLocal],
+      [sources.confluenceLocalChannel, targets.confluenceLocalChannel],
+      [sources.confluenceLocalClient, targets.confluenceLocalClient],
+      [sources.confluenceLocalWorker, targets.confluenceLocalWorker],
       [sources.codexConfluenceBroker, targets.codexConfluenceBroker],
     ] as const) workspaceTransaction.copyFile(source, target);
 
