@@ -43,9 +43,12 @@ export function spaceKeyFrom(configPath: string = DEFAULT_CONFIG): string {
 // "/tools/..."), so the suggested command matches the allow rule instead of
 // raising a prompt. Forward slashes because Git Bash consumes the backslashes
 // of a native Windows path.
+export function brokerPath(workspace: string): string {
+  return `${path.resolve(workspace).replace(/\\/g, "/")}/tools/atl-confluence-ccoder.mts`;
+}
+
 export function brainSearchCommand(workspace: string, configPath?: string): string {
-  const root = path.resolve(workspace).replace(/\\/g, "/");
-  return `node ${root}/tools/atl-confluence-ccoder.mts search --space ${spaceKeyFrom(configPath)} --query "<terms>"`;
+  return `node ${brokerPath(workspace)} search --space ${spaceKeyFrom(configPath)} --query "<terms>"`;
 }
 
 const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);

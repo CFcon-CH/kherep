@@ -1,0 +1,94 @@
+// Issue #1031. Deterministic gates of the automatic knowledge-space recall,
+// shared by the prompt hook, the dispatch hook and the Stop hook. No model
+// call: a prompt is banal, private or searchable by these rules alone.
+//
+// Banal (lead decision): empty after the harness payloads are stripped; a
+// slash command; under 25 characters or under 4 word tokens unless an issue
+// key or page id is present; or nothing but acknowledgements (ok, ja, nein,
+// danke, weiter, los, yes, no, thanks, go, done, do it).
+import { createHash } from "node:crypto";
+
+import { dispatchIsPrivate } from "./dispatch-policy.mts";
+import { stripRecall } from "./kb-recall-format.mts";
+import type { EnvLike, ScopePayload } from "./workspace-scope.mts";
+
+// Lead decision 2: the dispatch recall rewrites the brief through PreToolUse
+// updatedInput. "subagentStart" switches the rewrite off and leaves the block
+// in the state file for a SubagentStart hook (lib/kb-recall-fallback.mts),
+// which is NOT wired yet; flip this only together with that wiring.
+export const DISPATCH_DELIVERY: "updatedInput" | "subagentStart" = "updatedInput";
+
+export const QUERY_CHARS = 600;
+const BANAL_CHARS = 25;
+const BANAL_TOKENS = 4;
+const LONG_FENCE_LINES = 20;
+const HARNESS_TAGS = [
+  "system-reminder", "task-notification", "ci-monitor-event", "local-command-stdout", "local-command-stderr",
+  "local-command-caveat", "command-name", "command-message", "command-args", "bash-input", "bash-stdout", "bash-stderr",
+];
+const HARNESS_BLOCK = new RegExp(`<(${HARNESS_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1\\s*>`, "g");
+const PASTED_MARKER = /^\s*<\/?pasted_content\b[^>]*>\s*$/;
+const HARNESS_NOTICE = /^\[(?:Request interrupted|SYSTEM NOTIFICATION)/;
+const SLASH_COMMAND = /^\/[A-Za-z]/;
+const WORD = /[\p{L}\p{N}]{2,}/gu;
+const KEY_OR_ID = /\b[A-Z]{2,10}-\d+\b|#\d+|\b\d{6,}\b/;
+const ACK = "(?:ok|ja|nein|danke|weiter|los|yes|no|thanks|go|done|do it)";
+const ACK_ONLY = new RegExp(`^${ACK}(?:[\\s.,!?;:-]+${ACK})*[\\s.,!?;:-]*$`, "i");
+
+export function recallEnabled(env: EnvLike = process.env): boolean {
+  return String(env.KHEREP_RECALL ?? "").trim().toLowerCase() !== "off";
+}
+
+// Drops fenced code blocks longer than LONG_FENCE_LINES (logs, diffs), the
+// pasted-content markers (their content stays), an earlier recall block and an
+// earlier RESEARCH FIRST instruction line.
+function dropNoiseLines(text: string): string {
+  const out: string[] = [];
+  let fence: string[] | null = null;
+  for (const line of stripRecall(text).split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) {
+      if (fence) {
+        if (fence.length - 1 <= LONG_FENCE_LINES) out.push(...fence, line);
+        fence = null;
+      } else {
+        fence = [line];
+      }
+      continue;
+    }
+    if (fence) { fence.push(line); continue; }
+    if (PASTED_MARKER.test(line) || /^RESEARCH FIRST\b/.test(line)) continue;
+    out.push(line);
+  }
+  if (fence) out.push(...fence);
+  return out.join("\n");
+}
+
+export function cleanText(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return dropNoiseLines(raw.replace(HARNESS_BLOCK, " ")).replace(/\s+/g, " ").trim();
+}
+
+export function isBanal(raw: unknown): boolean {
+  const text = cleanText(raw);
+  if (!text || HARNESS_NOTICE.test(text) || SLASH_COMMAND.test(text)) return true;
+  const tokens = text.match(WORD) ?? [];
+  if ((text.length < BANAL_CHARS || tokens.length < BANAL_TOKENS) && !KEY_OR_ID.test(text)) return true;
+  return ACK_ONLY.test(text);
+}
+
+// The search query: the cleaned text, cut at a word boundary to 600 characters.
+export function queryOf(raw: unknown): string {
+  const text = cleanText(raw);
+  if (text.length <= QUERY_CHARS) return text;
+  const cut = text.lastIndexOf(" ", QUERY_CHARS);
+  return (cut > 0 ? text.slice(0, cut) : text.slice(0, QUERY_CHARS)).trim();
+}
+
+// The one privacy predicate of the dispatch guard, on the raw text.
+export function isPrivate(raw: string, payload: ScopePayload | null | undefined): boolean {
+  return dispatchIsPrivate(raw, { ...(payload ?? {}), privacy: false });
+}
+
+export function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}

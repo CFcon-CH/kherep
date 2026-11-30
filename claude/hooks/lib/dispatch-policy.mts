@@ -83,22 +83,28 @@ function deny(ruleId: string, reason: string, event: NormalizedDispatch): Dispat
   };
 }
 
+// The privacy predicate of a dispatch, shared with the knowledge-space recall
+// hooks (issue #1031) so a recall search and the dispatch guard agree on what
+// is private. Für die Pfad-Prüfung reicht das rohe Ereignis als Payload:
+// gelesen wird daraus nur cwd.
+export function dispatchIsPrivate(prompt: string, event: DispatchEvent): boolean {
+  const promptInput = { prompt };
+  return event.privacy === true
+    || PRIVACY_PATTERN.test(prompt)
+    || referencesCredentials(promptInput, event)
+    || referencesArtifact(promptInput, event);
+}
+
 export function evaluateDispatch(event: DispatchEvent | null | undefined): DispatchResult {
   if (!event || event.kind !== "dispatch") return { decision: "allow" };
 
   const prompt = String(event.prompt || "");
-  const promptInput = { prompt };
   const normalized: NormalizedDispatch = {
     ...event,
     agent: String(event.agent || "").trim(),
     model: String(event.model || "").trim(),
     prompt,
-    // Für die Pfad-Prüfung reicht das rohe Ereignis als Payload: gelesen wird
-    // daraus nur cwd, und das Normalisieren oben rührt cwd nicht an.
-    privacy: event.privacy === true
-      || PRIVACY_PATTERN.test(prompt)
-      || referencesCredentials(promptInput, event)
-      || referencesArtifact(promptInput, event),
+    privacy: dispatchIsPrivate(prompt, event),
   };
 
   if (!normalized.agent) {
