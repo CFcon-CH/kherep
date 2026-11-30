@@ -63,25 +63,35 @@ function launchCli({ executable, args, cwd, codexHome }: LaunchRequest): Promise
 }
 
 function verifyHomePaths(home: string): void {
-  for (const directory of ["orchestra", "agents", "hooks", "hooks/parity"]) assertRegular(homeFile(home, directory), true);
-  for (const directory of ["kherep", "backups", "backups/kherep"]) assertRegular(homeFile(home, directory), true, true);
-  if (!fs.lstatSync(homeFile(home, ANCHOR), { throwIfNoEntry: false })) refuseStart("anchor-required");
+  for (const directory of ["orchestra", "agents", "hooks", "hooks/parity"]) assertRegular(home, directory, true);
+  for (const directory of ["kherep", "backups", "backups/kherep"]) assertRegular(home, directory, true, true);
+  if (!assertRegular(home, ANCHOR, false, true)) refuseStart("anchor-required");
+}
+
+const managedRelative = (home: string, file: string): string => path.relative(home, file).split(path.sep).join("/");
+
+// The shared selection readers pass absolute paths already built by homeFile.
+function checkInstalledTarget(home: string): (file: string) => void {
+  return (file) => {
+    const target = managedRelative(home, file);
+    assertRegular(home, target, false, target === USER);
+  };
 }
 
 function compareState(codexHome: string, selection: InstallSelection, previous: AnchoredState, extra: ReadonlyMap<string, string>): void {
   verifyHomePaths(codexHome);
   for (const target of [USER, ANCHOR, ...previous.actualOutputs.map((row) => row.target)]) {
-    assertRegular(homeFile(codexHome, target), false, target === USER);
+    assertRegular(codexHome, target, false, target === USER);
   }
   assertSelectionUnchanged(codexHome, selection);
-  for (const [target, expected] of extra) if (readManagedText(homeFile(codexHome, target)) !== expected) refuseStart("precondition-conflict");
+  for (const [target, expected] of extra) if (readManagedText(codexHome, target) !== expected) refuseStart("precondition-conflict");
 }
 
 function updateInstallation(context: StartContext, git: ModelSelectionGit, selection: InstallSelection, previous: AnchoredState, config: string,
   afterWrite?: StartDependencies["afterWrite"]): void {
   const home = context.codexHome;
   const nextConfig = configureRoot(config, selection.resolution.roles.root.effective);
-  const parity = readManagedText(homeFile(home, PARITY));
+  const parity = readManagedText(home, PARITY);
   // A fresh, complete RPC is required even when no generation has to change.
   const stored = previous.verified.resolution;
   const proposed = selection.resolution;
@@ -105,33 +115,38 @@ function updateInstallation(context: StartContext, git: ModelSelectionGit, selec
   const backup = fs.mkdtempSync(path.join(backupParent, "model-start-"));
   // All paths written here, including config and parity, use ownership-aware
   // rollback. The transaction preserves a later external writer's bytes.
-  const transaction = new InstallTransaction(home, backup, (file) => afterWrite?.(path.relative(home, file).split(path.sep).join("/")), () => true);
+  const transaction = new InstallTransaction(home, backup, (file) => afterWrite?.(managedRelative(home, file)), () => true);
   const oldBytes = new Map([...before, [ANCHOR, previous.anchorText], ...previous.actualOutputs.map((row): [string, string] => [row.target, row.content])]);
   const write = (target: string, content: string) => {
-    const file = homeFile(home, target);
-    if (readManagedText(file) !== oldBytes.get(target)) refuseStart("precondition-conflict");
-    transaction.writeFile(file, content);
+    if (readManagedText(home, target) !== oldBytes.get(target)) refuseStart("precondition-conflict");
+    transaction.writeFile(homeFile(home, target), content);
   };
   try {
     for (const [target, content] of writes) write(target, content);
     assertWorkspaceConfig(home, context.cwd);
     if (advance) {
-      for (const target of [RECEIPT, ...selection.outputs.map((row) => row.target)]) assertRegular(homeFile(home, target));
+      for (const target of [RECEIPT, ...selection.outputs.map((row) => row.target)]) assertRegular(home, target);
       assertSelectionWritten(home, selection);
     }
-    if (readManagedText(homeFile(home, CONFIG)) !== nextConfig || readManagedText(homeFile(home, PARITY)) !== nextParity) refuseStart("readback-conflict");
+    if (readManagedText(home, CONFIG) !== nextConfig || readManagedText(home, PARITY) !== nextParity) refuseStart("readback-conflict");
     if (advance) {
       write(ANCHOR, selection.anchorText!);
-      const published = readManagedText(homeFile(home, ANCHOR));
-      if (published !== selection.anchorText || verifyAnchoredState(home, git, published, assertRegular).verified.selectionId !== selectionId) {
+      const published = readManagedText(home, ANCHOR);
+      if (published !== selection.anchorText || verifyAnchoredState(home, git, published, checkInstalledTarget(home)).verified.selectionId !== selectionId) {
         refuseStart("readback-conflict");
       }
     }
   } catch {
     try {
-      const touched = transaction.targets();
-      const conflicts = transaction.rollback({ last: [homeFile(home, ANCHOR)] });
-      if (conflicts.length || touched.some((file) => readManagedText(file) !== oldBytes.get(path.relative(home, file).split(path.sep).join("/")))) {
+      const touched = transaction.targets().map((file) => managedRelative(home, file));
+      const conflicts = transaction.rollback({ last: [homeFile(home, ANCHOR)], canRestore: (file, saved) => {
+        try {
+          assertRegular(home, managedRelative(home, file), false, true);
+          if (saved) assertRegular(home, managedRelative(home, saved));
+          return true;
+        } catch { return false; }
+      } });
+      if (conflicts.length || touched.some((target) => readManagedText(home, target) !== oldBytes.get(target))) {
         refuseStart("rollback-conflict");
       }
     } catch { refuseStart("rollback-conflict"); }
@@ -145,7 +160,7 @@ export async function startCodex(options: StartOptions, dependencies: StartDepen
     const codexHome = fs.realpathSync.native(options.codexHome);
     const cwd = fs.realpathSync.native(options.workspace);
     if ([codexHome, cwd].some((value) => /[\\/]\.claude(?:[\\/]|$)/iu.test(value))) refuseStart("context-invalid");
-    assertRegular(cwd, true);
+    if (!fs.lstatSync(cwd).isDirectory()) refuseStart("target-not-regular");
     verifyHomePaths(codexHome);
     assertWorkspaceConfig(codexHome, cwd);
     const desktop = options.desktop ? dependencies.desktop ?? windowsDesktop() : undefined;
@@ -157,17 +172,16 @@ export async function startCodex(options: StartOptions, dependencies: StartDepen
       const executable = desktop ? await desktop.probe() : options.executable ?? findCodex();
       if (!executable || !path.isAbsolute(executable)) refuseStart("executable-unavailable");
       const context = { executable, codexHome, cwd };
-      const anchorText = readManagedText(homeFile(codexHome, ANCHOR));
-      const previous = verifyAnchoredState(codexHome, git, anchorText, assertRegular);
+      const anchorText = readManagedText(codexHome, ANCHOR);
+      const checkTarget = checkInstalledTarget(codexHome);
+      const previous = verifyAnchoredState(codexHome, git, anchorText, checkTarget);
       if (previous.anchor.overlay) refuseStart("observer-overlay-unsupported");
       git.assertClean();
       const policy = parseModelPolicy(git.workingTree().read(MODEL_POLICY_PATH));
-      const userFile = homeFile(codexHome, USER);
-      assertRegular(userFile, false, true);
-      const userText = fs.existsSync(userFile) ? readManagedText(userFile) : undefined;
+      const userText = readManagedText(codexHome, USER, true);
       const user = parseUserModelPolicy(userText, previous.verified.inventory);
       // Validate the native root grammar before a catalog process can load it.
-      const config = readManagedText(homeFile(codexHome, CONFIG));
+      const config = readManagedText(codexHome, CONFIG);
       configureRoot(config, previous.verified.resolution.roles.root.effective);
       let raw: unknown;
       try { raw = await (dependencies.readCatalog ?? readAvailableModels)(context); }
@@ -175,7 +189,7 @@ export async function startCodex(options: StartOptions, dependencies: StartDepen
       const catalog = readStartCatalog(raw);
       const verifyLatest = strictStartSelection(catalog, previous.verified.resolution, policy, user);
       const selection = prepareInstallSelection({ repoRoot: REPO, codexHome, git, refresh: true, catalog: catalog.catalog,
-        checkInstalledTarget: (file) => assertRegular(file, false, file === userFile) });
+        checkInstalledTarget: checkTarget });
       if (selection.userText !== userText || selection.previous?.anchorText !== previous.anchorText) refuseStart("precondition-conflict");
       verifyLatest(selection.resolution);
       assertModelOnly(selection, previous);
