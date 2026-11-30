@@ -68,7 +68,7 @@ export function sessionOptions(device: Device): Record<string, unknown> {
   return { ...base, executionProviders: ["cpu"] };
 }
 
-const firstLine = (error: unknown) => String((error as Error)?.message ?? error).split(/\r?\n/)[0]!.slice(0, 160);
+export const firstLine = (error: unknown) => String((error as Error)?.message ?? error).split(/\r?\n/)[0]!.slice(0, 160);
 const OOM = /out of memory|bad_alloc|E_OUTOFMEMORY|0x8007000E|failed to allocate/i;
 
 function failureOf(error: unknown, device: Device, stage: "load" | "score"): ScorerError {
@@ -87,9 +87,13 @@ export async function createScorerWith(rt: Runtime, models: string, device: Devi
     const [json, config] = await Promise.all(["tokenizer.json", "tokenizer_config.json"]
       .map(async (name) => JSON.parse(await readFile(path.join(models, name), "utf8")) as object));
     tokenizer = new rt.tokenizers.Tokenizer(json!, config!);
-    if (tokenizer.token_to_id("<s>") !== SPECIAL.cls || tokenizer.token_to_id("</s>") !== SPECIAL.sep) {
-      throw new ScorerError("inputs", "the local tokenizer does not have the expected special tokens");
-    }
+  } catch (error) {
+    throw new ScorerError("load", `the local tokenizer could not load: ${firstLine(error)}`);
+  }
+  if (tokenizer.token_to_id("<s>") !== SPECIAL.cls || tokenizer.token_to_id("</s>") !== SPECIAL.sep) {
+    throw new ScorerError("inputs", "the local tokenizer does not have the expected special tokens");
+  }
+  try {
     session = await rt.ort.InferenceSession.create(path.join(models, "model.onnx"), sessionOptions(device));
   } catch (error) {
     throw failureOf(error, device, "load");

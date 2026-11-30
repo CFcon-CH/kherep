@@ -67,8 +67,12 @@ export async function acquireLock(home: string, deadlineAt: number, deps: LockDe
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") return { error: `the local ranker lock is not writable: ${(error as NodeJS.ErrnoException).code ?? "error"}` };
     }
+    const seen = await readFile(file, "utf8").catch(() => "");
     if (await stale(file, now(), alive)) {
-      await unlink(file).catch(() => {});
+      // Take over only the lock that was judged: another waiter may already
+      // have replaced it with a fresh one. A narrow race remains between this
+      // read and the unlink; it costs memory, never a wrong ranking.
+      if (await readFile(file, "utf8").catch(() => "") === seen) await unlink(file).catch(() => {});
       continue;
     }
     if (now() >= deadlineAt) return { error: "the local ranker is busy" };
