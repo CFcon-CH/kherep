@@ -1,7 +1,8 @@
-// The semantic half of the neighbour search: one seam, two backends (issue
-// #1020). `twg` asks Rovo search (confluence-semantic-twg.mts); `model` ranks a
-// pool built on the host with the small model of the calling runtime
-// (confluence-semantic-model.mts). Everything either returns is a PROPOSAL,
+// The semantic half of the neighbour search: one seam, three backends (issues
+// #1020, #1028). `twg` asks Rovo search (confluence-semantic-twg.mts); `model`
+// ranks a pool built on the host with the small model of the calling runtime
+// (confluence-semantic-model.mts); `local` ranks the same pool with the pinned
+// cross-encoder on this host (confluence-semantic-local.mts). Everything either returns is a PROPOSAL,
 // filtered afterwards against the space index in confluence-related.mts.
 //
 // A failed search and a search with no hits are different facts and must not
@@ -12,6 +13,7 @@ import type { ConfluenceSession } from "./confluence-contract.mts";
 import { runtimeOf } from "./confluence-runtime-label.mts";
 import { codexHome } from "./confluence-model-gates.mts";
 import { siteOrigin } from "./confluence-session.mts";
+import { localProposals, type LocalDeps } from "./confluence-semantic-local.mts";
 import { modelProposals, type ModelDeps } from "./confluence-semantic-model.mts";
 import { twgProposals, type TwgDeps } from "./confluence-semantic-twg.mts";
 import type { SpaceIndex } from "./confluence-space-index.mts";
@@ -36,7 +38,7 @@ export interface Proposals {
   // Set when the search could not run. Absent means the search ran; an empty
   // titles list is then a measured result rather than a missing one.
   error?: string;
-  // Which backend answered: "twg", "model:claude-code" or "model:codex". Set by
+  // Which backend answered: "twg", "local", "model:claude-code" or "model:codex". Set by
   // the dispatcher only.
   backend?: string;
 }
@@ -63,14 +65,14 @@ export interface SemanticOptions {
   pool?: SemanticPool;
 }
 
-export type SemanticBackend = "model" | "twg";
+export type SemanticBackend = "model" | "local" | "twg";
 
 export function selectSemanticBackend(override?: string): SemanticBackend | undefined {
   const chosen = override?.trim() || "model";
-  return chosen === "model" || chosen === "twg" ? chosen : undefined;
+  return chosen === "model" || chosen === "local" || chosen === "twg" ? chosen : undefined;
 }
 
-export type SemanticDeps = TwgDeps & ModelDeps;
+export type SemanticDeps = TwgDeps & ModelDeps & LocalDeps;
 
 export type SemanticSearch = (query: string, limit?: number, deps?: SemanticDeps) => Promise<Proposals>;
 
@@ -81,8 +83,10 @@ export async function semanticSearch(query: string, limit = 25, deps: SemanticDe
   const chosen = env.KHEREP_SEMANTIC_BACKEND?.trim();
   const backend = selectSemanticBackend(chosen);
   if (!backend) {
-    return { titles: [], items: [], error: `semantic search did not run: KHEREP_SEMANTIC_BACKEND "${chosen}" is not one of model, twg` };
+    return { titles: [], items: [], error: `semantic search did not run: KHEREP_SEMANTIC_BACKEND "${chosen}" is not one of model, local, twg` };
   }
+  // The local branch needs no runtime binding: it is the same in both entries.
+  if (backend === "local") return { ...(await localProposals(query, limit, { ...deps, env })), backend: "local" };
   if (backend === "twg") return { ...(await twgProposals(query, limit, { ...deps, env })), backend: "twg" };
   const answer = await modelProposals(query, limit, { ...deps, env });
   return { ...answer, backend: deps.runtime ? `model:${deps.runtime}` : "model" };
@@ -91,7 +95,7 @@ export async function semanticSearch(query: string, limit = 25, deps: SemanticDe
 // The broker entry file is the runtime (design section 3): each entry binds
 // its own credential variable here once. No environment sniffing.
 // Test I/O is supplied at construction, never through a CLI flag or MCP argument.
-export type SemanticIO = Pick<SemanticDeps, "platform" | "luna" | "trace" | "cli" | "exec" | "read" | "remove">;
+export type SemanticIO = Pick<SemanticDeps, "platform" | "luna" | "localRanker" | "trace" | "cli" | "exec" | "read" | "remove">;
 
 export function semanticFor(credEnv: string, env?: NodeJS.ProcessEnv, options: {
   home?: string;

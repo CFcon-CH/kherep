@@ -72,7 +72,7 @@ test("KHEREP_SEMANTIC_BACKEND overrides both ways; any other value is an error; 
   assert.equal(toTwg.child.runs.length, 0);
   const bad = deps({ runtime: "claude-code", env: { KHEREP_SEMANTIC_BACKEND: "rovo" } });
   assert.deepEqual(await semanticSearch("credential", 3, bad.d),
-    { titles: [], items: [], error: 'semantic search did not run: KHEREP_SEMANTIC_BACKEND "rovo" is not one of model, twg' });
+    { titles: [], items: [], error: 'semantic search did not run: KHEREP_SEMANTIC_BACKEND "rovo" is not one of model, local, twg' });
   assert.equal(bad.twg.calls.length + bad.child.runs.length, 0);
   const saved = process.env.KHEREP_SEMANTIC_BACKEND;
   process.env.KHEREP_SEMANTIC_BACKEND = "twg";

@@ -240,6 +240,12 @@ export function fixedPairs(home: string, workspace: string): ManagedPair[] {
       live: joinPathLike(workspace, "tools/confluence-revision-staleness-git.mts"),
       source: "modules/atl-jira-brokers/confluence-revision-staleness-git.mts",
     },
+    { live: joinPathLike(workspace, "tools/confluence-local-manifest.mts"), source: "modules/atl-jira-brokers/confluence-local-manifest.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-local-cache.mts"), source: "modules/atl-jira-brokers/confluence-local-cache.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-local-lock.mts"), source: "modules/atl-jira-brokers/confluence-local-lock.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-local-encode.mts"), source: "modules/atl-jira-brokers/confluence-local-encode.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-local-scorer.mts"), source: "modules/atl-jira-brokers/confluence-local-scorer.mts" },
+    { live: joinPathLike(workspace, "tools/confluence-semantic-local.mts"), source: "modules/atl-jira-brokers/confluence-semantic-local.mts" },
     ...["attribution.mts", "auth.mts", "branch-delete.mts", "broker.mts", "cli.mts", "commit-range.mts", "config.mts", "contract.mts", "credential.mts", "git-push.mts", "issues.mts", "key-access.mts", "merge.mts", "operations.mts",
       "pulls.mts", "ready.mts", "receipt.mts", "runs.mts", "transport.mts", "windows-access.mts", "github-claude.mts", "github-codex.mts", "github-claude-credential.mts", "github-codex-credential.mts"]
       .map((name) => ({

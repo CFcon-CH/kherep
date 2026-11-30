@@ -5,6 +5,7 @@ import path from "node:path";
 import { TextDecoder } from "node:util";
 import { evaluate } from "./privacy-boundary-policy.mts";
 
+import { rankingBackend, RECALL_SUMMARY as SUMMARY } from "./kb-recall-evidence.mts";
 import { codexConfigPath, workspaceFor } from "./research-common.mts";
 
 const MAX_HITS = 5;
@@ -12,8 +13,6 @@ const DEADLINE_MS = 15_000;
 const MAX_OUTPUT_BYTES = 64_000;
 const MAX_QUERY_CHARACTERS = 600;
 const MAX_TITLE_BYTES = 240;
-const SUMMARY = /^semantic-trace\tbackend=(model:codex|twg)\tstatus=(hit|no match|unavailable)$/;
-const RANKING = /^semantic-trace\tbackend=model:codex\tmodel=gpt-6\.1-terra\tcandidates=\d{1,6}\tpool_ms=\d{1,10}\tmodel_ms=\d{1,10}\tinput_tokens=(?:\d{1,10}|unknown)\toutput_tokens=(?:\d{1,10}|unknown)$/;
 const EVIDENCE = /^(?:evidence-[\w-]{1,64}(?:,evidence-[\w-]{1,64})*|no evidence label|evidence UNKNOWN - labels not readable)$/;
 const PAGE_ID = /^[1-9][0-9]{0,29}$/;
 const TAGGED_PRIVATE = /(?:^|\s)(?:\[private\]|privacy\s*:\s*(?:private|local[-_ ]only))(?=\s|$)/imu;
@@ -249,12 +248,13 @@ function interpret(
   const rankings: string[] = [];
   for (const line of result.stderr.split(/\r?\n/)) {
     if (!line.startsWith("semantic-trace")) continue;
-    if (RANKING.test(line)) rankings.push(line);
-    else summaries.push(line);
+    const ranked = rankingBackend(line);
+    if (ranked && ranked !== expectedBackend) return invalid;
+    (ranked ? rankings : summaries).push(line);
   }
   const summary = summaries.length === 1 ? SUMMARY.exec(summaries[0]) : null;
   if (summaries.length > 0 && (!summary || summary[1] !== expectedBackend)) return invalid;
-  if (rankings.length > (expectedBackend === "model:codex" ? 1 : 0)) return invalid;
+  if (rankings.length > 1) return invalid;
 
   const stdout = result.stdout.trim();
   let value: RecordLike | null;
@@ -315,7 +315,7 @@ export async function recall(input: RecallInput, options: RecallOptions = {}): P
   const query = recallQuery(input.prompt);
   if (!query) return null;
   const choice = env.KHEREP_SEMANTIC_BACKEND?.trim() || "model";
-  if (choice !== "model" && choice !== "twg") return unavailable("unsupported semantic backend");
+  if (choice !== "model" && choice !== "local" && choice !== "twg") return unavailable("unsupported semantic backend");
   const space = configuredSpace(env);
   if (!space) return unavailable("configured knowledge space is unavailable");
   const broker = installedBroker(workspace);
@@ -324,8 +324,8 @@ export async function recall(input: RecallInput, options: RecallOptions = {}): P
   try {
     const run = options.run ?? runRecallBroker;
     const result = await run(process.execPath, [broker, "search", "--space", space, "--query", "-", "--limit", String(MAX_HITS), "--format", "recall"],
-      { cwd: workspace, env: { ...env, KHEREP_RECALL: "off" }, timeoutMs: options.timeoutMs ?? DEADLINE_MS, query });
-    const outcome = interpret(result, space, choice === "twg" ? choice : "model:codex", trace, input.cwd, env);
+      { cwd: workspace, env: { ...env, KHEREP_RECALL: "off", KHEREP_SEMANTIC_CONTEXT: "recall" }, timeoutMs: options.timeoutMs ?? DEADLINE_MS, query });
+    const outcome = interpret(result, space, choice === "model" ? "model:codex" : choice, trace, input.cwd, env);
     trace("kherep-recall query_sha256=" + createHash("sha256").update(query).digest("hex")
       + " query_bytes=" + Buffer.byteLength(query) + " status=" + outcome.status);
     return outcome;

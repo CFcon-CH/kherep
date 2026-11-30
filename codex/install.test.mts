@@ -536,6 +536,12 @@ test("rolls every managed target back when installation fails", (t) => {
     "confluence-observation-validate",
     "confluence-revision-staleness",
     "confluence-revision-staleness-git",
+    "confluence-local-manifest",
+    "confluence-local-cache",
+    "confluence-local-lock",
+    "confluence-local-encode",
+    "confluence-local-scorer",
+    "confluence-semantic-local",
 
   ];
   for (const name of brokerNames) {

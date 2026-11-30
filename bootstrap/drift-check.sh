@@ -320,6 +320,18 @@ cmp_file "project/tools/confluence-revision-staleness.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-revision-staleness.mts" "$WS/tools/confluence-revision-staleness.mts"
 cmp_file "project/tools/confluence-revision-staleness-git.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-revision-staleness-git.mts" "$WS/tools/confluence-revision-staleness-git.mts"
+cmp_file "project/tools/confluence-local-manifest.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-local-manifest.mts" "$WS/tools/confluence-local-manifest.mts"
+cmp_file "project/tools/confluence-local-cache.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-local-cache.mts" "$WS/tools/confluence-local-cache.mts"
+cmp_file "project/tools/confluence-local-lock.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-local-lock.mts" "$WS/tools/confluence-local-lock.mts"
+cmp_file "project/tools/confluence-local-encode.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-local-encode.mts" "$WS/tools/confluence-local-encode.mts"
+cmp_file "project/tools/confluence-local-scorer.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-local-scorer.mts" "$WS/tools/confluence-local-scorer.mts"
+cmp_file "project/tools/confluence-semantic-local.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-semantic-local.mts" "$WS/tools/confluence-semantic-local.mts"
 # Issue #302. The Jira set is optional, but presence decides: the flag adds it,
 # and a host that has any of its files is compared like a flagged one, so a stale
 # broker cannot hide behind a missing flag. Only these exact names count, never
