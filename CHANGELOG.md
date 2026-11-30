@@ -20,7 +20,8 @@ increments the minor version; every other release increments the patch version.
   sha256-pinned. GPU first (DirectML, CoreML), CPU fallback, deterministic
   rounding and tie-breaks, a memory check, and one fail-closed reason per
   failure. One resident worker per host and user holds the model for both
-  runtimes over a token-checked local socket or named pipe (no TCP). It is
+  runtimes over a local socket or named pipe (no TCP) with a random name and a
+  mutual HMAC challenge-response on a per-start secret. It is
   started under a host-wide lock by exactly one broker, queues requests, and
   exits after 10 idle minutes (`KHEREP_LOCAL_WORKER_IDLE_MS`). Both recall hooks accept `local`; in recall a CPU-only host
   fails fast. `verify`, `bench` and a local judge harness run on the host (#1028).
