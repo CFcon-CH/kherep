@@ -57,6 +57,6 @@ test("the template runs every managed hook through the entry, with its mode, tim
       if (event === "PreToolUse") assert.equal(hook.timeout, 30);
     }
   }
-  // Issue #808 added the "PowerShell" dispatcher entry.
-  assert.equal(managed, 28);
+  // Issue #808 added the "PowerShell" dispatcher entry; issue #1031 the kb-recall-dispatch reader.
+  assert.equal(managed, 29);
 });
