@@ -22,7 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { renderBlock, withoutPrivateTitles, type RecallResult } from "./lib/kb-recall-format.mts";
+import { PRIVACY_SKIPPED, renderBlock, withoutPrivateTitles, type RecallResult } from "./lib/kb-recall-format.mts";
 import { isBanal, isPrivate, queryOf, recallEnabled } from "./lib/kb-recall-gate.mts";
 import { appendRecall, homeOf, recordOf } from "./lib/kb-recall-log.mts";
 import { entryStart, releaseReader, runRecall, searchBudget, type SearchOptions } from "./lib/kb-recall-search.mts";
@@ -40,6 +40,7 @@ export interface PromptPayload {
 const CODE_GRAPH = "Code graph: the working directory is inside a git repository. If it is indexed by codebase-memory, query the code graph (mcp__codebase-memory-mcp__*) first, before reading files.";
 const COMPARE = "Answer after comparing with the Brain; name the page id of a Brain page your result contradicts.";
 const COUNTS = "This recall counts as the knowledge-space lookup of this turn.";
+const COMPARE_OR_OPT_OUT = `${COMPARE} A substantial turn without research ends with [research: none - <reason>].`;
 
 function legacyLines(workspace: string, configPath: string | undefined, inRepo: boolean): string[] {
   const lines = [
@@ -47,7 +48,7 @@ function legacyLines(workspace: string, configPath: string | undefined, inRepo: 
     `1. Central Brain: ${brainSearchCommand(workspace, configPath)}. Search terms follow the privacy classification; private content never goes to Atlassian. Exit 2 means unavailable (UNKNOWN), not no match.`,
   ];
   if (inRepo) lines.push(`2. ${CODE_GRAPH}`);
-  lines.push(`${COMPARE} A substantial turn without research ends with [research: none - <reason>].`);
+  lines.push(COMPARE_OR_OPT_OUT);
   return lines;
 }
 
@@ -75,9 +76,9 @@ export function promptContext(
   if (block.startsWith("KB RECALL: no matching page")) {
     return [block, `The knowledge space was searched for this prompt and holds no matching page, so no such page is claimed. ${COUNTS}`, ...graph].join("\n");
   }
-  if (recall.outcome === "skipped-privacy" || block.startsWith("KB RECALL skipped")) {
+  if (block === PRIVACY_SKIPPED) {
     return [block, `Nothing from this prompt was sent to Atlassian or the model provider. A knowledge-space search, if one is made, uses only non-private terms: ${brainSearchCommand(workspace, configPath)}.`,
-      ...graph, `${COMPARE} A substantial turn without research ends with [research: none - <reason>].`].join("\n");
+      ...graph, COMPARE_OR_OPT_OUT].join("\n");
   }
   return [block, `The automatic recall did not run, so the knowledge space is UNKNOWN for this prompt. Search it before answering: ${brainSearchCommand(workspace, configPath)}. Search terms follow the privacy classification. Exit 2 means unavailable (UNKNOWN), not no match.`,
     ...graph, `${COMPARE} The opt-out [research: none - <reason>] counts only after a banal or privacy-skipped prompt; this prompt is neither.`].join("\n");
