@@ -1,0 +1,11 @@
+{
+  "name": "kherep-local-ranker-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Runtime of the Kherep local semantic backend (issue #1028). Installed only by local-ranker/cli.mts approve into the Kherep cache with npm ci --ignore-scripts; never by the repository's own npm ci.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@huggingface/tokenizers": "0.2.0",
+    "onnxruntime-node": "1.31.1"
+  }
+}

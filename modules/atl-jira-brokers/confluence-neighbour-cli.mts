@@ -138,7 +138,7 @@ export async function cmdStitch(ctx: NeighbourCliContext, args: NeighbourArgs): 
 export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): Promise<number> {
   // Only the Codex entry accepts --format. Both default CLI protocols stay the same.
   const machine = args.format !== undefined;
-  let backend: "model:codex" | "twg" | undefined;
+  let backend: "model:codex" | "local" | "twg" | undefined;
   try {
     const input = machine && args.query === "-" ? await ctx.readRecallQuery?.() : undefined;
     const query = (input ? new TextDecoder("utf-8", { fatal: true }).decode(input) : args.query ?? "").trim();
@@ -155,7 +155,7 @@ export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): 
     const asked = Math.min(Math.max(limit, 25), 100);
     const proposed = await deps.semantic(query, asked, { spaceKey: deps.spaceKey, pool: { session: deps.session, spaceKey: deps.spaceKey, spaceId: deps.spaceId, pages: index } });
     if (machine) {
-      if (proposed.backend !== "model:codex" && proposed.backend !== "twg") throw new ConfluenceError("Unverified recall backend.");
+      if (proposed.backend !== "model:codex" && proposed.backend !== "local" && proposed.backend !== "twg") throw new ConfluenceError("Unverified recall backend.");
       backend = proposed.backend;
     }
     if (proposed.error) {
@@ -205,7 +205,7 @@ export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): 
   }
 }
 
-function logRecallTrace(ctx: NeighbourCliContext, backend: "model:codex" | "twg", status: string): void {
+function logRecallTrace(ctx: NeighbourCliContext, backend: "model:codex" | "local" | "twg", status: string): void {
   ctx.logError("semantic-trace\tbackend=" + backend + "\tstatus=" + status);
 }
 

@@ -24,7 +24,7 @@ export interface Sandbox {
   config: string;
   script: (spec: BrokerScript) => string;
   env: (extra?: Record<string, string>) => Record<string, string>;
-  starts: () => { pid: number; argv: string[] }[];
+  starts: () => { pid: number; argv: string[]; context?: string }[];
   log: () => Record<string, unknown>[];
   run: (hook: string, payload: unknown, extra?: Record<string, string>) => { status: number | null; stdout: string; stderr: string };
   // The same, started as Claude Code starts it: node <home>/kherep/hook-runtime/entry.mts reader <home>/hooks/<hook>.
@@ -75,7 +75,7 @@ export function sandbox(): Sandbox {
     ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>) : [];
   return {
     root, home, workspace, cwd: path.join(workspace, "notes"), marker, config, script, env,
-    starts: () => readJsonl(marker) as unknown as { pid: number; argv: string[] }[],
+    starts: () => readJsonl(marker) as unknown as { pid: number; argv: string[]; context?: string }[],
     log: () => readJsonl(path.join(home, ".cache", "kb-recall", `${SESSION}.jsonl`)),
     run: (hook, payload, extra = {}) => spawnHook([path.join(home, "hooks", hook)], payload, env(extra)),
     runEntry: (hook, payload, extra = {}) => {
