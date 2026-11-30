@@ -48,7 +48,7 @@ export function sandbox(): Sandbox {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kb-recall-test-")));
   const home = path.join(root, "home");
   const workspace = path.join(root, "ws");
-  for (const hook of ["research-first.mts", "research-stop.mts", "kb-recall-dispatch.mts"]) {
+  for (const hook of ["research-first.mts", "research-stop.mts", "kb-recall-dispatch.mts", "kb-recall-subagent.mts"]) {
     copyDeclared(path.join(HERE, hook), path.join(home, "hooks", hook));
   }
   copyTreeDeclared(path.join(HERE, "lib"), path.join(home, "hooks", "lib"));

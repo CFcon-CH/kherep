@@ -70,6 +70,6 @@ test("the kill switch and the delivery switch", () => {
   assert.equal(recallEnabled({}), true);
   assert.equal(recallEnabled({ KHEREP_RECALL: "OFF " }), false);
   assert.equal(recallEnabled({ KHEREP_RECALL: "on" }), true);
-  assert.equal(DISPATCH_DELIVERY, "updatedInput", "lead decision 2: default is the rewrite");
+  assert.equal(DISPATCH_DELIVERY, "subagentStart", "issue #1039: the default is the SubagentStart delivery");
   assert.match(sha256Hex("x"), /^[0-9a-f]{64}$/);
 });
