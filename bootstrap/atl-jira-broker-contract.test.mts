@@ -395,7 +395,8 @@ test("every Confluence module and broker is covered by every projection site", (
 test("the source Codex transport CLI exposes only consent and the fixed probe", () => {
   const command = path.join(sourceRoot, "confluence-codex-cli.mts");
   const usage = "Usage: node modules/atl-jira-brokers/confluence-codex-cli.mts consent | probe [--model gpt-6-luna|gpt-6.1-terra]";
-  const run = (...args: string[]) => spawnSync(process.execPath, [command, ...args], { encoding: "utf8" });
+  const run = (...args: string[]) => spawnSync(process.execPath,
+    ["--disable-warning=ExperimentalWarning", command, ...args], { encoding: "utf8" });
   const help = run("--help");
   assert.deepEqual([help.status, help.stdout.trim(), help.stderr], [0, usage, ""]);
   const refused = run("probe", "--model", "synthetic-unknown");
