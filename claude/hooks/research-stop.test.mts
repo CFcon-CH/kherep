@@ -204,7 +204,8 @@ test("an unreadable or empty transcript fails open", () => {
 // stop_hook_active true, and both hooks stand down on it, so neither can hand
 // the turn back a second time - with its own reason or with the other's.
 function spawnHook(file: string, stdin: string): string {
-  const env: Record<string, string | undefined> = { ...process.env, ...ENV };
+  // Issue #1031: the reason depends on the recall switch, so the spawn sets it.
+  const env: Record<string, string | undefined> = { ...process.env, ...ENV, KHEREP_RECALL: "on" };
   const result = spawnSync(process.execPath, [path.join(HERE, file)], { input: stdin, encoding: "utf8", env });
   assert.equal(result.status, 0, `${file} must always exit 0`);
   return result.stdout;
