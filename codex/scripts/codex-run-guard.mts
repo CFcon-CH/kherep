@@ -159,7 +159,7 @@ function check(tap: string, { platform, expected, repo, patterns }: Inputs): num
   return 1;
 }
 
-async function run(tap: string, ready: Inputs): Promise<number> {
+export async function runGuard(tap: string, ready: Inputs, withTiming: boolean): Promise<number> {
   fs.rmSync(tap, { force: true });
   // A `node --test` child that inherits NODE_TEST_CONTEXT=child-v8 runs as a test
   // child: status 0, no reporter output, no TAP file (measured, Node 26.10.0).
@@ -168,7 +168,7 @@ async function run(tap: string, ready: Inputs): Promise<number> {
   delete env[WORKER_TIMING_ENV];
   const reporters = ["--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=tap", `--test-reporter-destination=${tap}`];
   let timing: ReturnType<typeof prepareWorkerTiming> | undefined;
-  if (workerTimingEnabled(ready.platform, process.platform, process.env.GITHUB_ACTIONS)) {
+  if (withTiming) {
     try {
       const files = ready.patterns.flatMap(pattern => selectedFiles(ready.repo, pattern)
         .map(name => pattern.slice(0, -SUFFIX.length) + "/" + name));
@@ -217,7 +217,8 @@ async function main(args: string[]): Promise<number> {
   if (command === "check" && file && !rest.length && values.platform) return check(file, inputs(values.platform, repo, expected));
   if (command === "run" && !file && values.platform) {
     const tap = path.resolve(values.tap ?? path.join(os.tmpdir(), `kherep-codex-run-${process.pid}.tap`));
-    return run(tap, inputs(values.platform, repo, expected));
+    const ready = inputs(values.platform, repo, expected);
+    return runGuard(tap, ready, workerTimingEnabled(ready.platform, process.platform, process.env.GITHUB_ACTIONS));
   }
   console.error("usage: codex-run-guard.mts run --platform <p> [--tap <file>] | check <tap-file> --platform <p> | print <tap-file>  [--repo <dir>] [--expected <json>]");
   return 2;
