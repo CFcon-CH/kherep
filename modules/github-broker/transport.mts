@@ -9,15 +9,30 @@ const PATH = /^\/(?:[A-Za-z0-9_./-]|%5B|%5D)+$/, QUERY = /^\/(?:[A-Za-z0-9_./-]|
 // The only DELETE: one branch ref (branch.delete).
 const BRANCH_REF = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/git\/refs\/heads\/[A-Za-z0-9._/-]+$/;
 const REPO_PATH = '/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+';
-export const READY_RUN_PAGE = 25, READY_RUN_PAGES = 3;
+export const READY_RUN_PAGE = 25, READY_RUN_PAGES = 3, READY_TIMELINE_PAGE = 25;
+const UTC_SECOND = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+export function utcSecond(value:unknown):value is string {
+  if (typeof value !== 'string' || !UTC_SECOND.test(value)) return false;
+  const millis = Date.parse(value);
+  // Date.parse alone normalizes out-of-range days in otherwise ISO-shaped dates.
+  return Number.isFinite(millis) && new Date(millis).toISOString() === value.replace('Z','.000Z');
+}
 const READY_RUNS = new RegExp(`^${REPO_PATH}/actions/workflows/[1-9][0-9]*/runs\\?event=pull_request&head_sha=[0-9a-f]{40}&per_page=${READY_RUN_PAGE}&page=[1-${READY_RUN_PAGES}]$`);
 
 // No operation can submit a caller-provided GraphQL document.
 const READY_PULL_FIELDS = 'id number state merged isDraft headRefOid headRefName baseRefName repository { id } headRepository { id }';
-export const READY_CHECK_QUERY = `query BrokerReadyCheck($pullRequestId: ID!) {
+export const READY_CHECK_QUERY = `query BrokerReadyCheck($pullRequestId: ID!, $since: DateTime!) {
   node(id: $pullRequestId) {
     ... on PullRequest {
       ${READY_PULL_FIELDS}
+      timelineItems(first: ${READY_TIMELINE_PAGE}, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT], since: $since) {
+        pageInfo { hasNextPage }
+        nodes {
+          __typename
+          ... on BaseRefChangedEvent { id createdAt }
+          ... on AutomaticBaseChangeSucceededEvent { id createdAt }
+        }
+      }
       commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 1) { totalCount } } } } }
     }
   }
@@ -33,8 +48,10 @@ function readyGraphql(body:Record<string,unknown>|undefined):boolean {
   const variables = body.variables as Record<string,unknown> | null;
   if (!variables || !Object.hasOwn(variables,'pullRequestId') || !nodeId(variables.pullRequestId)) return false;
   const count = Object.keys(variables).length;
-  return body.query === READY_CHECK_QUERY && count === 1 || body.query === READY_MUTATION && count === 2
-    && Object.hasOwn(variables,'clientMutationId') && typeof variables.clientMutationId === 'string' && UUID.test(variables.clientMutationId);
+  if (count !== 2) return false;
+  if (body.query === READY_CHECK_QUERY) return Object.hasOwn(variables,'since') && utcSecond(variables.since);
+  return body.query === READY_MUTATION && Object.hasOwn(variables,'clientMutationId')
+    && typeof variables.clientMutationId === 'string' && UUID.test(variables.clientMutationId);
 }
 /** `limit` requests per invocation; an operation raises it only through its handler's `requests`. */
 export function transport(fetcher: typeof fetch = fetch, limit = 10): Http {
