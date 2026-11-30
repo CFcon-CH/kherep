@@ -122,6 +122,9 @@ test("installs the Mac-compatible projection without replacing user state", asyn
     "confluence-local-encode.mts",
     "confluence-local-scorer.mts",
     "confluence-semantic-local.mts",
+    "confluence-local-channel.mts",
+    "confluence-local-client.mts",
+    "confluence-local-worker.mts",
 
     "confluence-session.mts",
   ]) {
@@ -657,6 +660,9 @@ test("default install projects observation delivery without optional Jira toolin
     "confluence-local-encode.mts",
     "confluence-local-scorer.mts",
     "confluence-semantic-local.mts",
+    "confluence-local-channel.mts",
+    "confluence-local-client.mts",
+    "confluence-local-worker.mts",
 
     "confluence-session.mts",
     "confluence-related.mts",

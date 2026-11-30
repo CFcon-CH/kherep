@@ -35,7 +35,7 @@ test("hits: exit 0, status hit and hit lines; the backend comes from the trace; 
 test("issue #1028: a local trace labels the block backend=local, and the broker gets the recall marker", async () => {
   const before = box.starts().length;
   const local = "semantic-trace\tbackend=local\tmodel=bge-reranker-v2-m3\tmodel_sha256=f009aa6c6cf2\tengine=ort-1.31.1\tdevice=dml"
-    + "\tfallback=none\tcandidates=4\tpool_ms=3\tload_ms=4000\tmodel_ms=800\n";
+    + "\tfallback=none\tworker=reused\tcandidates=4\tpool_ms=3\tload_ms=4000\tmodel_ms=800\n";
   const result = await search({ stdout: HIT_STDOUT([hitLine("101", "Hook order")]), stderr: local, exit: 0 });
   assert.equal(result.outcome === "hits" && result.backend, "local");
   assert.equal(box.starts().slice(before)[0]!.context, "recall");
