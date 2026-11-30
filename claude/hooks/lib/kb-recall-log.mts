@@ -16,7 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { outcomeLabel, type RecallResult } from "./kb-recall-format.mts";
+import { MAX_SHOWN, outcomeLabel, type RecallResult } from "./kb-recall-format.mts";
 import { sha256Hex } from "./kb-recall-gate.mts";
 
 const SESSION = /^[A-Za-z0-9_-]{1,64}$/;
@@ -93,7 +93,7 @@ export function recordOf(
   ms: number,
   ids: { prompt_id?: unknown; tool_use_id?: unknown; agent?: unknown } = {},
 ): RecallRecord {
-  const hits = result.outcome === "hits" ? result.hits : [];
+  const shown = result.outcome === "hits" ? result.hits.slice(0, MAX_SHOWN) : [];
   return {
     ts: new Date().toISOString(),
     kind,
@@ -101,8 +101,8 @@ export function recordOf(
     tool_use_id: idOrNull(ids.tool_use_id),
     agent: idOrNull(ids.agent),
     outcome: outcomeLabel(result),
-    hits: Math.min(hits.length, 5),
-    page_ids: hits.slice(0, 5).map((hit) => hit.id),
+    hits: shown.length,
+    page_ids: shown.map((hit) => hit.id),
     dropped: result.outcome === "hits" ? result.dropped : 0,
     backend: result.outcome === "hits" || result.outcome === "empty" ? result.backend : null,
     trace: result.outcome === "skipped-privacy" ? null : result.trace,
