@@ -321,16 +321,31 @@ function withoutCreateGate(source: string): { rest: string; regions: string[] } 
   return { rest: lines.join("\n"), regions };
 }
 
-// The parity assertion in its strongest form: after neutralising which runtime
-// a file belongs to and the #760 create regions, the two sources must be
-// byte-identical. A verb, a guard or a readback added to one and forgotten in
-// the other fails here.
-test("the two Confluence brokers differ only in which runtime they belong to", () => {
+// #1031 adds a Codex-only read mode. Pin its narrow exceptions without
+// loosening the exact comparison of the remaining broker implementations.
+function withoutCodexRecall(source: string): string {
+  const regions: [RegExp, string][] = [
+    [/^  search: \{ required: \{ space: "<key>", query: "<terms>" \}, optional: \{ limit: "<n>", format: "recall" \} \},$/m,
+      '  search: { required: { space: "<key>", query: "<terms>" }, optional: { limit: "<n>" } },'],
+    [/^async function readRecallQuery\(\): Promise<Uint8Array> \{\n[\s\S]+?\n\}\n\n(?=export async function runCli)/m, ""],
+    [/^    readRecallQuery: injected\.readRecallQuery \?\? readRecallQuery,\n/m, ""],
+    [/^    if \(command === "search" && error instanceof CliArgsError && rest\.includes\("--format"\)\) \{\n      ctx\.log\('\{"status":"unavailable"\}'\);\n      return 2;\n    \}\n/m, ""],
+  ];
+  for (const [pattern, replacement] of regions) {
+    assert.match(source, pattern, "missing specifically scoped Codex recall exception");
+    source = source.replace(pattern, replacement);
+  }
+  return source;
+}
+
+// After normalizing the runtime and the approved exceptions, every remaining
+// source byte is parity checked, including verbs, guards and readback.
+test("the two Confluence broker entries keep parity outside the scoped create and recall exceptions", () => {
   const neutral = (name: string): string => fs.readFileSync(path.join(sourceRoot, name), "utf8")
     .replace(/KHEREP_ATL_CRED_FILE_(?:CLAUDE|CODEX)/g, "KHEREP_ATL_CRED_FILE")
     .replace(/\b(?:Claude|Codex)\b/g, "RUNTIME");
   const claude = withoutCreateGate(neutral("atl-confluence-ccoder.mts"));
-  const codex = withoutCreateGate(neutral("atl-confluence.mts"));
+  const codex = withoutCreateGate(withoutCodexRecall(neutral("atl-confluence.mts")));
   assert.equal(claude.rest, codex.rest);
   // The divergence is exactly the #760 gate: Claude's create calls the
   // observation gate and requires its flags; Codex's create does neither.

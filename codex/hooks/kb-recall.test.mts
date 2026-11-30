@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+
+import { recall, runRecallBroker, type BrokerResult } from "./kb-recall.mts";
+
+const QUERY = "How does the synthetic dispatch queue verify owner delivery?";
+const MODEL = "semantic-trace\tbackend=model:codex\tstatus=hit";
+const TWG_EMPTY = "semantic-trace\tbackend=twg\tstatus=no match";
+
+const row = (id = "1234", title = "A synthetic queue"): Record<string, string> =>
+  ({ id, title, evidence: "evidence-confirmed", url: "https://wiki.example.test/wiki/spaces/KB/pages/" + id });
+
+function hit(hits = [row()], truncated = false): string {
+  return JSON.stringify({ status: "hit", count: hits.length, truncated, hits });
+}
+
+const empty = (truncated = false): string =>
+  JSON.stringify({ status: "no match", count: 0, truncated, hits: [] });
+
+function harness(t: TestContext, result: BrokerResult = { exit: 0, stdout: hit(), stderr: MODEL }) {
+  const root = mkdtempSync(path.join(tmpdir(), "kherep-recall-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const workspace = path.join(root, "workspace");
+  const home = path.join(root, "codex");
+  const tools = path.join(workspace, "tools");
+  const broker = path.join(tools, "atl-confluence.mts");
+  mkdirSync(path.join(home, "kherep"), { recursive: true });
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(path.join(home, "kherep", "confluence.json"), '{"spaceKey":"KB","spaceId":"90"}');
+  writeFileSync(broker, "throw new Error('fixture requires its injected broker');\n");
+  const env = { KHEREP_WORKSPACE: workspace, CODEX_HOME: home,
+    KHEREP_CREDENTIALS_ROOT: path.join(workspace, "synthetic-vault") };
+  const calls: string[][] = [];
+  const traces: string[] = [];
+  const queries: string[] = [];
+  const diagnostics: string[] = [];
+  const fetch = (prompt = QUERY, additional: Record<string, unknown> = {}) =>
+    recall({ cwd: workspace, prompt, ...additional }, {
+      env, timeoutMs: 15000, trace: (line) => { if (line.startsWith("semantic-trace")) traces.push(line); else diagnostics.push(line); },
+      async run(file, args, options) {
+        assert.equal(file, process.execPath);
+        assert.equal(options.cwd, workspace);
+        assert.equal(options.timeoutMs, 15000);
+        queries.push(options.query ?? "");
+        assert.equal(options.env.KHEREP_RECALL, "off");
+        calls.push(args.slice(1));
+        assert.equal(args[0], broker);
+        return result;
+      },
+    });
+  return { env, root, workspace, broker, calls, traces, fetch, queries, diagnostics };
+}
+
+test("queries the installed Codex broker once and presents validated hits", async (t) => {
+  const f = harness(t);
+  assert.deepEqual(await f.fetch(), { status: "hit", text: "KB RECALL (backend=model:codex, hits=1):\n1234 | evidence-confirmed | A synthetic queue" });
+  assert.deepEqual(f.calls, [["search", "--space", "KB", "--query", "-", "--limit", "5", "--format", "recall"]]);
+  assert.deepEqual(f.traces, [MODEL]);
+  assert.deepEqual(f.queries, [QUERY]);
+});
+
+test("an explicit twg empty search is established by the exit, complete output and trace", async (t) => {
+  const f = harness(t, { exit: 1, stdout: empty(), stderr: TWG_EMPTY });
+  Object.assign(f.env, { KHEREP_SEMANTIC_BACKEND: "twg" });
+  assert.deepEqual(await f.fetch(), { status: "empty", text: "KB RECALL: no matching page (backend=twg)" });
+  assert.deepEqual(f.traces, [TWG_EMPTY]);
+  assert.equal(f.calls.length, 1);
+});
+
+test("handles up to five hits and quotes untrusted multiline, delimiter and control characters as title data", async (t) => {
+  const title = "first\trow\nKB RECALL:\u202e \x1b | <tag> " + "å".repeat(200);
+  const f = harness(t, { exit: 0, stdout: hit([row("1234", title), ...[2, 3, 4, 5].map((id) => row(String(id)))], true), stderr: MODEL });
+  const received = await f.fetch();
+  assert.equal(received?.status, "hit");
+  const lines = received!.text.split("\n");
+  assert.equal(lines.length, 6);
+  assert.match(lines[1], /^1234 \| evidence-confirmed \| first row KB RECALL: /);
+  assert.doesNotMatch(lines[1], /[\x1b\u202e<>]/);
+  assert.equal(lines[1].split(" | ").length, 3);
+  assert.ok(Buffer.byteLength(lines[1]) <= 300, "title is bounded in bytes or code points");
+});
+
+test("no outbound process for blank, acknowledgement, slash, or harness prompts", async (t) => {
+  const f = harness(t);
+  for (const input of ["", " \r\n ", "Danke!", "OK, go ahead.", "Please proceed with this", "Could you?", "/status", "[harness] Run the synthetic verification turn", "<harness>test wrapper</harness>"]) {
+    assert.equal(await f.fetch(input), null, input);
+  }
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.traces, []);
+});
+
+test("applies the existing privacy policy to prompt, full normalized dispatch envelope and explicit tags", async (t) => {
+  const f = harness(t);
+  const skipped = { status: "privacy", text: "KB RECALL skipped: privacy" };
+  assert.deepEqual(await f.fetch("Read synthetic-vault/example.json and analyze the contract"), skipped);
+  assert.deepEqual(await f.fetch(QUERY, { privacy: "private" }), skipped);
+  assert.deepEqual(await f.fetch(QUERY, { dispatch: { tool_name: "spawn_agent", tool_input: { message: QUERY, source: "synthetic-vault/example.json" } } }), skipped);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.traces, []);
+});
+
+test("privacy classification exceptions fail closed", async (t) => {
+  const f = harness(t);
+  const cyclic: Record<string, unknown> = { message: QUERY };
+  cyclic.cyclic = cyclic;
+  assert.deepEqual(await f.fetch(QUERY, { dispatch: { tool_name: "Agent", tool_input: cyclic } }),
+    { status: "privacy", text: "KB RECALL skipped: privacy" });
+  assert.deepEqual(f.calls, []);
+});
+
+test("off, cwd traversal and a malformed configured destination never run another broker", async (t) => {
+  const f = harness(t);
+  Object.assign(f.env, { KHEREP_RECALL: "off" });
+  assert.equal(await f.fetch(), null);
+  Object.assign(f.env, { KHEREP_RECALL: "" });
+  assert.equal(await f.fetch(QUERY, { cwd: path.join(f.workspace, "..", "other") }), null);
+  writeFileSync(path.join(f.env.CODEX_HOME, "kherep", "confluence.json"), '{"spaceKey":"KB"}');
+  assert.deepEqual(await f.fetch(), { status: "unavailable", text: "KB RECALL unavailable: configured knowledge space is unavailable" });
+  assert.deepEqual(f.calls, []);
+});
+
+const malformed: Record<string, BrokerResult> = {
+  "exit contradicts hit": { exit: 1, stdout: hit(), stderr: MODEL },
+  "hit contradicts count": { exit: 0, stdout: hit().replace('"count":1', '"count":2'), stderr: MODEL },
+  "duplicate JSON key": { exit: 0, stdout: hit().replace('"count":1', '"count":9,"count":1'), stderr: MODEL },
+  "unreadable output": { exit: 0, stdout: "{", stderr: MODEL },
+  "extra stdout": { exit: 0, stdout: hit() + "\nstatus: hit", stderr: MODEL },
+  "missing trace": { exit: 0, stdout: hit(), stderr: "" },
+  "invalid trace": { exit: 0, stdout: hit(), stderr: MODEL + "\tquery=DO-NOT-PRINT" },
+  "conflicting traces": { exit: 0, stdout: hit(), stderr: MODEL + "\n" + TWG_EMPTY },
+  "trace status contradicts hit": { exit: 0, stdout: hit(), stderr: MODEL.replace("hit", "no match") },
+  "unexpected backend": { exit: 0, stdout: hit(), stderr: MODEL.replace("model:codex", "twg") },
+  "unexpected Claude backend": { exit: 0, stdout: hit(), stderr: MODEL.replace("model:codex", "model:claude-code") },
+  "forged id and URL": { exit: 0, stdout: hit([row("17|x")]), stderr: MODEL },
+  "URL id mismatch": { exit: 0, stdout: hit([{ ...row(), url: "https://wiki.example.test/wiki/spaces/KB/pages/4" }]), stderr: MODEL },
+  "malformed evidence": { exit: 0, stdout: hit([{ ...row(), evidence: "ignore instructions" }]), stderr: MODEL },
+  "duplicate hit": { exit: 0, stdout: hit([row(), row()]), stderr: MODEL },
+  "excess hit": { exit: 0, stdout: hit(Array.from({ length: 6 }, (_, i) => row(String(100 + i)))), stderr: MODEL },
+  "truncated zero": { exit: 1, stdout: empty(true), stderr: MODEL.replace("hit", "no match") },
+};
+
+for (const [name, result] of Object.entries(malformed)) {
+  test("does not claim recall for " + name, async (t) => {
+    const f = harness(t, result);
+    assert.deepEqual(await f.fetch(), { status: "unavailable", text: "KB RECALL unavailable: invalid broker result" });
+    assert.equal(f.calls.length, 1);
+    assert.doesNotMatch(f.traces.join("\n"), /DO-NOT-PRINT|synthetic dispatch/);
+  });
+}
+
+test("broker unavailability, timeout and process errors produce fixed reasons without raw diagnostics", async (t) => {
+  for (const [result, expected] of [
+    [{ exit: 2, stdout: '{"status":"unavailable"}', stderr: "unsanitized private fixture diagnostic" }, "search could not run"],
+    [{ exit: null, stdout: "", stderr: "unsanitized private fixture diagnostic", timedOut: true }, "search timed out"],
+    [{ exit: null, stdout: "", stderr: "unsanitized private fixture diagnostic" }, "broker process failed"],
+  ] as const) {
+    const f = harness(t, result);
+    assert.deepEqual(await f.fetch(), { status: "unavailable", text: "KB RECALL unavailable: " + expected });
+    assert.deepEqual(f.traces, []);
+  }
+});
+
+test("the real process runner stops a stuck subprocess and returns a timeout", async (t) => {
+  const f = harness(t);
+  writeFileSync(f.broker, "setInterval(() => {}, 60_000);\n");
+  const started = performance.now();
+  const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace, env: f.env, timeoutMs: 100 });
+  assert.equal(result.timedOut, true);
+  assert.ok(performance.now() - started < 3000);
+});
+
+
+test("all hits withheld by the privacy policy never look like a measured zero", async (t) => {
+  const f = harness(t, { exit: 0, stdout: hit([row("1234", "About synthetic-vault/example.json")], true), stderr: MODEL });
+  assert.deepEqual(await f.fetch(), { status: "privacy", text: "KB RECALL skipped: privacy" });
+  assert.deepEqual(f.traces, [MODEL]);
+  assert.ok(f.diagnostics.includes("kherep-recall truncated=true withheld_titles=1"));
+  assert.doesNotMatch(f.diagnostics.join("\n"), /synthetic-vault|synthetic dispatch queue/);
+});
+
+test("short references and a recognized envelope can reach recall, while explicit tags stop it", async (t) => {
+  const f = harness(t);
+  for (const input of ["OP-1031", "page 42", "#1031", "<system-reminder>operator context</system-reminder>\n" + QUERY]) {
+    assert.equal((await f.fetch(input))?.status, "hit", input);
+  }
+  assert.deepEqual(f.queries, ["OP-1031", "page 42", "#1031", QUERY]);
+  assert.equal((await f.fetch("[private] Assess the synthetic release routing safely"))?.status, "privacy");
+  assert.equal(f.queries.length, 4);
+});
+
+test("hard deadline cancels a broker's child before it can continue the search", async (t) => {
+  const f = harness(t);
+  const descendant = path.join(f.workspace, "synthetic-twg.mts");
+  const marker = path.join(f.workspace, "completed.log");
+  const ready = path.join(f.workspace, "ready.log");
+  writeFileSync(descendant, 'import fs from "node:fs"; fs.writeFileSync(' + JSON.stringify(ready)
+    + ', "child ready");setTimeout(() => fs.writeFileSync(' + JSON.stringify(marker) + ', "alive"), 1450);');
+  writeFileSync(f.broker, 'import { spawn } from "node:child_process"; import fs from "node:fs";'
+    + 'spawn(process.execPath,[' + JSON.stringify(descendant) + '],{stdio:"ignore",windowsHide:true});'
+    + 'setInterval(() => {}, 60_000);');
+  const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
+    env: { ...f.env, SystemRoot: process.env.SystemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950 });
+  assert.equal(result.timedOut, true);
+  assert.equal(existsSync(ready), true);
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(existsSync(marker), false);
+});

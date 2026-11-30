@@ -281,6 +281,8 @@ export function install(options: InstallOptions = {}) {
     researchFirstHook: path.join(sourceRoot, "hooks", "research-first.mts"),
     researchStopHook: path.join(sourceRoot, "hooks", "research-stop.mts"),
     researchCommon: path.join(sourceRoot, "hooks", "research-common.mts"),
+    recallHooks: ["kb-recall.mts", "kb-recall-evidence.mts", "kb-recall-dispatch.mts", "privacy-boundary-policy.mts"]
+      .map(name => path.join(sourceRoot, "hooks", name)),
     researchExecParser: path.join(sourceRoot, "hooks", "research-exec-parser.mts"),
     researchTranscript: path.join(sourceRoot, "hooks", "research-transcript.mts"),
     obsResultHook: path.join(sourceRoot, "hooks", "obs-result-check.mts"),
@@ -517,6 +519,7 @@ export function install(options: InstallOptions = {}) {
     predecessorOptionalPluginMcpServers,
     contextHook: targets.contextHook,
     contextWorkspace: workspace,
+    recallHooks: true,
     hookDir: targets.hookDir,
     node: mcp.node,
     registry: mcp.registry,
@@ -702,6 +705,7 @@ export function install(options: InstallOptions = {}) {
     transaction.copyFile(sources.researchFirstHook, path.join(targets.hookDir, "codex-research-first.mts"));
     transaction.copyFile(sources.researchStopHook, path.join(targets.hookDir, "codex-research-stop.mts"));
     transaction.copyFile(sources.researchCommon, path.join(targets.hookDir, "research-common.mts"));
+    for (const source of sources.recallHooks) transaction.copyFile(source, path.join(targets.hookDir, path.basename(source)));
     transaction.copyFile(sources.researchExecParser, path.join(targets.hookDir, "research-exec-parser.mts"));
     transaction.copyFile(sources.researchTranscript, path.join(targets.hookDir, "research-transcript.mts"));
     // Issue #326, PR-B. It reads its rollout fallback through research-transcript.mts.
@@ -766,6 +770,7 @@ export function install(options: InstallOptions = {}) {
       modelResolution: selection.pointer,
       canonicalTargetPolicy: capabilities.canonicalTargetPolicy,
       claudeModified: false,
+      recall: { workspace },
       hooks: ["PreToolUse", "UserPromptSubmit", "PostToolUse", "SessionStart", "PreCompact", "Stop", "SubagentStart", "SubagentStop"],
       mcpServers: registryProjections.map((projection) => {
         const { name, transport } = projection;

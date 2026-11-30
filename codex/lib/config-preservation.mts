@@ -59,6 +59,7 @@ export interface ManagedConfigOptions {
   predecessorOptionalPluginMcpServers?: Record<string, PluginMcpServer>[];
   contextHook: string;
   contextWorkspace?: string;
+  recallHooks?: boolean;
   hookDir: string;
   node: string;
   registry: string;
@@ -337,10 +338,11 @@ function prepareAnchoredConfig(config: string, options: ManagedConfigOptions, or
       .flatMap((value) => value.controlPlaneHook ? [value, { ...value, omitDeliveryHooks: true }] : [value])
       .flatMap((value) => [value, { ...value, windowsHookCommands: false }])
       .map((value) => ({ ...value, pluginMcpServers: plugins, contextWorkspace: undefined }));
-    const beforeControlPlaneWindowsVariants = currentVariants
+    const beforeRecall = currentVariants.map((value) => ({ ...value, recallHooks: false }));
+    const beforeControlPlaneWindowsVariants = beforeRecall
       .map((value) => ({ ...value, controlPlaneHook: undefined }));
     // Every block written before issue #68 lacks the commandWindows forms.
-    const beforeWindowsCommands = { ...withoutOutbox, contextWorkspace: undefined, pluginMcpServers: plugins, windowsHookCommands: false };
+    const beforeWindowsCommands = { ...withoutOutbox, recallHooks: false, contextWorkspace: undefined, pluginMcpServers: plugins, windowsHookCommands: false };
     // Every block written before the control-plane hook existed lacks it.
     const beforeControlPlane = { ...beforeWindowsCommands, controlPlaneHook: undefined };
     const currentLegacyOptions = { ...beforeControlPlane, memoryProvider: "unconfigured" as const };
@@ -363,18 +365,19 @@ function prepareAnchoredConfig(config: string, options: ManagedConfigOptions, or
       registryBridge: retiredBridge,
     };
     const historical = recognizeHistoricalManagedConfig(
-      next, { ...currentRenderOptions, contextWorkspace: undefined, pluginMcpServers: plugins }, legacyRenderOptions, predecessorRenderOptions,
+      next, { ...currentRenderOptions, recallHooks: false, contextWorkspace: undefined, pluginMcpServers: plugins }, legacyRenderOptions, predecessorRenderOptions,
     );
     return [
-      ...currentVariants.map(value => parityConfig.render({ ...value, contextWorkspace: options.contextWorkspace })),
-      ...[...currentVariants, ...beforeControlPlaneWindowsVariants].flatMap((value) =>
+      ...[...currentVariants, ...beforeRecall].flatMap(value => [parityConfig.render(value),
+        ...(options.contextWorkspace === undefined ? [] : [parityConfig.render({ ...value, contextWorkspace: options.contextWorkspace })])]),
+      ...[...beforeRecall, ...beforeControlPlaneWindowsVariants].flatMap((value) =>
         [parityConfig.renderBeforeShellDispatcher(value), parityConfig.renderBeforeAdaptedDirectGuards(value),
           parityConfig.renderBeforeAdaptedIntentHook(value), parityConfig.renderBeforeSelfAssignment(value),
           // The immediate predecessor was also installed with this exact workspace binding.
           ...(options.contextWorkspace === undefined ? [] : [parityConfig.renderBeforeSelfAssignment({
             ...value, contextWorkspace: options.contextWorkspace,
           })])]),
-      ...[...currentVariants, ...beforeControlPlaneWindowsVariants,
+      ...[...beforeRecall, ...beforeControlPlaneWindowsVariants,
         beforeWindowsCommands, beforeControlPlane].flatMap((current) => {
         const previousStop = { ...current, observationStopHook: false };
         return [...managedFragmentFamily(current, previousStop),

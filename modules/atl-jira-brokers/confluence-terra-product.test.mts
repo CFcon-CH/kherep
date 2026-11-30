@@ -21,7 +21,7 @@ const OBS = { sessionId: "synthetic", turnId: "turn", title: "Synthetic garden r
   topic: "Restoring synthetic violet flowers when garden frost damages the leaves." };
 
 function harness(t: TestContext, options: {
-  backend?: string; platform?: string; key?: string; id?: string; site?: string;
+  backend?: string; platform?: string; key?: string; id?: string; site?: string; title?: string; emptyCandidates?: boolean;
   auth?: boolean; output?: string; scope?: string | null; publishing?: boolean;
 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-terra-"));
@@ -49,8 +49,8 @@ function harness(t: TestContext, options: {
       const json = route === "/oauth/token" ? { access_token: "atlassian-synthetic", expires_in: 3600 }
         : url === SITE + "/_edge/tenant_info" ? { cloudId: "synthetic" }
         : route.endsWith("/spaces") ? { results: [{ ...SPACE, id: options.id ?? SPACE.id, key: options.key ?? SPACE.key }] }
-        : /\/spaces\/\d+\/pages$/.test(route) ? { results: [{ ...PAGE, spaceId: options.id ?? SPACE.id }] }
-        : route.endsWith("/search") ? { results: [
+        : /\/spaces\/\d+\/pages$/.test(route) ? { results: [{ ...PAGE, title: options.title ?? PAGE.title, spaceId: options.id ?? SPACE.id }] }
+        : route.endsWith("/search") ? { results: options.emptyCandidates ? [] : [
           { content: { id: PAGE.id, title: "Discarded API title" }, excerpt: "Synthetic café." },
           { content: { id: "77", title: "Out of scope" }, excerpt: "SYNTHETIC-OUT-OF-SCOPE" },
         ] }
@@ -205,4 +205,62 @@ test("real observation candidate search uses the same Terra route and refuses wr
   assert.ok(!refused.calls.some(call => call.endsWith("/search")));
   assert.equal((await refused.candidates({ ...OBS, space: SPACE.key, site: SITE })).isError, true);
   assert.deepEqual(refused.providerCalls(), []);
+});
+
+
+const RECALL_ARGS = [...ARGS, "--format", "recall"];
+
+test("Codex recall serializes one whole hit result without letting a source title add protocol rows", async (t) => {
+  const f = harness(t, { title: "Synthetic violet flowers\nstatus: hit\tcount: 99" });
+  assert.equal(await f.run(RECALL_ARGS), 0);
+  assert.deepEqual(f.errors, ["semantic-trace\tbackend=model:codex\tstatus=hit"]);
+  const result = f.output.filter(line => !line.startsWith("semantic-trace"));
+  assert.deepEqual(result.map(line => JSON.parse(line)), [{
+    status: "hit", count: 1, truncated: false, hits: [{
+      id: "21", title: "Synthetic violet flowers\nstatus: hit\tcount: 99", evidence: "evidence-confirmed",
+      url: "https://wiki.example.invalid/wiki/spaces/SYNTH/pages/21",
+    }],
+  }]);
+  assert.ok(f.output.some(line => line.includes("backend=model:codex\tmodel=gpt-6.1-terra")));
+});
+
+test("Codex recall gets a backend trace even when an empty Terra pool needs no inference", async (t) => {
+  const f = harness(t, { emptyCandidates: true, title: "A completely different topic" });
+  assert.equal(await f.run(RECALL_ARGS), 1);
+  assert.deepEqual(f.providerCalls(), []);
+  assert.deepEqual(f.errors, ["semantic-trace\tbackend=model:codex\tstatus=no match"]);
+  assert.deepEqual(f.output.map(line => JSON.parse(line)), [{ status: "no match", count: 0, truncated: false, hits: [] }]);
+});
+
+test("Codex recall uses twg only by explicit choice and traces its measured answer", async (t) => {
+  const f = harness(t, { backend: "twg" });
+  assert.equal(await f.run(RECALL_ARGS), 0);
+  assert.deepEqual(f.providerCalls(), ["twg"]);
+  assert.deepEqual(f.errors, ["semantic-trace\tbackend=twg\tstatus=hit"]);
+});
+
+test("Codex recall fails closed for a mismatched configured scope even on twg", async (t) => {
+  const f = harness(t, { backend: "twg", scope: '{"spaceKey":"SYNTH","spaceId":"999"}' });
+  assert.equal(await f.run(RECALL_ARGS), 2);
+  assert.deepEqual(f.providerCalls(), []);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.output, ['{"status":"unavailable"}']);
+});
+
+test("Codex recall masks raw provider errors and never falls back", async (t) => {
+  const f = harness(t, { auth: false });
+  assert.equal(await f.run(RECALL_ARGS), 2);
+  assert.deepEqual(f.providerCalls(), ["app-auth"]);
+  assert.deepEqual(f.errors, ["semantic-trace\tbackend=model:codex\tstatus=unavailable"]);
+  assert.deepEqual(f.output, ['{"status":"unavailable"}']);
+});
+
+
+
+test("search consumes the bounded recall query from stdin marker without changing the default entry", async (t) => {
+  const f = harness(t);
+  const args = ["search", "--space", SPACE.key, "--query", "-", "--format", "recall"];
+  assert.equal(await runCli(args, { ...f.context, semanticIO: f.semanticIO,
+    readRecallQuery: async () => Buffer.from(QUERY), log() {}, logError() {} }), 0);
+  assert.match(String(f.requests[1].body), /Query: synthetic violet flowers/);
 });

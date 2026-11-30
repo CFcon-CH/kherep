@@ -68,6 +68,8 @@ export interface HookDeps {
   // Opt-in only: Codex uses exact complete-output receipts instead of Stop confirmation.
   codexOwner?: string;
   codexSelected?: InboxRecord;
+  onCodexOffers?: (offers: readonly InboxRecord[], refs: readonly string[]) => void;
+  recallEnv?: NodeJS.ProcessEnv;
 }
 
 // PostToolUse: Claude Code delivery inside a running turn (deliver-midturn.mts).
@@ -210,10 +212,13 @@ export function contextOutput(event: string, additionalContext: string): string 
 
 // The context text for one hook call, empty when there is nothing to deliver.
 export function deliveryContext(event: DeliveryEvent, refs: string[], deps: HookDeps): string {
-  return withRecordLockBudget(RECORD_LOCK_BUDGET_MS, () => contextUnderBudget(event, refs, deps));
+  let offers: readonly InboxRecord[] = [];
+  const context = withRecordLockBudget(RECORD_LOCK_BUDGET_MS, () => contextUnderBudget(event, refs, deps, records => { offers = records; }));
+  if (offers.length) deps.onCodexOffers?.(offers, refs);
+  return context;
 }
 
-function contextUnderBudget(event: DeliveryEvent, refs: string[], deps: HookDeps): string {
+function contextUnderBudget(event: DeliveryEvent, refs: string[], deps: HookDeps, capture: (offers: InboxRecord[]) => void): string {
   const { paths } = deps;
   const now = deps.now?.() ?? Date.now();
   const maxBytes = deps.maxBytes ?? MAX_CONTEXT_BYTES;
@@ -267,6 +272,7 @@ function contextUnderBudget(event: DeliveryEvent, refs: string[], deps: HookDeps
     return `Incomplete: the next message exceeds this bounded output; no offer receipt was issued. Run \`${cli} msg inbox --from ${deps.codexOwner} --receive ${waiting[0].messageId}\` for complete content. If tool output is truncated, do not ACK.`;
   }
   for (const record of received ? [...failures, ...notices.receipts] : failures) markNoticed(paths, record.messageId, now);
+  if (emitted) capture(emitted);
   const left = waiting.length - shownBlocks.length;
   const footer = left > 0 ? [`${left} more message(s) wait for the next turn.`] : [];
   return [intro, ...parts, ...shownBlocks, ...(shownBlocks.length && ackLine ? [ackLine] : []), ...footer].join("\n\n");

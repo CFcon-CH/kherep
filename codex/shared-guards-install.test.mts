@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { install } from "./install.mts";
 import { fixtureModelOptions } from "./lib/model-policy.fixture.mts";
 import { command, contextCommand } from "./lib/parity-config.mts";
+import { beforeRecall } from "./lib/kb-recall-projection.fixture.mts";
 import { InstallTransaction } from "./lib/install-transaction.mts";
 import { declareCopy } from "../bootstrap/coverage-copy-fixture.mts";
 
@@ -248,7 +249,7 @@ test("an upgrade over the .js projection replaces its block and removes the old 
   const first = install(options);
   // Historical context commands were unbound; remove the new workspace pair
   // before reconstructing the three shared guards' .js projection.
-  let previous = fs.readFileSync(first.targets.config, "utf8");
+  let previous = beforeRecall(fs.readFileSync(first.targets.config, "utf8"), options.nodePath, hookDir);
   const contextHook = path.join(path.dirname(hookDir), "kherep-maestro-context.mts");
   for (const prefix of ["", "& "]) {
     const bound = JSON.stringify(prefix + contextCommand(options.nodePath, contextHook, options.workspace));
