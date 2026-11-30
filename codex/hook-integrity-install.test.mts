@@ -119,11 +119,11 @@ test("2. a 0-byte lib imported by commit-guard is named with its importer and re
   assert.equal(run(ctx).stdout, "", "the next session start is silent again");
 });
 
-test("2b. a 0-byte lib the privacy guard loads through a computed require is restored", (t) => {
+test("2b. a 0-byte lib the shared Codex privacy policy loads through a computed require is restored", (t) => {
   const ctx = fixture(t);
   fs.writeFileSync(path.join(ctx.hookDir, "lib", "private-path-rules.mts"), "");
   const result = run(ctx);
-  assert.match(String(result.context), /lib\/private-path-rules\.mts \(imported by [^)]*codex-privacy-boundary-guard\.mts/);
+  assert.match(String(result.context), /lib\/private-path-rules\.mts \(imported by [^)]*privacy-boundary-policy\.mts/);
   assertRestored(ctx, result, "lib/private-path-rules.mts", "claude/hooks/lib/private-path-rules.mts");
 });
 
