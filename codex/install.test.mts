@@ -363,6 +363,10 @@ test("installs native Codex research hooks and every local dependency idempotent
     ["research-common.mts", "research-common.mts"],
     ["research-exec-parser.mts", "research-exec-parser.mts"],
     ["research-transcript.mts", "research-transcript.mts"],
+    ["kb-recall.mts", "kb-recall.mts"],
+    ["kb-recall-evidence.mts", "kb-recall-evidence.mts"],
+    ["kb-recall-dispatch.mts", "kb-recall-dispatch.mts"],
+    ["privacy-boundary-policy.mts", "privacy-boundary-policy.mts"],
   ]);
   for (const [target, source] of projected) {
     assert.equal(fs.readFileSync(path.join(hookDir, target), "utf8"),
