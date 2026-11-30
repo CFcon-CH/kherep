@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { loadExpected, selectedFiles, testCodexPatterns } from "./codex-run-guard.mts";
 
@@ -198,6 +199,63 @@ test("run passes a failing test status through and gives no verdict", (t) => {
   const result = cli(args);
   assert.equal(result.status, 1);
   assert.ok(!result.stdout.includes("codex-run-guard:"), result.stdout);
+});
+
+function timedRun(dir: string, tap: string, minTests = 1) {
+  // The fixture opts in through the internal runner. The CLI platform gate
+  // stays active and the coverage producer can run this fixture on Linux.
+  const script = `
+    const [guard, tap, repo, minTests] = process.argv.slice(1);
+    const { runGuard } = await import(guard);
+    process.exitCode = await runGuard(tap, {
+      repo, platform: "linux", patterns: ["a/*.test.mts"],
+      expected: { minTests: Number(minTests), skips: { linux: [] } },
+    }, true);
+  `;
+  return spawnSync(process.execPath, ["--input-type=module", "--eval", script, pathToFileURL(guard).href, tap, fs.realpathSync(dir), String(minTests)], {
+    encoding: "utf8", timeout: 20_000, env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir },
+  });
+}
+
+function assertTimedExit(result: ReturnType<typeof timedRun>, dir: string, code: number): void {
+  assert.doesNotMatch(result.stdout, /codex-worker-timing:/);
+  const diagnostics = result.stderr.split(/\r?\n/).filter(line => line.startsWith("codex-worker-timing:"));
+  assert.equal(diagnostics.length, 3, result.stderr);
+  const started = diagnostics[0].match(/^codex-worker-timing: start file=a\/one\.test\.mts pid=(\d+) ppid=(\d+)$/);
+  assert.ok(started, result.stderr);
+  assert.match(diagnostics[1], new RegExp(`^codex-worker-timing: exit file=a/one\\.test\\.mts pid=${started[1]} ppid=${started[2]} wall-ms=\\d+ cpu-ms=\\d+ code=${code}$`));
+  assert.equal(diagnostics[2], "codex-worker-timing: selected=1 started=1 exited=1 active=0 omitted=0");
+  assert.equal(result.stderr.includes(dir), false);
+  assert.ok(!fs.readdirSync(dir).some(name => name.startsWith("kherep-codex-worker-")));
+}
+
+test("timed run reports worker exit, refreshes TAP, and accepts a passing run", (t) => {
+  const { dir, tap } = passingRepo(t);
+  const result = timedRun(dir, tap);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /codex-run-guard: linux tests=1 skipped=0 todo=0 ok/);
+  assert.match(fs.readFileSync(tap, "utf8"), /# pass 1/);
+  assertTimedExit(result, dir, 0);
+});
+
+test("timed run passes a failing child status through and cleans up timings", (t) => {
+  const { dir, tap } = passingRepo(t);
+  fs.writeFileSync(path.join(dir, "a", "one.test.mts"),
+    'import { test } from "node:test";\ntest("one", () => { throw new Error("red"); });\n');
+  const result = timedRun(dir, tap);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /codex-run-guard:/);
+  assert.match(fs.readFileSync(tap, "utf8"), /# fail 1/);
+  assertTimedExit(result, dir, 1);
+});
+
+test("timed run applies the TAP guard after the worker exits successfully", (t) => {
+  const { dir, tap } = passingRepo(t);
+  const result = timedRun(dir, tap, 2);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.deepEqual(verdicts(result.stdout), ["C2 tests 1 below floor 2"]);
+  assert.match(fs.readFileSync(tap, "utf8"), /# fail 0/);
+  assertTimedExit(result, dir, 0);
 });
 
 test("run refuses an unknown platform before starting any test", (t) => {
