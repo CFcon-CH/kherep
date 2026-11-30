@@ -59,8 +59,9 @@ test("timing ignores wrong-parent and unselected records and bounds active detai
   const timing = prepareWorkerTiming(process.cwd(), files, line => lines.push(line));
   try {
     const save = (pid: number, file: string, ppid: number): void => {
-      fs.writeFileSync(path.join(timing.directory, pid + ".start.json"),
-        JSON.stringify({ file, pid, ppid, started: Date.now() - 1000 }));
+      const nonce = pid.toString(16).padStart(32, "0");
+      fs.writeFileSync(path.join(timing.directory, pid + "." + nonce + ".start.json"),
+        JSON.stringify({ file, pid, ppid, started: Date.now() - 1000, nonce }));
     };
     files.forEach((file, i) => save(i + 10, file, 3));
     save(24, "wrong-parent.test.mts", 4);
@@ -74,5 +75,45 @@ test("timing ignores wrong-parent and unselected records and bounds active detai
     assert.equal(lines.filter(line => line.includes("start ")).length, 14);
     timing.report(3, false);
     assert.equal(lines.filter(line => line.includes("start ")).length, 14);
+  } finally { timing.close(); }
+});
+
+test("timing records both workers when the operating system reuses a PID", () => {
+  const lines: string[] = [];
+  const files = ["first.test.mts", "second.test.mts"];
+  const timing = prepareWorkerTiming(process.cwd(), files, line => lines.push(line));
+  try {
+    const pid = 42, ppid = 24;
+    const started = Date.now() - 1000;
+    const first = { file: files[0], pid, ppid, started, nonce: "a".repeat(32) };
+    const second = { file: files[1], pid, ppid, started: started + 100, nonce: "b".repeat(32) };
+    const save = (phase: "start" | "exit", identity: typeof first, markerNonce = identity.nonce): void => {
+      const value = phase === "start" ? identity : { ...identity, wallMs: 25, cpuMs: 5, code: 0 };
+      fs.writeFileSync(path.join(timing.directory, identity.pid + "." + markerNonce + "." + phase + ".json"), JSON.stringify(value));
+    };
+    save("start", first);
+    save("exit", first);
+    timing.report(ppid, true);
+    assert.match(lines.at(-1) ?? "", /selected=2 started=1 exited=1 active=0/);
+
+    save("start", { ...second, pid: pid + 1, nonce: first.nonce });
+    timing.report(ppid, true);
+    assert.match(lines.at(-1) ?? "", /selected=2 started=1 exited=1 active=0/);
+
+    save("start", second);
+    save("exit", { ...second, nonce: "c".repeat(32) });
+    save("exit", second, "d".repeat(32));
+    save("exit", { ...second, started });
+    timing.report(ppid, true);
+    assert.match(lines.at(-1) ?? "", /selected=2 started=2 exited=1 active=1/);
+
+    save("exit", second);
+    timing.report(ppid, true);
+    assert.match(lines.at(-1) ?? "", /selected=2 started=2 exited=2 active=0/);
+    timing.report(ppid, false);
+    assert.equal(lines.filter(line => line.includes("start ")).length, 2);
+    assert.equal(lines.filter(line => line.includes("exit ")).length, 2);
+    assert.ok(!lines.join("\n").includes(first.nonce));
+    assert.ok(!lines.join("\n").includes(second.nonce));
   } finally { timing.close(); }
 });

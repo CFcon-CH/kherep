@@ -1,10 +1,11 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 export const WORKER_TIMING_ENV = "KHEREP_CODEX_TEST_TIMING";
 const TEST_FILE = /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.test\.mts$/;
-const RECORD_FILE = /^([1-9]\d{0,9})\.(start|exit)\.json$/;
+const RECORD_FILE = /^([1-9]\d{0,9})\.([a-f0-9]{32})\.(start|exit)\.json$/;
 const ACTIVE_LIMIT = 8;
 
 interface Start {
@@ -12,6 +13,7 @@ interface Start {
   pid: number;
   ppid: number;
   started: number;
+  nonce: string;
 }
 
 interface Exit extends Start {
@@ -34,12 +36,12 @@ export function workerTimingEnabled(target: string, host: string, githubActions:
 
 const nonnegativeInt = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 
-function readRecord(file: string, pid: number, parent: number, files: Set<string>): Start | Exit | null {
+function readRecord(file: string, pid: number, nonce: string, parent: number, files: Set<string>): Start | Exit | null {
   try {
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.size > 1024) return null;
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
-    return value && value.pid === pid && value.ppid === parent
+    return value && value.pid === pid && value.nonce === nonce && value.ppid === parent
       && nonnegativeInt(value.started) && files.has(value.file) ? value as Start | Exit : null;
   } catch { return null; }
 }
@@ -58,6 +60,7 @@ export function prepareWorkerTiming(repo: string, selection: string[], emit: (li
   }
   const starts = new Map<string, Start>();
   const exited = new Set<string>();
+  const nonces = new Set<string>();
   const consumed = new Set<string>();
   let readFailed = false;
   const report = (parentPid: number | undefined, heartbeat: boolean): void => {
@@ -71,18 +74,19 @@ export function prepareWorkerTiming(repo: string, selection: string[], emit: (li
     // Consume starts first even when both markers appeared between polls.
     for (const phase of ["start", "exit"] as const) for (const name of names) {
       const marker = RECORD_FILE.exec(name);
-      if (!marker || marker[2] !== phase || consumed.has(name)) continue;
-      const value = readRecord(path.join(directory, name), Number(marker[1]), parentPid, files);
+      if (!marker || marker[3] !== phase || consumed.has(name)) continue;
+      const value = readRecord(path.join(directory, name), Number(marker[1]), marker[2], parentPid, files);
       if (!value || exited.has(value.file)) continue;
       const identity = "file=" + value.file + " pid=" + value.pid + " ppid=" + value.ppid;
       if (phase === "start") {
-        if (starts.has(value.file)) continue;
+        if (starts.has(value.file) || nonces.has(value.nonce)) continue;
         starts.set(value.file, value);
+        nonces.add(value.nonce);
         consumed.add(name);
         emit("codex-worker-timing: start " + identity);
       } else {
         const start = starts.get(value.file);
-        if (!start || start.pid !== value.pid || start.started !== value.started
+        if (!start || start.pid !== value.pid || start.nonce !== value.nonce || start.started !== value.started
           || !("wallMs" in value) || !nonnegativeInt(value.wallMs) || !nonnegativeInt(value.cpuMs) || !nonnegativeInt(value.code)) continue;
         exited.add(value.file);
         consumed.add(name);
@@ -117,9 +121,11 @@ function recordWorker(): void {
 
     const started = Date.now();
     const monotonicStart = performance.now();
-    const identity: Start = { file, pid: process.pid, ppid: process.ppid, started };
+    // Windows can assign a PID again before the observer's next poll.
+    const nonce = randomBytes(16).toString("hex");
+    const identity: Start = { file, pid: process.pid, ppid: process.ppid, started, nonce };
     const save = (phase: "start" | "exit", value: Start | Exit): void => {
-      const marker = path.join(directory, process.pid + "." + phase + ".json");
+      const marker = path.join(directory, identity.pid + "." + nonce + "." + phase + ".json");
       fs.writeFileSync(marker + ".tmp", JSON.stringify(value), { flag: "wx", mode: 0o600 });
       fs.renameSync(marker + ".tmp", marker);
     };
