@@ -1,17 +1,17 @@
 // The broker side of the resident local ranker (issue #1028): find the one
-// worker of this host and user, or start it under the host-wide lock so that
-// exactly one starter wins while the others wait and then reuse it. A worker
-// that does not answer its ping is replaced under the same lock.
-import { readFile } from "node:fs/promises";
-
-import { call, channelOf, newToken, readToken, workerFile } from "./confluence-local-channel.mts";
+// worker of this host and user through its record, or start it under the
+// host-wide lock so that exactly one starter wins while the others wait and
+// then reuse it. A worker that does not answer its ping is replaced under the
+// same lock. A peer that cannot prove the worker's secret is never sent a query
+// and is never "replaced": the search fails closed with that reason.
+import { call, readRecord, UNTRUSTED, type WorkerRecord } from "./confluence-local-channel.mts";
 import { acquireLock, type LockDeps } from "./confluence-local-lock.mts";
 import type { Device } from "./confluence-local-manifest.mts";
 import { launchWorker } from "./confluence-local-worker.mts";
 
 export const PING_MS = 1_500;
-// A worker writes a heartbeat into worker.json; only a recently alive pid is
-// ever killed, so a pid the system has since reused is left alone.
+// The worker refreshes a heartbeat in worker.json; only a recently alive pid
+// is ever killed, so a pid the system has since reused is left alone.
 export const KILL_WINDOW_MS = 2 * 60_000;
 
 export interface WorkerDeps {
@@ -23,7 +23,7 @@ export interface WorkerDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-export interface Connection { channel: string; token: string; started: boolean; startMs: number }
+export interface Connection { record: WorkerRecord; started: boolean; startMs: number }
 export type Answer = { scores: number[]; device: Device; load_ms: number; model_ms: number } | { error: string; kind: string } | { late: string };
 
 function processAlive(pid: number): boolean {
@@ -35,13 +35,10 @@ function processAlive(pid: number): boolean {
   }
 }
 
-async function replaceStale(home: string, deps: WorkerDeps, now: number): Promise<void> {
-  const record = await readFile(workerFile(home), "utf8").then((t) => JSON.parse(t) as { pid?: unknown; beat?: unknown; startedAt?: unknown }, () => null);
-  const pid = typeof record?.pid === "number" ? record.pid : 0;
-  const beat = typeof record?.beat === "number" ? record.beat : typeof record?.startedAt === "number" ? record.startedAt : 0;
-  if (!pid || pid === process.pid || now - beat > KILL_WINDOW_MS || !(deps.alive ?? processAlive)(pid)) return;
+function replaceStale(record: WorkerRecord | null, deps: WorkerDeps, now: number): void {
+  if (!record || record.pid === process.pid || now - (record.beat || record.startedAt || 0) > KILL_WINDOW_MS || !(deps.alive ?? processAlive)(record.pid)) return;
   try {
-    (deps.kill ?? ((p: number) => process.kill(p)))(pid);
+    (deps.kill ?? ((pid: number) => process.kill(pid)))(record.pid);
   } catch { /* gone since the check */ }
 }
 
@@ -49,34 +46,36 @@ export async function connectWorker(home: string, device: Device, deadlineAt: nu
   beforeStart: () => string | null = () => null): Promise<Connection | { error: string } | { late: string }> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const channel = channelOf(home);
   const pingMs = deps.pingMs ?? PING_MS;
-  const ping = async (token?: string) => {
-    const key = token ?? await readToken(home);
-    if (!key) return "";
-    const answer = await call(channel, { token: key, op: "ping" }, Math.min(pingMs, Math.max(1, deadlineAt - now())));
-    return answer?.ok === true ? key : "";
+  const ping = async (): Promise<WorkerRecord | null | "untrusted"> => {
+    const record = await readRecord(home);
+    if (!record) return null;
+    const answer = await call(record, { op: "ping" }, Math.min(pingMs, Math.max(1, deadlineAt - now())));
+    return answer === "untrusted" ? answer : answer?.ok === true ? record : null;
   };
   const started = now();
   const warm = await ping();
-  if (warm) return { channel, token: warm, started: false, startMs: 0 };
+  if (warm === "untrusted") return { error: UNTRUSTED };
+  if (warm) return { record: warm, started: false, startMs: 0 };
   const lock = await acquireLock(home, deadlineAt, lockDeps);
   if ("error" in lock) return lock;
   try {
     // Another starter may have won while this one waited for the lock.
     const reused = await ping();
-    if (reused) return { channel, token: reused, started: false, startMs: 0 };
+    if (reused === "untrusted") return { error: UNTRUSTED };
+    if (reused) return { record: reused, started: false, startMs: 0 };
     const memory = beforeStart();
     if (memory) return { error: memory };
-    await replaceStale(home, deps, now());
-    const token = await newToken(home);
+    replaceStale(await readRecord(home), deps, now());
     try {
       await (deps.launch ?? launchWorker)(home, device);
     } catch {
       return { error: "the local ranker worker did not start" };
     }
     while (now() < deadlineAt) {
-      if (await ping(token)) return { channel, token, started: true, startMs: now() - started };
+      const fresh = await ping();
+      if (fresh === "untrusted") return { error: UNTRUSTED };
+      if (fresh) return { record: fresh, started: true, startMs: now() - started };
       await sleep(50);
     }
     return { late: "while the worker started" };
@@ -88,11 +87,11 @@ export async function connectWorker(home: string, device: Device, deadlineAt: nu
 // Ends a running worker (verify, bench and the judge load or need the GPU
 // themselves). True when a worker answered; false when none was running.
 export async function stopWorker(home: string): Promise<boolean> {
-  const token = await readToken(home);
-  if (!token) return false;
-  const answer = await call(channelOf(home), { token, op: "stop" }, PING_MS);
-  if (answer?.ok !== true) return false;
-  for (let i = 0; i < 100 && await call(channelOf(home), { token, op: "ping" }, 200); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  const record = await readRecord(home);
+  if (!record) return false;
+  const answer = await call(record, { op: "stop" }, PING_MS);
+  if (answer === "untrusted" || answer?.ok !== true) return false;
+  for (let i = 0; i < 100 && await call(record, { op: "ping" }, 200); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   return true;
 }
 
@@ -100,8 +99,8 @@ export async function stopWorker(home: string): Promise<boolean> {
 // worker; the next caller's ping finds it and replaces it.
 export async function rankOnWorker(connection: Connection, query: string, passages: string[], device: Device, deadlineAt: number,
   now: () => number = Date.now): Promise<Answer> {
-  const answer = await call(connection.channel, { token: connection.token, op: "rank", query, passages, device, deadlineAt },
-    Math.max(1, deadlineAt - now()) + 2_000);
+  const answer = await call(connection.record, { op: "rank", query, passages, device, deadlineAt }, Math.max(1, deadlineAt - now()) + 2_000);
+  if (answer === "untrusted") return { error: UNTRUSTED, kind: "worker" };
   if (!answer) return { error: "the local ranker worker did not answer", kind: "worker" };
   if (typeof answer.late === "string") return { late: answer.late };
   if (typeof answer.error === "string") return { error: answer.error, kind: String(answer.kind ?? "score") };
