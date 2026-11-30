@@ -70,8 +70,8 @@ export interface RenderOptions extends McpRenderOptions {
   // upgrade recognition only; omitAdaptedDirectGuards implies it.
   omitAdaptedIntentHook?: boolean;
   omitSelfAssignmentHook?: boolean;
-  // Exact versions predating Codex Auto Recall, for managed upgrade recognition only.
-  omitRecall?: boolean;
+  // Only the full current installer opts in. Historical renders keep their original bytes.
+  recallHooks?: boolean;
   // Legacy renders only: true was the combined macOS Stop hook, false was the
   // separate Windows observation Stop hook. Omitted means quiet observations.
   observationStopHook?: boolean;
@@ -181,7 +181,7 @@ export function atlassianDestructiveGuard(node: string, hookDir: string): HookSp
 
 export function renderHooks(options: RenderOptions, previousNative = false): string {
   const { contextHook, hookDir, node } = options;
-  const recall = Boolean(options.contextWorkspace) && !options.omitRecall;
+  const recall = options.recallHooks === true;
   const group = (event: string, matcher: string, hooks: HookSpec[]): string =>
     hookGroup(event, matcher, options.windowsHookCommands === false ? hooks : hooks.map(withWindowsCommand));
   const hook = (script: string, extra?: HookOptions): HookSpec => scriptHook(node, hookDir, script, extra);
@@ -401,30 +401,30 @@ export function render(options: RenderOptions): string {
 
 // Exact predecessor of the Atlassian destructive guard (issue #376).
 export function renderBeforeAtlassianDestructiveGuard(options: RenderOptions): string {
-  return render({ ...options, omitRecall: true, omitSelfAssignmentHook: true, omitAtlassianDestructiveGuard: true, omitShellDispatcher: true, omitAdaptedDirectGuards: true });
+  return render({ ...options, recallHooks: false, omitSelfAssignmentHook: true, omitAtlassianDestructiveGuard: true, omitShellDispatcher: true, omitAdaptedDirectGuards: true });
 }
 
 export function renderBeforeShellDispatcher(options: RenderOptions): string {
-  return render({ ...options, omitRecall: true, omitSelfAssignmentHook: true, omitShellDispatcher: true, omitAdaptedDirectGuards: true });
+  return render({ ...options, recallHooks: false, omitSelfAssignmentHook: true, omitShellDispatcher: true, omitAdaptedDirectGuards: true });
 }
 
 // Issue #507, part 4. Exact predecessor of the three adapted guards: the 3054123 render.
 export function renderBeforeAdaptedDirectGuards(options: RenderOptions): string {
-  return render({ ...options, omitRecall: true, omitSelfAssignmentHook: true, omitAdaptedDirectGuards: true });
+  return render({ ...options, recallHooks: false, omitSelfAssignmentHook: true, omitAdaptedDirectGuards: true });
 }
 
 // Issue #538. Exact predecessor of the adapted messaging intent entry: the c44f3e4 render.
 export function renderBeforeAdaptedIntentHook(options: RenderOptions): string {
-  return render({ ...options, omitRecall: true, omitSelfAssignmentHook: true, omitAdaptedIntentHook: true });
+  return render({ ...options, recallHooks: false, omitSelfAssignmentHook: true, omitAdaptedIntentHook: true });
 }
 
 export function renderBeforeSelfAssignment(options: RenderOptions): string {
-  return render({ ...options, omitRecall: true, omitSelfAssignmentHook: true });
+  return render({ ...options, recallHooks: false, omitSelfAssignmentHook: true });
 }
 
 // Exact predecessor of the busy-hint projection, which also predates the guard.
 export function renderBeforeBusyHint(options: RenderOptions): string {
-  return render({ ...options, omitRecall: true, omitSelfAssignmentHook: true, omitBusyHint: true, omitAtlassianDestructiveGuard: true, omitShellDispatcher: true, omitAdaptedDirectGuards: true });
+  return render({ ...options, recallHooks: false, omitSelfAssignmentHook: true, omitBusyHint: true, omitAtlassianDestructiveGuard: true, omitShellDispatcher: true, omitAdaptedDirectGuards: true });
 }
 
 // Exact predecessor of the dispatcher projection. Historical renderers below
@@ -436,12 +436,12 @@ export function renderBeforePostEditDispatcher(options: RenderOptions): string {
 // The previous-native, previous-nudges and JavaScript-era renders reproduce
 // blocks written before issue #68, so none of them carries a commandWindows form.
 function beforeWindowsCommands(options: RenderOptions): RenderOptions {
-  return { ...options, omitRecall: true, omitSelfAssignmentHook: true, windowsHookCommands: false, omitBusyHint: true, omitAtlassianDestructiveGuard: true, omitShellDispatcher: true,
+  return { ...options, recallHooks: false, omitSelfAssignmentHook: true, windowsHookCommands: false, omitBusyHint: true, omitAtlassianDestructiveGuard: true, omitShellDispatcher: true,
     omitAdaptedDirectGuards: true };
 }
 
 export function renderWithoutNativeHooks(options: RenderOptions): string {
-  return render({ ...options, omitRecall: true, omitSelfAssignmentHook: true, nativeHooks: undefined });
+  return render({ ...options, recallHooks: false, omitSelfAssignmentHook: true, nativeHooks: undefined });
 }
 export function renderPreviousNativeHooks(current: RenderOptions): string {
   const options = beforeWindowsCommands(current);

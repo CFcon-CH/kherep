@@ -23,6 +23,7 @@ import { fixtureModelOptions } from "./lib/model-policy.fixture.mts";
 import { prepareManagedConfig } from "./lib/config-preservation.mts";
 import type { Capabilities } from "./lib/contracts.mts";
 import { legacyForm } from "./lib/legacy-control-plane-form.mts";
+import { beforeRecall } from "./lib/kb-recall-projection.fixture.mts";
 import { OPTIONS as BLOCK_OPTIONS, REFUSAL } from "./lib/managed-block-split.fixture.mts";
 import { command, hookGroup, renderRegistryMcpServer } from "./lib/parity-config.mts";
 import { retiredCentralBrainRender } from "./lib/retired-central-brain.mts";
@@ -231,7 +232,7 @@ function withoutContextWorkspace(config: string): string {
 }
 
 function beforeAdaptedDirectGuards(config: string, hookDir: string): string {
-  config = withoutContextWorkspace(config);
+  config = withoutContextWorkspace(beforeRecall(config, process.execPath, hookDir));
   const adapter = path.join(hookDir, "codex-hook-adapter.mts");
   for (const [script, args] of [["atlassian-destructive-guard.mts", ["--runtime", "codex"]],
     ["codex-dispatch-contract-guard.mts", []], ["playwright-file-guard.mts", []]] as const) {
@@ -254,7 +255,7 @@ function intentCommands(codexHome: string, outbox: string): { adapted: string; d
 }
 
 function beforeAdaptedIntentHook(config: string, codexHome: string, outbox: string): string {
-  config = withoutContextWorkspace(config);
+  config = withoutContextWorkspace(beforeRecall(config, process.execPath, path.join(codexHome, "hooks", "kherep-maestro")));
   // The pre-adapter installer also predates the self-assignment matcher.
   config = config.replace("sessions|send|inbox|reply|status|assign_self)", "sessions|send|inbox|reply|status)");
   const { adapted, direct } = intentCommands(codexHome, outbox);
@@ -2147,16 +2148,16 @@ test("wires the control-plane delivery hook from the checkout and upgrades a blo
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const hookPath = path.resolve(here, "..", "modules", "control-plane", "node", "deliver-hook.mts");
   assert.ok(fs.existsSync(hookPath));
-  const group = (value: string) => {
+  const group = (value: string, promptTimeout = 10) => {
     const deliver = { command: value, commandWindows: `& ${value}` };
     return [hookGroup("SessionStart", "startup|resume|clear|compact", [deliver]),
-      hookGroup("UserPromptSubmit", "", [deliver]), hookGroup("Stop", "", [deliver])].join("\n\n");
+      hookGroup("UserPromptSubmit", "", [{ ...deliver, timeout: promptTimeout }]), hookGroup("Stop", "", [deliver])].join("\n\n");
   };
   const entry = path.join(installOptions.codexHome, "hooks", "kherep-maestro", "codex-control-plane-hook.mts");
   const groups = group(command(process.execPath, hookPath, "--runtime", "codex"));
   const result = install(installOptions);
   const config = fs.readFileSync(result.targets.config, "utf8");
-  assert.equal(occurrences(config, group(command(process.execPath, "--disable-warning=ExperimentalWarning", entry, "deliver", "--runtime", "codex"))), 1);
+  assert.equal(occurrences(config, group(command(process.execPath, "--disable-warning=ExperimentalWarning", entry, "deliver", "--runtime", "codex"), 18)), 1);
   assert.equal(occurrences(config, String.raw`codex-control-plane-hook.mts\" \"deliver\"`), 8);
   assert.equal(occurrences(config, "deliver-hook.mts"), 0);
   // Issue #325. The attribution hook beside it: a PreToolUse entry and a PostToolUse group.
@@ -2296,7 +2297,7 @@ test("T3b the wired dispatch-contract command keeps the guard's deny, notice and
   const config = fs.readFileSync(result.targets.config, "utf8");
   const group = config.split("[[hooks.PreToolUse]]").find((block) => block.startsWith('\nmatcher = "Agent|spawn_agent"\n'))!;
   const wired = JSON.parse(/^command = (".*")$/m.exec(group)![1]!) as string;
-  assert.match(wired, /codex-hook-adapter\.mts" ".*codex-dispatch-contract-guard\.mts" "pre"$/);
+  assert.match(wired, /codex-hook-adapter\.mts" ".*codex-dispatch-contract-guard\.mts" "pre" "--recall-dispatch"$/);
   // A proven integrity run first, so no re-check notice joins the guard's output.
   spawnSync(process.execPath, [path.join(result.targets.hookDir, "codex-hook-integrity.mts"), "--trigger", "fixture"],
     { input: "{}", encoding: "utf8", windowsHide: true, env: { ...process.env, CODEX_HOME: undefined } });
