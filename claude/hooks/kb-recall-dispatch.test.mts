@@ -98,6 +98,28 @@ test("fallback switch: no rewrite, a pending record the SubagentStart path deliv
   assert.equal(claimPending({ session_id: SESSION, agent_id: "agent-2", agent_type: "Explore" }, box.home), "");
 });
 
+test("the reader hold is released before the search, never for a skipped brief", async () => {
+  const order: string[] = [];
+  const deps = { env: box.env(), configPath: box.config, home: box.home, release: () => order.push("release"),
+    search: async () => { order.push("search"); return { outcome: "empty", backend: "twg", trace: null } as const; } };
+  const payload = (prompt: string, id: string) => ({ session_id: SESSION, cwd: box.cwd, tool_name: "Agent", tool_use_id: id, tool_input: toolInput(prompt) });
+  await dispatchRecall(payload(brief("order"), "toolu_order"), deps);
+  assert.deepEqual(order, ["release", "search"]);
+  await dispatchRecall(payload(`Read ${MARKER} of the host and summarise them in detail please.`, "toolu_private"), deps);
+  await dispatchRecall(payload("do it", "toolu_banal"), deps);
+  assert.deepEqual(order, ["release", "search"]);
+});
+
+test("through the hook runtime entry in reader mode: updatedInput passes unfiltered", () => {
+  const prompt = brief("entry");
+  const run = box.runEntry("kb-recall-dispatch.mts",
+    { session_id: SESSION, cwd: box.cwd, tool_name: "Agent", tool_use_id: "toolu_entry", tool_input: toolInput(prompt) },
+    { KB_RECALL_FAKE_SCRIPT: box.script(HITS) });
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout) as Out;
+  assert.equal(String(out.hookSpecificOutput.updatedInput!.prompt), `${prompt}\n\n${out.hookSpecificOutput.additionalContext}`);
+});
+
 test("the dispatch guard gives the same verdict with and without the appended block", () => {
   const block = "KB RECALL (backend=model:claude-code, hits=1):\n101 | evidence-verified | revision: decided: Hook order";
   const briefs = [

@@ -100,7 +100,15 @@ function runChild(args: string[], o: SearchOptions, platform: NodeJS.Platform): 
     const child = nodeSpawn(process.execPath, args, {
       env: o.env ?? process.env, windowsHide: true, detached: platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
     });
-    const timer = setTimeout(() => { killTree(child.pid, platform); finish({ code: null, timedOut: true, failed: false }); }, o.budgetMs);
+    // After the kill nothing of the child may keep this hook alive: a process that
+    // inherited a pipe end would otherwise hold the hook past its own deadline.
+    const timer = setTimeout(() => {
+      killTree(child.pid, platform);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      finish({ code: null, timedOut: true, failed: false });
+    }, o.budgetMs);
     child.stdout!.on("data", (chunk: Buffer) => { if (stdout.length < OUTPUT_CAP) stdout += chunk.toString("utf8"); });
     child.stderr!.on("data", (chunk: Buffer) => { if (stderr.length < OUTPUT_CAP) stderr += chunk.toString("utf8"); });
     child.on("error", () => finish({ code: null, timedOut: false, failed: true }));

@@ -93,4 +93,6 @@ test("only the first line of a UserPromptSubmit context counts", () => {
   assert.deepEqual(recallFirstLines(entries, 0), ["peer message"]);
   assert.equal(lastPromptIndex([toolResult]), -1);
   assert.equal(promptText([toolResult], -1), "");
+  assert.deepEqual(recallFirstLines([attachment("KB RECALL (backend=twg, hits=1):"), toolResult], -1), [],
+    "without a prompt entry no recall belongs to the turn");
 });

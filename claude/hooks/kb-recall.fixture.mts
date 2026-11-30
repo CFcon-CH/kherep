@@ -27,6 +27,8 @@ export interface Sandbox {
   starts: () => { pid: number; argv: string[] }[];
   log: () => Record<string, unknown>[];
   run: (hook: string, payload: unknown, extra?: Record<string, string>) => { status: number | null; stdout: string; stderr: string };
+  // The same, started as Claude Code starts it: node <home>/kherep/hook-runtime/entry.mts reader <home>/hooks/<hook>.
+  runEntry: (hook: string, payload: unknown, extra?: Record<string, string>) => { status: number | null; stdout: string; stderr: string };
   remove: () => void;
 }
 
@@ -35,6 +37,12 @@ export const hitLine = (id: string, title: string, evidence = "evidence-verified
 export const HIT_STDOUT = (lines: string[]): string => `${lines.join("\n")}\ntruncated: false\ncount: ${lines.length}\nstatus: hit\n`;
 export const EMPTY_STDOUT = "truncated: false\ncount: 0\nstatus: no match\n";
 export const TRACE = "semantic-trace\tbackend=model:claude-code\tcli=2.1.0\tmodel=haiku\tmodel_ms=12\tcandidates=4\tpool_ms=3\n";
+
+function spawnHook(args: string[], payload: unknown, env: Record<string, string>) {
+  const result = spawnSync(process.execPath, args,
+    { input: typeof payload === "string" ? payload : JSON.stringify(payload), encoding: "utf8", env, timeout: 60_000 });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
 
 export function sandbox(): Sandbox {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kb-recall-test-")));
@@ -69,10 +77,11 @@ export function sandbox(): Sandbox {
     root, home, workspace, cwd: path.join(workspace, "notes"), marker, config, script, env,
     starts: () => readJsonl(marker) as unknown as { pid: number; argv: string[] }[],
     log: () => readJsonl(path.join(home, ".cache", "kb-recall", `${SESSION}.jsonl`)),
-    run: (hook, payload, extra = {}) => {
-      const result = spawnSync(process.execPath, [path.join(home, "hooks", hook)],
-        { input: typeof payload === "string" ? payload : JSON.stringify(payload), encoding: "utf8", env: env(extra), timeout: 60_000 });
-      return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+    run: (hook, payload, extra = {}) => spawnHook([path.join(home, "hooks", hook)], payload, env(extra)),
+    runEntry: (hook, payload, extra = {}) => {
+      const runtime = path.join(home, "kherep", "hook-runtime");
+      if (!fs.existsSync(runtime)) copyTreeDeclared(path.join(HERE, "..", "kherep", "hook-runtime"), runtime);
+      return spawnHook([path.join(runtime, "entry.mts"), "reader", path.join(home, "hooks", hook)], payload, env(extra));
     },
     remove: () => fs.rmSync(root, { recursive: true, force: true }),
   };

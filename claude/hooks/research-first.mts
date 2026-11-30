@@ -76,8 +76,12 @@ export function promptContext(
   if (block.startsWith("KB RECALL: no matching page")) {
     return [block, `The knowledge space was searched for this prompt and holds no matching page, so no such page is claimed. ${COUNTS}`, ...graph].join("\n");
   }
-  if (block === PRIVACY_SKIPPED) {
+  if (recall.outcome === "skipped-privacy") {
     return [block, `Nothing from this prompt was sent to Atlassian or the model provider. A knowledge-space search, if one is made, uses only non-private terms: ${brainSearchCommand(workspace, configPath)}.`,
+      ...graph, COMPARE_OR_OPT_OUT].join("\n");
+  }
+  if (block === PRIVACY_SKIPPED) {
+    return [block, `The knowledge space was searched for this prompt, and every matching page title matched the privacy rules and was withheld. A further search, if one is made, uses only non-private terms: ${brainSearchCommand(workspace, configPath)}.`,
       ...graph, COMPARE_OR_OPT_OUT].join("\n");
   }
   return [block, `The automatic recall did not run, so the knowledge space is UNKNOWN for this prompt. Search it before answering: ${brainSearchCommand(workspace, configPath)}. Search terms follow the privacy classification. Exit 2 means unavailable (UNKNOWN), not no match.`,
