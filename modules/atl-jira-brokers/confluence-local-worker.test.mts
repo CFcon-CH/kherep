@@ -123,6 +123,27 @@ test("the handshake refuses a client without the secret and a worker without the
   }
 });
 
+test("a peer that drops or garbles the handshake does not end the worker", async (t) => {
+  const h = host(t);
+  await h.search("claude-code");
+  const record = (await readRecord(h.cache.home))!;
+  const pidBefore = (await call(record, { op: "ping" }, 2000) as Record<string, unknown>).pid;
+  const abuse = (act: (socket: net.Socket, lines: Lines) => Promise<void>) => new Promise<void>((resolve) => {
+    const socket = net.connect(record.channel);
+    socket.on("error", () => {});
+    socket.once("close", () => resolve());
+    socket.once("connect", () => { void act(socket, new Lines(socket)); });
+  });
+  await abuse(async (socket) => { socket.destroy(); });
+  await abuse(async (socket, lines) => { socket.write(JSON.stringify({ hello: "a".repeat(64) }) + "\n"); await lines.next(); socket.destroy(); });
+  await abuse(async (socket) => { socket.write("not json\n"); });
+  await pause(100);
+  const after = await call(record, { op: "ping" }, 2000) as Record<string, unknown>;
+  assert.equal(after.ok, true);
+  assert.equal(after.pid, pidBefore);
+  assert.equal(h.workers.exits(), 0);
+});
+
 test("a squatting server that lacks the secret receives no query and no passage, and the search fails closed", async (t) => {
   const h = host(t);
   await prepareRunDir(h.cache.home);
