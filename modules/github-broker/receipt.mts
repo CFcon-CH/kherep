@@ -5,12 +5,13 @@ import { exact, fail, GITHUB_OPERATIONS, ISSUE_OPERATIONS, nodeId, object, posit
 import type { Operation, Request, Runtime } from './contract.mts';
 import { protectedDirectory, readProtectedSync } from './key-access.mts';
 import { checkWindowsAccess } from './windows-access.mts';
+import { utcSecond } from './transport.mts';
 // Version 1 records an issue operation; version 2 a push, pull request or run
 // operation, with its kind and public targets (a merge adds the merge commit
 // `mergeSha` when GitHub answered; a branch deletion its `result`; Ready its checked acknowledgment). Neither holds a body or token.
 export type Receipt = {version:1|2; kind?:'push'|'pull'|'run'|'branch'; digest:string; operation:Operation; status:'pending'|'known'|'verified'; fieldHashes:Record<string,string>; issueNumber?:number; targetId?:number;
   branch?:string; sha?:string; prNumber?:number; runId?:number; attempt?:number; admittedAt?:number; mergeSha?:string; result?:'deleted'|'absent';
-  base?:string; nodeId?:string; readyConfirmed?:true};
+  base?:string; nodeId?:string; runCreatedAt?:string; readyConfirmed?:true};
 const KIND:Record<string,Receipt['kind']>={'branch.push':'push','pr.create':'pull','pr.update':'pull','pr.comment':'pull','run.rerun':'run','run.cancel':'run','pr.merge':'pull','branch.delete':'branch','pr.ready':'pull'};
 const hash = (value:unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export class ReceiptStore {
@@ -69,11 +70,12 @@ export class ReceiptStore {
         if (!(ISSUE_OPERATIONS as readonly string[]).includes(String(r.operation))) fail('receipt-invalid');
       } else {
         const common = ['version','kind','digest','operation','status','fieldHashes','targetId','branch','sha','prNumber'];
-        exact(r,[...common,...(r.operation==='pr.ready' ? ['base','nodeId','readyConfirmed'] : ['runId','attempt','admittedAt','mergeSha','result'])]);
+        exact(r,[...common,...(r.operation==='pr.ready' ? ['base','nodeId','runCreatedAt','readyConfirmed'] : ['runId','attempt','admittedAt','mergeSha','result'])]);
         if (r.version!==2 || !(GITHUB_OPERATIONS as readonly string[]).includes(String(r.operation)) || r.kind!==KIND[String(r.operation)]) fail('receipt-invalid');
         if (r.branch!==undefined && !refName(r.branch) || [r.sha,r.mergeSha].some(v=>v!==undefined && !SHA.test(String(v))) || [r.prNumber,r.runId,r.attempt,r.admittedAt].some(v=>v!==undefined && !positive(v))
           || r.result!==undefined && (r.kind!=='branch' || r.result!=='deleted' && r.result!=='absent')) fail('receipt-invalid');
-        if (r.operation==='pr.ready' && (!readyTargets(r as Receipt) || (r.status==='pending' ? r.readyConfirmed!==undefined : r.readyConfirmed!==true))) fail('receipt-invalid');
+        if (r.operation==='pr.ready' && (!readyTargets(r as Receipt) || r.runCreatedAt!==undefined && !utcSecond(r.runCreatedAt)
+          || (r.status==='pending' ? r.readyConfirmed!==undefined : r.readyConfirmed!==true))) fail('receipt-invalid');
       }
       if (!/^[a-f0-9]{64}$/.test(String(r.digest)) || !['pending','known','verified'].includes(String(r.status))) fail('receipt-invalid');
       const fields=object(r.fieldHashes);exact(fields,['title','body','labels','state','state_reason','base','head','draft']);

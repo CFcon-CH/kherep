@@ -47,7 +47,7 @@ and a token that carries anything else besides `metadata: read` is refused:
 | `branch.push`, `pr.merge`, `branch.delete` | `contents: write` |
 | `pr.create` | `pull_requests: write`, plus `issues: write` when labels are given |
 | `pr.update`, `pr.comment` | `pull_requests: write` |
-| `pr.ready` | `pull_requests: write`, `actions: read`, `checks: read` |
+| `pr.ready` | `pull_requests: write`, `actions: read`, `checks: read`, `statuses: read` |
 | `run.rerun`, `run.cancel` | `actions: write` |
 
 There is no auto-merge, force-push, tag push or `workflows` permission, and the
@@ -197,16 +197,21 @@ later `verify` settles it. Successful results of these operations name their
 `pr.ready` marks an open, unmerged draft ready for review at the exact SHA
 named in the request. The PR's head and base must belong to the same repository.
 The newest run for that head in the configured `pull_request` workflow must have
-completed successfully and explicitly identify this PR, head and base. The head
-commit must also have a successful GitHub check rollup with at least one context.
-Missing, ambiguous or non-green evidence blocks Ready before mutation.
+completed successfully and explicitly identify this PR, head and base. A manual or
+automatic base change at or after the run's original creation time makes the run
+stale, even if the PR returned to the original base without changing the head SHA.
+A rerun of that run retains its original creation time. The head commit must also
+have a successful GitHub check rollup with at least one context. The token can
+read both check runs and commit statuses. Missing, ambiguous or non-green
+evidence blocks Ready before mutation.
 
-The broker writes a pending receipt, rechecks the head and sends one Ready
-mutation. GitHub provides no atomic expected-head input. The broker verifies the
-returned target and head, then independently reads back the open non-draft PR
-at that same head. A lost or mismatched mutation acknowledgment leaves the
-receipt pending with `outcome-unknown` and the same operationId cannot write
-again. An acknowledged attempt that needs another readback can be checked
+The broker writes a pending receipt, then rechecks the head, rollup and base
+changes from the same original run time before sending one Ready mutation.
+GitHub provides no atomic expected-head input. The broker checks the returned
+target and head, then independently reads back the open non-draft PR at that
+same head. A failed recheck or a lost or mismatched mutation acknowledgment
+leaves the receipt pending with `outcome-unknown`. The same operationId cannot
+write again. An acknowledged attempt that needs another readback can be checked
 with `verify` or retried using the same operationId.
 
 `pr.merge` merges one pull request once, at the exact head the caller names, with
@@ -303,14 +308,19 @@ Transport fixes `https://api.github.com`, API version `2026-03-10`, ten requests
 redirects. It sends `DELETE` only to a `git/refs/heads/` branch ref, and reads a
 JSON array, with a bounded query string, only in an explicit list mode.
 Ready uses one fixed Actions list endpoint with up to three pages of 25 runs
-and two fixed GraphQL documents for the head check and mutation. Mutations never
-retry automatically. Errors expose fixed codes, never provider messages or paths.
+and two fixed documents on `POST /graphql`. The broker runs the same check
+document twice on the bound PR node. Its timeline asks for at most 25 manual or
+successful automatic base changes since one second before the original run.
+The broker requires a complete page and valid UTC timestamps. The other
+document sends the Ready mutation. Mutations never retry automatically. Errors
+expose fixed codes, never provider messages or paths.
 
 Version 1 receipts record issue operations; version 2 receipts add `kind`
 (`push`, `pull`, `run`, `branch`) and the public targets `branch`, `sha`, `prNumber`,
 `runId`, `attempt` and `admittedAt`, for `pr.merge` the merge commit `mergeSha`, and
-for `branch.delete` its `result`. A Ready receipt also binds the base ref and PR
-node ID and records a checked acknowledgment.
+for `branch.delete` its `result`. A Ready receipt also binds the base ref, PR
+node ID and original workflow run time and records a checked acknowledgment.
+Earlier acknowledged Ready receipts still support exact target readback.
 Durable receipts store payload/field hashes and necessary public target IDs, never
 bodies or secrets. An exclusive operation lock is never stolen based on age.
 Pending operations with unknown outcomes cannot replay. Known IDs survive

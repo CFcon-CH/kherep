@@ -17,7 +17,7 @@ flowchart LR
   route -->|mutation| target[Public repository and target preflight]
   route -->|verify| readback
   target --> intent[Durable write-ahead receipt]
-  intent --> write[One fixed issue, pull request, merge, branch delete or run operation]
+  intent --> write[One fixed issue, pull request, Ready, merge, branch delete or run operation]
   intent -->|branch.push| push[Fixed git push from a clean repository under the broker root, constructed environment, nonce in the git child only]
   push --> helper[Runtime credential helper: pending locked receipt under 120 s, one grant redeemed by the nonce]
   helper --> ctoken[Contents-write token to git's pipe only]
@@ -30,21 +30,34 @@ flowchart LR
 `broker.mts` runs one flow for every operation: policy, admission, key,
 authentication with the exact permission set from `operations.mts`, then the
 operation's handler for preflight, mutation, known IDs, readback and public IDs.
-`issues.mts`, `pulls.mts`, `merge.mts`, `branch-delete.mts`, `runs.mts` and `git-push.mts` are those handlers.
+`issues.mts`, `pulls.mts`, `ready.mts`, `merge.mts`, `branch-delete.mts`,
+`runs.mts` and `git-push.mts` are those handlers.
 `branch-delete.mts` reads the pull requests with the branch as head, those with it
 as base, the active rules, the saved `refs/pull/<n>/head` and, last, the branch;
 each refusal is `target-refused` with a fixed reason from `RefusalReason` in
 `contract.mts`. It marks the receipt known before its one `DELETE` of the branch
-ref and reads back the ref as absent. Its handler declares `requests: 12`, the
-only raise of the transport's default limit of ten; `transport.mts` admits
-`DELETE` for a `git/refs/heads/` path only and returns a JSON array as `items`
-only in its explicit list mode, the one mode that also accepts a query string.
+ref and reads back the ref as absent. Its handler declares `requests: 12`
+against the default limit of ten. `transport.mts` admits `DELETE` only for
+a `git/refs/heads/` path. It returns a JSON array as `items` in explicit
+list mode, and admits a separate fixed Actions list route for Ready.
 `merge.mts` checks the pull request once (open, unmerged, not a draft, default-branch
 base, same-repository head at the request SHA, `mergeable` true), marks the
 receipt known before its one `PUT .../pulls/{n}/merge`, so a lost answer is
 settled by readback and never by a second PUT, and reads back `merged` by the
 bot at the receipt SHA. It evaluates no checks, reviews or rulesets: GitHub's
 branch rules enforce them at merge time.
+`ready.mts` binds an open same-repository draft to its head and base, selects
+the latest matching run of the opted-in `pull_request` workflow and requires a
+successful run with an exact PR association. The operation's token reads both
+check runs and commit statuses. A fixed GraphQL query on the bound PR node
+checks the head rollup and reads up to 25 manual or successful automatic base
+changes since one second before the run was created. Incomplete timeline data
+and base changes at or after creation refuse admission. The pending receipt
+stores the original run time for the same GraphQL check immediately before the
+fixed Ready mutation. `transport.mts` admits only these two documents to
+`POST /graphql`, with exact variable shapes. The Ready handler allows up to
+13 requests, including authentication, the two checks and independent REST
+readback after the returned PR is verified.
 `git-push.mts` also owns the local preflight (local commit, fast-forward, default
 and `v*` branches, bot authorship of every new commit, no `.github/workflows`
 path) and the fixed push command, run by system Git from a fixed path with a fixed
@@ -69,7 +82,10 @@ child's environment alone) with the nonce it finds there, and writes the `conten
 token; the helper never sees the broker's.
 `contract.mts` owns strict input and fixed errors; `config.mts` selects canonical
 policy (schema 1 for issue operations, schema 2 for every operation and the
-allowed author bots) and validates runtime/repository scope, including a repository's optional `merge` method, without which `pr.merge` is `policy-invalid`, and its optional `moduleLabels`, which `broker.mts` enforces on `issue.create` before reading a key. `key-access.mts` composes the metadata-only `windows-access.mts` gate and refuses unsafe
+allowed author bots) and validates runtime/repository scope. The separate repository
+opt-ins are `merge.method` for `pr.merge` and `ready.workflowId` for `pr.ready`.
+An operation without its opt-in returns `policy-invalid`. `broker.mts` enforces
+optional `moduleLabels` on `issue.create` before reading a key. `key-access.mts` composes the metadata-only `windows-access.mts` gate and refuses unsafe
 selected files. The Windows gate's per-level decision is one PowerShell function inside the constant script, so tests can evaluate real descriptors. `auth.mts` signs, constrains installation authentication and validates the public bot numeric ID before mutation. Canonical policy is fixed under the OS-account home, independently of runtime homes and environment selectors.
 `transport.mts` alone constructs fixed GitHub requests. `issues.mts` projects
 payloads and checks targets, fields and bot authors. `receipt.mts` owns atomic

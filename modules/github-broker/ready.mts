@@ -4,7 +4,7 @@ import type { Context, Handler } from './operations.mts';
 import { pull } from './pulls.mts';
 import { readyTargets } from './receipt.mts';
 import type { ReadyTarget } from './receipt.mts';
-import { ABSENT, READY_CHECK_QUERY, READY_MUTATION, READY_RUN_PAGE, READY_RUN_PAGES } from './transport.mts';
+import { ABSENT, READY_CHECK_QUERY, READY_MUTATION, READY_RUN_PAGE, READY_RUN_PAGES, READY_TIMELINE_PAGE, utcSecond } from './transport.mts';
 
 type Data = Record<string,unknown>;
 const data = (v:unknown):Data => v && typeof v === 'object' && !Array.isArray(v) ? v as Data : {};
@@ -68,8 +68,25 @@ function bindRun(c:Context, run:Data, target:ReadyTarget):void {
     || base.ref !== target.base || head.ref !== target.branch || head.sha !== target.sha) refuse('workflow-unbound');
 }
 
-async function checkHead(c:Context, target:ReadyTarget):Promise<void> {
-  const response = await c.http('POST','/graphql',c.token,{query:READY_CHECK_QUERY,variables:{pullRequestId:target.nodeId}})
+function checkBaseHistory(value:unknown, runCreatedAt:string):void {
+  const {nodes,pageInfo} = data(value);
+  if (!Array.isArray(nodes) || nodes.length > READY_TIMELINE_PAGE || data(pageInfo).hasNextPage !== false) return refuse('unexpected-answer');
+  const ids = new Set<string>();
+  let stale = false;
+  for (const event of nodes) {
+    const {__typename,id,createdAt} = data(event);
+    if (__typename !== 'BaseRefChangedEvent' && __typename !== 'AutomaticBaseChangeSucceededEvent') refuse('unexpected-answer');
+    if (!nodeId(id) || ids.has(id) || !utcSecond(createdAt)) return refuse('unexpected-answer');
+    ids.add(id);
+    if (createdAt >= runCreatedAt) stale = true;
+  }
+  if (stale) refuse('workflow-unbound');
+}
+
+async function checkHead(c:Context, target:ReadyTarget, runCreatedAt:string):Promise<void> {
+  // Include the original run's whole second even when GitHub's since filter is exclusive.
+  const since = new Date(Date.parse(runCreatedAt) - 1000).toISOString().replace('.000Z','Z');
+  const response = await c.http('POST','/graphql',c.token,{query:READY_CHECK_QUERY,variables:{pullRequestId:target.nodeId,since}})
     .catch(() => refuse('unexpected-answer'));
   if (Object.hasOwn(response,'errors')) refuse('unexpected-answer');
   const item = data(data(response.data).node);
@@ -81,6 +98,7 @@ async function checkHead(c:Context, target:ReadyTarget):Promise<void> {
   const commit = data(data(commits[0]).commit), rollup = data(commit.statusCheckRollup);
   if (commit.oid !== target.sha) refuse('head-moved');
   if (rollup.state !== 'SUCCESS' || !positive(data(rollup.contexts).totalCount)) refuse('checks-not-green');
+  checkBaseHistory(item.timelineItems,runCreatedAt);
 }
 
 export const readyHandler:Handler = {
@@ -102,14 +120,16 @@ export const readyHandler:Handler = {
     const run = await latestRun(c,workflowId,target);
     bindRun(c,run,target);
     if (run.status !== 'completed' || run.conclusion !== 'success') refuse('workflow-not-green');
-    await checkHead(c,target);
-    return target;
+    const runCreatedAt = run.created_at;
+    if (!utcSecond(runCreatedAt)) return refuse('workflow-incomplete');
+    await checkHead(c,target,runCreatedAt);
+    return {...target,runCreatedAt};
   },
   async mutate(c, receipt) {
-    if (!readyTargets(receipt)) fail('outcome-unknown');
-    // Read the head again after the durable write-ahead receipt, immediately
-    // before the only mutation. The preflight check provides specific refusals.
-    await checkHead(c,receipt);
+    if (!readyTargets(receipt) || !utcSecond(receipt.runCreatedAt)) fail('outcome-unknown');
+    // Read the head and retarget history again after the durable write-ahead receipt,
+    // immediately before the only mutation. Preflight provides specific refusals.
+    await checkHead(c,receipt,receipt.runCreatedAt);
     const clientMutationId = c.request.operationId;
     const response = await c.http('POST','/graphql',c.token,{query:READY_MUTATION,variables:{pullRequestId:receipt.nodeId,clientMutationId}});
     const payload = data(data(response.data).markPullRequestReadyForReview);
