@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { TextDecoder } from "node:util";
 import { evaluate } from "./privacy-boundary-policy.mts";
 
 import { codexConfigPath, workspaceFor } from "./research-common.mts";
