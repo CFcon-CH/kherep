@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import { cacheHome, modelDir, runtimeDir, type ApprovalRecord } from "../confluence-local-cache.mts";
 import { gpuDeviceFor, LOCAL_PIN, manifestId, PIN_GATE_MS, runtimeBuilt, type Device, type LocalManifest } from "../confluence-local-manifest.mts";
 import { loadRuntime } from "../confluence-local-scorer.mts";
+import { stopWorker } from "../confluence-local-client.mts";
 import { benchChild, benchHost, spawnRun, type SpawnRun } from "./bench.mts";
 import { downloadPinned, installRuntime, urlOf, type FetchLike, type RunNpm } from "./fetch.mts";
 import { loadProbe, verifyHost } from "./probe.mts";
@@ -38,6 +39,7 @@ export interface CliDeps {
   npm?: RunNpm;
   spawnRun?: SpawnRun;
   probeFile?: string;
+  stopWorker?: (home: string) => Promise<boolean>;
 }
 
 const sha = async (file: string) => createHash("sha256").update(await readFile(file)).digest("hex");
@@ -112,6 +114,8 @@ export async function verify(deps: CliDeps = {}): Promise<number> {
   const approved = await approvedHome(deps);
   if (!approved) return (log("the local ranker is not approved for this pin; run approve first."), 2);
   const { home, manifest } = approved;
+  // One model per host: a resident worker is ended before this step loads its own.
+  if (await (deps.stopWorker ?? stopWorker)(home)) log("stopped the running local ranker worker");
   const probe = loadProbe(deps.probeFile);
   if (!probe.reference) {
     await writeRecord(home, "devices.json", { schema: 1, manifest: manifestId(manifest), reference: "missing", tokens: "missing", devices: {} });
@@ -133,6 +137,8 @@ export async function bench(deps: CliDeps & { runs?: number } = {}): Promise<num
   const approved = await approvedHome(deps);
   if (!approved) return (log("the local ranker is not approved for this pin; run approve first."), 2);
   const { home, manifest } = approved;
+  // One model per host: a resident worker is ended before this step loads its own.
+  if (await (deps.stopWorker ?? stopWorker)(home)) log("stopped the running local ranker worker");
   const platform = deps.platform ?? process.platform;
   const devices = devicesFor(platform, deps.arch ?? process.arch);
   const record = await benchHost(devices, deps.runs ?? 5, deps.spawnRun ?? spawnRun(runtimeDir(home, manifest), modelDir(home, manifest)),

@@ -13,7 +13,7 @@ import { recall, type BrokerResult } from "./kb-recall.mts";
 const QUERY = "How does the synthetic dispatch queue verify owner delivery?";
 const LOCAL = "semantic-trace\tbackend=local\tstatus=hit";
 const LOCAL_RANK = "semantic-trace\tbackend=local\tmodel=bge-reranker-v2-m3\tmodel_sha256=f009aa6c6cf2\tengine=ort-1.31.1"
-  + "\tdevice=dml\tfallback=none\tcandidates=40\tpool_ms=310\tload_ms=4200\tmodel_ms=900";
+  + "\tdevice=dml\tfallback=none\tworker=started\tcandidates=40\tpool_ms=310\tload_ms=4200\tmodel_ms=900";
 const TERRA_RANK = "semantic-trace\tbackend=model:codex\tmodel=gpt-6.1-terra\tcandidates=40\tpool_ms=1\tmodel_ms=2\tinput_tokens=3\toutput_tokens=4";
 const HIT = JSON.stringify({ status: "hit", count: 1, truncated: false,
   hits: [{ id: "1234", title: "A synthetic queue", evidence: "evidence-confirmed", url: "https://wiki.example.test/wiki/spaces/KB/pages/1234" }] });
@@ -59,6 +59,8 @@ const crossed: [string, string, string][] = [
   ["two local ranking lines", "local", LOCAL_RANK + "\n" + LOCAL_RANK + "\n" + LOCAL],
   ["a local summary under model", "model", "semantic-trace\tbackend=local\tstatus=hit"],
   ["a local ranking line with an unknown device", "local", LOCAL_RANK.replace("device=dml", "device=cuda") + "\n" + LOCAL],
+  ["a local ranking line with an unknown worker state", "local", LOCAL_RANK.replace("worker=started", "worker=other") + "\n" + LOCAL],
+  ["a local ranking line without the worker field", "local", LOCAL_RANK.replace("\tworker=started", "") + "\n" + LOCAL],
   ["a local ranking line with an unknown fallback", "local", LOCAL_RANK.replace("fallback=none", "fallback=other") + "\n" + LOCAL],
 ];
 

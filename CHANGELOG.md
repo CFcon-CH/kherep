@@ -18,8 +18,11 @@ increments the minor version; every other release increments the patch version.
   fetched only by the interactive `local-ranker/cli.mts approve` into a per-user
   cache, installed from a committed lockfile with `--ignore-scripts`, and
   sha256-pinned. GPU first (DirectML, CoreML), CPU fallback, deterministic
-  rounding and tie-breaks, a host-wide lock, a memory check, and one fail-closed
-  reason per failure. Both recall hooks accept `local`; in recall a CPU-only host
+  rounding and tie-breaks, a memory check, and one fail-closed reason per
+  failure. One resident worker per host and user holds the model for both
+  runtimes over a token-checked local socket or named pipe (no TCP). It is
+  started under a host-wide lock by exactly one broker, queues requests, and
+  exits after 10 idle minutes (`KHEREP_LOCAL_WORKER_IDLE_MS`). Both recall hooks accept `local`; in recall a CPU-only host
   fails fast. `verify`, `bench` and a local judge harness run on the host (#1028).
 - Claude recalls the knowledge space automatically (#1031). `research-first`
   runs one broker search for every relevant prompt in the workspace, and the

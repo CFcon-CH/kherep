@@ -332,6 +332,12 @@ cmp_file "project/tools/confluence-local-scorer.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-local-scorer.mts" "$WS/tools/confluence-local-scorer.mts"
 cmp_file "project/tools/confluence-semantic-local.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-semantic-local.mts" "$WS/tools/confluence-semantic-local.mts"
+cmp_file "project/tools/confluence-local-channel.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-local-channel.mts" "$WS/tools/confluence-local-channel.mts"
+cmp_file "project/tools/confluence-local-client.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-local-client.mts" "$WS/tools/confluence-local-client.mts"
+cmp_file "project/tools/confluence-local-worker.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-local-worker.mts" "$WS/tools/confluence-local-worker.mts"
 # Issue #302. The Jira set is optional, but presence decides: the flag adds it,
 # and a host that has any of its files is compared like a flagged one, so a stale
 # broker cannot hide behind a missing flag. Only these exact names count, never

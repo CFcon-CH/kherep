@@ -11,7 +11,7 @@ import test from "node:test";
 import { shape } from "./local-ranker/fixture-shape.mts";
 import { adapt, criteria, MapError, score, type JudgeMap } from "./local-ranker/judge-data.mts";
 import { judge, parseArgs, RUBRIC } from "./local-ranker/judge.mts";
-import { fakeCache } from "./local-ranker.fixture.mts";
+import { fakeCache, inProcessWorkers } from "./local-ranker.fixture.mts";
 
 const SECRET = "synthetic secret query text";
 const FILES = {
@@ -64,10 +64,10 @@ test("judge ranks every query and releases the ranker before the first judgment;
   const events: string[] = [];
   const result = await judge({ map: path.join(dir, "map.json"), files, runner: "unused", backend: "win", work: path.join(dir, "work"), repeat: 3 }, {
     env: { KHEREP_LOCAL_RANKER_HOME: cache.home }, manifest: cache.manifest, platform: "win32", arch: "x64",
-    create: async ({ device }) => {
+    worker: { launch: inProcessWorkers(cache.manifest, async ({ device }) => {
       events.push(`load ${device}`);
       return { score: async (_q, passage) => (passage.includes("relevant") ? 2 : 0), release: async () => { events.push(`release ${device}`); } };
-    },
+    }).launch },
     runJudge: async (input) => {
       events.push("judge");
       return { verdict: readFileSync(input, "utf8").includes("relevant"), model: "synthetic-judge" };

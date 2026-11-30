@@ -10,7 +10,7 @@ import test from "node:test";
 import { LOCAL_RANKING, RECALL_SUMMARY } from "../../codex/hooks/kb-recall-evidence.mts";
 import { runCli } from "./atl-confluence.mts";
 import type { ConfluenceContext } from "./confluence-session.mts";
-import { fakeCache, fakeScorer } from "./local-ranker.fixture.mts";
+import { fakeCache, fakeScorer, inProcessWorkers } from "./local-ranker.fixture.mts";
 
 const SITE = "https://wiki.example.invalid";
 const SPACE = { id: "10", key: "SYNTH", name: "Synthetic" };
@@ -40,10 +40,12 @@ test("Codex recall format accepts backend=local and traces one ranking line plus
     },
   };
   const scorer = fakeScorer();
+  const workers = inProcessWorkers(cache.manifest, scorer.create);
+  t.after(workers.closeAll);
   const output: string[] = [];
   const errors: string[] = [];
   const semanticIO = { platform: "win32", trace: (line: string) => errors.push(line),
-    localRanker: { manifest: cache.manifest, home: cache.home, arch: "x64", createScorer: scorer.create, freemem: () => 16 * 1024 ** 3,
+    localRanker: { manifest: cache.manifest, home: cache.home, arch: "x64", worker: { launch: workers.launch }, freemem: () => 16 * 1024 ** 3,
       start: Date.now() } };
   const code = await runCli(["search", "--space", SPACE.key, "--query", "synthetic violet flowers", "--format", "recall"],
     { ...context, semanticIO, log: (line) => output.push(line), logError: (line) => errors.push(line) });
