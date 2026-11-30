@@ -128,7 +128,11 @@ test("an upgrade from direct guard entries leaves each guard in one dispatcher e
     for (const command of wiring) assert.match(command, /^node "[^"]+\/kherep\/hook-runtime\/entry\.mts" pretool "[^"]+\/hooks\/guard-dispatch\.mts" /,
       `${guard} runs through the runtime and the dispatcher`);
   }
-  assert.equal(commands.length, 7, `one dispatcher entry per group: ${JSON.stringify(commands)}`);
+  // Issue #1031: the Agent|Task group also runs the reader kb-recall-dispatch, no guard and no dispatcher.
+  const dispatchers = commands.filter((command) => / pretool "/.test(command));
+  assert.equal(dispatchers.length, 7, `one dispatcher entry per group: ${JSON.stringify(dispatchers)}`);
+  assert.deepEqual(commands.filter((command) => !dispatchers.includes(command)).map((command) => command.replace(/^.* reader "[^"]*\/hooks\//, "")),
+    ['kb-recall-dispatch.mts"']);
   const unwired = lines.filter((line) => line.startsWith("hooks: unwire PreToolUse "));
   assert.equal(unwired.length, guards.length, lines.join("\n"));
   for (const line of unwired) assert.match(line, /\(managed under PreToolUse via hooks\/guard-dispatch\.mts\)$/);
