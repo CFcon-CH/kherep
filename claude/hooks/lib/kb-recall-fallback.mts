@@ -11,8 +11,10 @@
 // Agent calls; the record's ts is written after the search). Parallel dispatches
 // of one type therefore get one block each. That the harness starts them in the
 // order their PreToolUse hooks started is UNKNOWN: two briefs of one type whose
-// hooks overlap can swap blocks. A claim is an exclusive-create marker file per
-// tool_use_id, so two subagents starting at once never take the same record.
+// hooks overlap can swap blocks, and a record whose dispatch never starts (a
+// guard or auto-mode deny) goes to the next start of its type. A claim is an
+// exclusive-create marker file per tool_use_id, so two subagents starting at
+// once never take the same record.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
