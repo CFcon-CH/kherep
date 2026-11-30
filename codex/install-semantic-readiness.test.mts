@@ -50,7 +50,7 @@ test("native Windows Codex projection warns once for an absent or unusable app s
 
   const missing = await project();
   assert.equal(missing.length, 1);
-  assert.match(missing[0], /node modules\/atl-jira-brokers\/confluence-luna-cli\.mts consent/);
+  assert.match(missing[0], /node modules\/atl-jira-brokers\/confluence-codex-cli\.mts consent/);
   assert.match(missing[0], /configured knowledge space.*query.*titles.*excerpts/);
   assert.ok(fs.existsSync(path.join(workspace, "tools", "atl-confluence.mts")));
   assert.equal((await project("model")).length, 1);

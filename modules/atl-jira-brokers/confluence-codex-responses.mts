@@ -1,66 +1,66 @@
-import { checkLunaHttp, LunaError, lunaFetch, record, safeLunaCode, verifyLunaCatalog, withLunaDeadline } from "./confluence-luna-http.mts";
-import { acceptLunaMetadata, hasDuplicateKeys, observeLifecycleId, requireBoundResponseId, type LunaStreamIdentity } from "./confluence-luna-metadata.mts";
+import { checkCodexHttp, CodexTransportError, codexFetch, record, safeCodexCode, verifyCodexCatalog, withCodexDeadline } from "./confluence-codex-http.mts";
+import { acceptCodexMetadata, hasDuplicateKeys, observeLifecycleId, requireBoundResponseId, type CodexStreamIdentity } from "./confluence-codex-metadata.mts";
 
 export const LUNA_MODEL = "gpt-6-luna";
 export const TERRA_MODEL = "gpt-6.1-terra";
-export type LunaModel = typeof LUNA_MODEL | typeof TERRA_MODEL;
-export const isLunaModel = (model: unknown): model is LunaModel => model === LUNA_MODEL || model === TERRA_MODEL;
-export const LUNA_RESOURCE = "https://api.openai.com/v1";
+export type CodexTransportModel = typeof LUNA_MODEL | typeof TERRA_MODEL;
+export const isCodexTransportModel = (model: unknown): model is CodexTransportModel => model === LUNA_MODEL || model === TERRA_MODEL;
+export const CODEX_RESPONSES_RESOURCE = "https://api.openai.com/v1";
 const MAX_BODY = 64 * 1024;
 const MAX_STREAM = 512 * 1024;
 const MAX_ANSWER = 8 * 1024;
 
-export interface LunaTransport {
+export interface CodexResponsesTransport {
   accessToken: (signal: AbortSignal) => Promise<string>;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }
 
-export function lunaRequest(content: string, instruction?: string, model: LunaModel = LUNA_MODEL): string {
-  if (!isLunaModel(model)) throw new LunaError("Luna inference: unsupported model");
+export function codexResponsesRequest(content: string, instruction?: string, model: CodexTransportModel = LUNA_MODEL): string {
+  if (!isCodexTransportModel(model)) throw new CodexTransportError("Codex inference: unsupported model");
   const input = instruction ? [{ role: "developer", content: instruction }, { role: "user", content }]
     : [{ role: "user", content }];
   return JSON.stringify({ model, input, store: false, stream: true });
 }
 
-export interface LunaCompletion {
+export interface CodexCompletion {
   text: string;
-  model: LunaModel;
+  model: CodexTransportModel;
   inputTokens: number | null;
   outputTokens: number | null;
 }
-type LunaResponse = LunaCompletion & { streamType: "event-stream" | "headerless-event-stream"; reasoningParts: number };
+type CodexResponsesResult = CodexCompletion & { streamType: "event-stream" | "headerless-event-stream"; reasoningParts: number };
 
 const number = (value: unknown): number | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
 function readOutputText(raw: unknown): string | undefined {
   const part = record(raw);
-  if (part.type === "refusal") throw new LunaError("Luna inference: refusal");
+  if (part.type === "refusal") throw new CodexTransportError("Codex inference: refusal");
   return part.type === "output_text" && typeof part.text === "string" ? part.text : undefined;
 }
 
-function complete(event: Record<string, unknown>, identity: LunaStreamIdentity, model: LunaModel): LunaCompletion {
+function complete(event: Record<string, unknown>, identity: CodexStreamIdentity, model: CodexTransportModel): CodexCompletion {
   const response = record(event.response);
   requireBoundResponseId(identity, response.id);
   if (response.status !== "completed" || (response.error !== undefined && response.error !== null)
     || (response.incomplete_details !== undefined && response.incomplete_details !== null)) {
-    throw new LunaError("Luna inference: invalid completion status");
+    throw new CodexTransportError("Codex inference: invalid completion status");
   }
-  if (response.model !== model) throw new LunaError("Luna inference: unexpected response model");
-  if (!Array.isArray(response.output)) throw new LunaError("Luna inference: missing completed output");
+  if (response.model !== model) throw new CodexTransportError("Codex inference: unexpected response model");
+  if (!Array.isArray(response.output)) throw new CodexTransportError("Codex inference: missing completed output");
   let text: string | undefined;
   for (const raw of response.output) {
     const output = record(raw);
     if (output.type === "reasoning") continue;
     if (output.type !== "message" || output.role !== "assistant" || output.status !== "completed"
       || !Array.isArray(output.content) || output.content.length !== 1 || text !== undefined) {
-      throw new LunaError("Luna inference: unsupported output");
+      throw new CodexTransportError("Codex inference: unsupported output");
     }
     text = readOutputText(output.content[0]);
-    if (text === undefined) throw new LunaError("Luna inference: unsupported output");
+    if (text === undefined) throw new CodexTransportError("Codex inference: unsupported output");
   }
-  if (!text || Buffer.byteLength(text) > MAX_ANSWER) throw new LunaError("Luna inference: invalid output size");
+  if (!text || Buffer.byteLength(text) > MAX_ANSWER) throw new CodexTransportError("Codex inference: invalid output size");
   const usage = record(response.usage);
   return { text, model, inputTokens: number(usage.input_tokens), outputTokens: number(usage.output_tokens) };
 }
@@ -99,34 +99,34 @@ function permittedItem(item: Record<string, unknown>): boolean {
     && item.content.every((part) => readOutputText(part) !== undefined));
 }
 
-function responseEvent(data: string[], name: string, ordinal: number, identity: LunaStreamIdentity, model: LunaModel): LunaCompletion | "reasoning-part" | undefined {
+function responseEvent(data: string[], name: string, ordinal: number, identity: CodexStreamIdentity, model: CodexTransportModel): CodexCompletion | "reasoning-part" | undefined {
   const payload = data.join("\n");
   let event: Record<string, unknown>;
   try {
     event = record(JSON.parse(payload));
   } catch {
-    throw new LunaError("Luna inference: malformed stream event");
+    throw new CodexTransportError("Codex inference: malformed stream event");
   }
   const type = event.type;
   if (typeof type !== "string" || (name && name !== type) || hasDuplicateKeys(payload)) {
-    throw new LunaError("Luna inference: malformed stream event");
+    throw new CodexTransportError("Codex inference: malformed stream event");
   }
   if (type === "response.completed") return complete(event, identity, model);
   if (type === "response.failed" || type === "response.incomplete" || type === "error") {
-    throw new LunaError(`Luna inference: ${type}${safeLunaCode(event.code ?? record(record(event.response).error).code)}`);
+    throw new CodexTransportError(`Codex inference: ${type}${safeCodexCode(event.code ?? record(record(event.response).error).code)}`);
   }
-  if (type.startsWith("response.refusal.")) throw new LunaError("Luna inference: refusal");
+  if (type.startsWith("response.refusal.")) throw new CodexTransportError("Codex inference: refusal");
   if (LIFECYCLE_EVENTS.has(type)) {
     const { id, output, model: echoedModel } = record(event.response);
-    if (echoedModel !== undefined && echoedModel !== model) throw new LunaError("Luna inference: unexpected response model");
+    if (echoedModel !== undefined && echoedModel !== model) throw new CodexTransportError("Codex inference: unexpected response model");
     observeLifecycleId(identity, id);
     if (output !== undefined && (!Array.isArray(output) || output.some((item) => !permittedItem(record(item))))) {
-      throw new LunaError(`Luna inference: unsupported lifecycle output (event=${type}, ordinal=${ordinal})`);
+      throw new CodexTransportError(`Codex inference: unsupported lifecycle output (event=${type}, ordinal=${ordinal})`);
     }
     return;
   }
   if (NONTERMINAL.has(type)) return;
-  if (type === "response.metadata" && acceptLunaMetadata(event, model, identity)) return;
+  if (type === "response.metadata" && acceptCodexMetadata(event, model, identity)) return;
   let detail = "", label = type.startsWith("response.") ? "response-extension" : "unknown";
   if (ITEM_EVENTS.has(type)) {
     const item = record(event.item);
@@ -135,7 +135,7 @@ function responseEvent(data: string[], name: string, ordinal: number, identity: 
     detail = shapeDiagnostic("item", item, ITEM_TYPES);
   } else if (PART_EVENTS.has(type)) {
     const part = record(event.part);
-    if (part.type === "refusal") throw new LunaError("Luna inference: refusal");
+    if (part.type === "refusal") throw new CodexTransportError("Codex inference: refusal");
     if (part.type === "output_text") return;
     if (part.type === "reasoning_text" && typeof part.text === "string") return "reasoning-part";
     label = type;
@@ -143,7 +143,7 @@ function responseEvent(data: string[], name: string, ordinal: number, identity: 
   } else if (KNOWN_UNSUPPORTED.has(type)) {
     label = type;
   }
-  throw new LunaError(`Luna inference: unsupported output event (event=${label}, ordinal=${ordinal}${detail})`);
+  throw new CodexTransportError(`Codex inference: unsupported output event (event=${label}, ordinal=${ordinal}${detail})`);
 }
 
 function streamType(response: Response): "event-stream" | "missing" | "json" | "html" | "other" {
@@ -155,16 +155,16 @@ function streamType(response: Response): "event-stream" | "missing" | "json" | "
   return "other";
 }
 
-async function readCompletion(response: Response, signal: AbortSignal, model: LunaModel): Promise<LunaResponse> {
+async function readCompletion(response: Response, signal: AbortSignal, model: CodexTransportModel): Promise<CodexResponsesResult> {
   const echoedModel = response.headers.get("openai-model");
   if (echoedModel !== null && echoedModel !== model) {
     void response.body?.cancel().catch(() => {});
-    throw new LunaError("Luna inference: unexpected response model");
+    throw new CodexTransportError("Codex inference: unexpected response model");
   }
   const type = streamType(response);
   if ((type !== "event-stream" && type !== "missing") || !response.body) {
     void response.body?.cancel().catch(() => {});
-    throw new LunaError(`Luna inference: expected an event stream (HTTP ${response.status}, content-type=${type}, body=${response.body ? "present" : "absent"})`);
+    throw new CodexTransportError(`Codex inference: expected an event stream (HTTP ${response.status}, content-type=${type}, body=${response.body ? "present" : "absent"})`);
   }
   const reader = response.body.getReader();
   const abort = () => { void reader.cancel().catch(() => {}); };
@@ -173,7 +173,7 @@ async function readCompletion(response: Response, signal: AbortSignal, model: Lu
   let pending = "", name = "";
   let lines: string[] = [], size = 0, skipLf = false;
   let ordinal = 0, reasoningParts = 0;
-  const identity: LunaStreamIdentity = {};
+  const identity: CodexStreamIdentity = {};
   try {
     while (true) {
       signal.throwIfAborted();
@@ -181,7 +181,7 @@ async function readCompletion(response: Response, signal: AbortSignal, model: Lu
       signal.throwIfAborted();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > MAX_STREAM) throw new LunaError("Luna inference: stream size limit");
+      if (size > MAX_STREAM) throw new CodexTransportError("Codex inference: stream size limit");
       let chunk = decoder.decode(part.value, { stream: true });
       if (!chunk) continue;
       if (skipLf && chunk[0] === "\n") chunk = chunk.slice(1);
@@ -209,14 +209,14 @@ async function readCompletion(response: Response, signal: AbortSignal, model: Lu
       pending += chunk.slice(offset);
     }
     decoder.decode();
-    throw new LunaError("Luna inference: stream ended before completion");
+    throw new CodexTransportError("Codex inference: stream ended before completion");
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof LunaError) throw error;
+    if (error instanceof CodexTransportError) throw error;
     if (error instanceof TypeError && (error as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
-      throw new LunaError("Luna inference: malformed stream encoding");
+      throw new CodexTransportError("Codex inference: malformed stream encoding");
     }
-    throw new LunaError("Luna inference: stream interrupted");
+    throw new CodexTransportError("Codex inference: stream interrupted");
   } finally {
     signal.removeEventListener("abort", abort);
     abort();
@@ -224,27 +224,27 @@ async function readCompletion(response: Response, signal: AbortSignal, model: Lu
   }
 }
 
-export async function inferLuna(body: string, transport: LunaTransport): Promise<LunaResponse> {
-  if (Buffer.byteLength(body) > MAX_BODY) throw new LunaError("Luna inference: request size limit");
+export async function inferCodexResponses(body: string, transport: CodexResponsesTransport): Promise<CodexResponsesResult> {
+  if (Buffer.byteLength(body) > MAX_BODY) throw new CodexTransportError("Codex inference: request size limit");
   let payload: Record<string, unknown>;
-  try { payload = record(JSON.parse(body)); } catch { throw new LunaError("Luna inference: invalid request"); }
+  try { payload = record(JSON.parse(body)); } catch { throw new CodexTransportError("Codex inference: invalid request"); }
   const { model, input } = payload;
-  if (!isLunaModel(model)) throw new LunaError("Luna inference: unsupported model");
+  if (!isCodexTransportModel(model)) throw new CodexTransportError("Codex inference: unsupported model");
   const content = Array.isArray(input) ? record(input.at(-1)).content : undefined;
   const instruction = Array.isArray(input) && input.length === 2 ? record(input[0]).content : undefined;
   if (typeof content !== "string" || (instruction !== undefined && typeof instruction !== "string")
-    || body !== lunaRequest(content, instruction, model)) throw new LunaError("Luna inference: invalid request");
+    || body !== codexResponsesRequest(content, instruction, model)) throw new CodexTransportError("Codex inference: invalid request");
   const fetcher = transport.fetch ?? fetch;
-  return withLunaDeadline(transport.timeoutMs ?? 44_000, "Luna request timed out", async (signal) => {
+  return withCodexDeadline(transport.timeoutMs ?? 44_000, "Codex request timed out", async (signal) => {
     const token = await transport.accessToken(signal);
     signal.throwIfAborted();
     const headers = { authorization: `Bearer ${token}` };
-    await verifyLunaCatalog(fetcher, `${LUNA_RESOURCE}/models`, model, headers, signal);
+    await verifyCodexCatalog(fetcher, `${CODEX_RESPONSES_RESOURCE}/models`, model, headers, signal);
     signal.throwIfAborted();
-    const response = await lunaFetch(fetcher, `${LUNA_RESOURCE}/responses`, {
+    const response = await codexFetch(fetcher, `${CODEX_RESPONSES_RESOURCE}/responses`, {
       method: "POST", headers: { ...headers, accept: "text/event-stream", "content-type": "application/json" }, body, signal,
-    }, "Luna inference");
-    await checkLunaHttp(response, "Luna inference");
+    }, "Codex inference");
+    await checkCodexHttp(response, "Codex inference");
     return readCompletion(response, signal, model);
   });
 }

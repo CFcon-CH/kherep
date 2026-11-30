@@ -14,6 +14,7 @@ import { preserveExternalPostToolPositions } from './lib/post-tool-trust-positio
 import { acquireSelectionLock, ANCHOR_REFUSAL, homeFile, MODEL_SELECTION_FILES, modelSelectionTarget, readOptional, verifyAnchoredState } from './lib/model-selection-anchor.mts';
 import { modelSelectionGit, ModelSelectionRefusal, type ModelSelectionGit } from './lib/model-selection-git.mts';
 import { planObserverOverlay, type ObserverOverlayPlan } from './lib/model-selection-observer.mts';
+import { foldedSha256, readRetiredWorkspaceEntries } from './lib/retired-workspace.mts';
 const START = '# >>> Kherep Codex Maestro >>>', END = '# <<< Kherep Codex Maestro <<<';
 const HOOKS: Record<string, string> = {
     'obs-result-check.mts': 'codex-obs-result-check.mts', 'kherep-maestro-context.mts': '../kherep-maestro-context.mts',
@@ -69,11 +70,34 @@ function legacyObserver(home: string, source: (relative: string) => string, know
         throw new Error('observation-agent-drift');
     return { agentFile, newAgent, capabilities };
 }
+// Full install keeps edited retirements in place. This scoped updater must
+// refuse broker drift before changing either the installed broker or home.
+function verifiedRetiredTransport(repo: string, workspace: string): string[] {
+    const tools = path.join(workspace, 'tools');
+    const toolsStat = fs.lstatSync(tools, { throwIfNoEntry: false });
+    if (!toolsStat) return [];
+    if (!toolsStat.isDirectory()) throw new Error('observation-broker-drift');
+    const retired = readRetiredWorkspaceEntries(path.join(repo, 'bootstrap', 'manifest', 'retired.txt'));
+    const targets: string[] = [];
+    for (const { relative, hashes } of retired) {
+        if (!/^tools\/confluence-luna-(?:auth|http|macos(?:-native|-pipe)?|metadata|platform|responses|windows)\.mts$/.test(relative)) continue;
+        const target = path.join(workspace, relative);
+        const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+        if (!stat) continue;
+        if (!stat.isFile() || !hashes.includes(foldedSha256(target))) throw new Error('observation-broker-drift');
+        targets.push(target);
+    }
+    if (targets.length && fs.lstatSync(path.join(tools, '_deprecated'), { throwIfNoEntry: false })?.isDirectory() === false)
+        throw new Error('observation-broker-drift');
+    return targets;
+}
+
 function prepareObservationPublisher(options: ObservationInstallOptions) {
     const home = path.resolve(options.codexHome), workspace = path.resolve(options.workspace);
     const repo = path.resolve(options.repoRoot ?? path.join(import.meta.dirname, '..'));
     if (!path.isAbsolute(options.codexHome) || !path.isAbsolute(options.workspace))
         throw new Error('observation-explicit-targets-required');
+    verifiedRetiredTransport(repo, workspace);
     const predecessor = JSON.parse(read(path.join(repo, 'codex', 'parity', 'observation-predecessor.json'))) as Record<string, string>;
     const headerPredecessor = JSON.parse(read(path.join(repo, 'codex', 'parity', 'observation-header-predecessor.json'))) as Record<string, string>;
     const lookupPredecessor = JSON.parse(read(path.join(repo, 'codex', 'parity', 'observation-lookup-predecessor.json'))) as Record<string, string>;
@@ -100,6 +124,8 @@ function prepareObservationPublisher(options: ObservationInstallOptions) {
     const terraPredecessor = JSON.parse(read(path.join(repo, 'codex', 'parity', 'observation-terra-predecessor.json'))) as { sha256: Record<string, string> };
     // Exact Windows Terra preview closure before the macOS Keychain adapter.
     const terraMacosPredecessor = JSON.parse(read(path.join(repo, 'codex', 'parity', 'observation-terra-macos-predecessor.json'))) as { sha256: Record<string, string> };
+    // Only the same-name broker files need a frozen pre-rename digest. Renamed modules copy to new paths.
+    const codexTransportPredecessor = JSON.parse(read(path.join(repo, 'codex', 'parity', 'observation-codex-transport-predecessor.json'))) as { sha256: Record<string, string> };
     const source = (relative: string) => read(path.join(repo, relative));
     const configFile = path.join(home, 'config.toml'), beforeConfig = read(configFile);
     const start = beforeConfig.indexOf(START), end = beforeConfig.indexOf(END);
@@ -186,7 +212,7 @@ function prepareObservationPublisher(options: ObservationInstallOptions) {
         if (fs.existsSync(file) && read(file) !== source(relative) && read(file) !== predecessor[relative] && read(file) !== lookupPredecessor[relative]
             && read(file) !== headerPredecessor[relative] && read(file) !== prosePredecessor[relative] && read(file) !== scopedPredecessor[relative] && read(file) !== handbackPredecessor[relative]
             && read(file) !== linkingPredecessor[relative] && read(file) !== promotionPredecessor[relative] && read(file) !== reasonsPredecessor[relative]
-            && read(file) !== semanticPredecessor[relative] && ![terraPredecessor.sha256[relative], terraMacosPredecessor.sha256[relative]]
+            && read(file) !== semanticPredecessor[relative] && ![terraPredecessor.sha256[relative], terraMacosPredecessor.sha256[relative], codexTransportPredecessor.sha256[relative]]
                 .includes(observationHash(fs.readFileSync(file))))
             throw new Error('observation-broker-drift');
     }
@@ -250,6 +276,7 @@ export function installObservationPublisher(options: ObservationInstallOptions) 
         for (const [file, text] of changes)
             homeTx.writeFile(file, text);
         copyObservationBroker(repo, workspace, workspaceTx);
+        for (const retired of verifiedRetiredTransport(repo, workspace)) workspaceTx.park(retired);
         const manifest = copyObservationSnapshot(repo, home, homeTx);
         const brokerHashes = Object.fromEntries(observationFiles(repo).map(name => [name, observationHash(read(path.join(repo, 'modules', 'atl-jira-brokers', name)))]));
         const hashes = Object.fromEntries([...changes].map(([file, text]) => [path.relative(home, file), observationHash(text)]));

@@ -1,4 +1,4 @@
-import { macosLunaStore } from "../modules/atl-jira-brokers/confluence-luna-macos.mts";
+import { macosCodexStore } from "../modules/atl-jira-brokers/confluence-codex-macos.mts";
 
 const scratchKeychain = "terra-scratch.keychain-db";
 
@@ -102,7 +102,7 @@ int main(int argc, const char *argv[]) {
 // helper when its disposable Node parent is killed.
 if (process.send) {
   const [file, directory] = process.argv.slice(2);
-  await macosLunaStore({ file, args: ["scratch-barrier-v1", directory] }).transaction(async tx => {
+  await macosCodexStore({ file, args: ["scratch-barrier-v1", directory] }).transaction(async tx => {
     const state = await tx.load() as { credential: { refreshToken: string } };
     state.credential.refreshToken = "after-parent-crash";
     await tx.save(state);

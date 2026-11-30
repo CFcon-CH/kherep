@@ -233,6 +233,9 @@ increments the minor version; every other release increments the patch version.
 
 ### Changed
 
+- The Codex Confluence transport and source consent/probe CLI use names independent
+  of the ranking model (#1042). Existing app grants remain usable.
+
 - `research-stop` on Claude counts a recall that `research-first` delivered
   into the turn (hits or a verified empty, read from the transcript) as the
   knowledge-space lookup. With the recall on, the opt-out
