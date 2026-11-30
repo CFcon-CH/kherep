@@ -116,6 +116,12 @@ test("installs the Mac-compatible projection without replacing user state", asyn
     "confluence-observation-validate.mts",
     "confluence-revision-staleness.mts",
     "confluence-revision-staleness-git.mts",
+    "confluence-local-manifest.mts",
+    "confluence-local-cache.mts",
+    "confluence-local-lock.mts",
+    "confluence-local-encode.mts",
+    "confluence-local-scorer.mts",
+    "confluence-semantic-local.mts",
 
     "confluence-session.mts",
   ]) {
@@ -645,6 +651,12 @@ test("default install projects observation delivery without optional Jira toolin
     "confluence-observation-validate.mts",
     "confluence-revision-staleness.mts",
     "confluence-revision-staleness-git.mts",
+    "confluence-local-manifest.mts",
+    "confluence-local-cache.mts",
+    "confluence-local-lock.mts",
+    "confluence-local-encode.mts",
+    "confluence-local-scorer.mts",
+    "confluence-semantic-local.mts",
 
     "confluence-session.mts",
     "confluence-related.mts",

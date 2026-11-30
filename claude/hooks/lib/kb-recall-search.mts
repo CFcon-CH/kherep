@@ -98,7 +98,8 @@ function runChild(args: string[], o: SearchOptions, platform: NodeJS.Platform): 
       resolve({ ...run, stdout, stderr });
     };
     const child = nodeSpawn(process.execPath, args, {
-      env: o.env ?? process.env, windowsHide: true, detached: platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
+      // The marker gives the local backend its recall deadline (issue #1028).
+      env: { ...(o.env ?? process.env), KHEREP_SEMANTIC_CONTEXT: "recall" }, windowsHide: true, detached: platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
     });
     // After the kill nothing of the child may keep this hook alive: a process that
     // inherited a pipe end would otherwise hold the hook past its own deadline.

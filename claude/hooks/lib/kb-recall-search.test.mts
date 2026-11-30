@@ -32,6 +32,18 @@ test("hits: exit 0, status hit and hit lines; the backend comes from the trace; 
   assert.deepEqual(start[0]!.argv, ["search", "--space", "KB", "--query", QUERY, "--limit", "5"]);
 });
 
+test("issue #1028: a local trace labels the block backend=local, and the broker gets the recall marker", async () => {
+  const before = box.starts().length;
+  const local = "semantic-trace\tbackend=local\tmodel=bge-reranker-v2-m3\tmodel_sha256=f009aa6c6cf2\tengine=ort-1.31.1\tdevice=dml"
+    + "\tfallback=none\tcandidates=4\tpool_ms=3\tload_ms=4000\tmodel_ms=800\n";
+  const result = await search({ stdout: HIT_STDOUT([hitLine("101", "Hook order")]), stderr: local, exit: 0 });
+  assert.equal(result.outcome === "hits" && result.backend, "local");
+  assert.equal(box.starts().slice(before)[0]!.context, "recall");
+  const gpu = await search({ stdout: "status: unavailable\n", exit: 2,
+    stderr: "semantic search did not run: local backend needs a GPU within the recall budget\n" });
+  assert.equal(gpu.outcome === "unavailable" && gpu.reason, "semantic search did not run: local backend needs a GPU within the recall budget");
+});
+
 test("verified empty needs exit 1 and status no match; without a trace the backend is twg", async () => {
   assert.deepEqual(await search({ stdout: EMPTY_STDOUT, exit: 1 }), { outcome: "empty", backend: "twg", trace: null });
 });
