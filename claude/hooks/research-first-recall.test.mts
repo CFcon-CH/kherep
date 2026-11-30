@@ -75,10 +75,30 @@ test("privacy: skipped, nothing spawned, the skip is logged without the prompt",
 test("privacy-dropped titles: every hit dropped renders skipped, one kept renders hits=1", () => {
   const all = prompt(PROMPT, { stdout: HIT_STDOUT([hitLine("201", `${MARKER} inventory`)]), stderr: TRACE, exit: 0 });
   assert.equal(all.context.split("\n")[0], "KB RECALL skipped: privacy");
+  assert.match(all.context.split("\n")[1]!, /^The knowledge space was searched for this prompt, and every matching page title .* was withheld/);
+  assert.doesNotMatch(all.context, /Nothing from this prompt was sent/, "the search ran, so the query did leave the host");
   assert.equal(box.log().at(-1)!.dropped, 1);
   const part = prompt(PROMPT, { stdout: HIT_STDOUT([hitLine("201", MARKER), hitLine("202", "Hook order")]), stderr: TRACE, exit: 0 });
   assert.deepEqual(part.context.split("\n").slice(0, 2), ["KB RECALL (backend=model:claude-code, hits=1):", "202 | evidence-verified | Hook order"]);
   assert.doesNotMatch(part.context, new RegExp(MARKER));
+});
+
+test("the reader hold is released before the search, never for a banal or private prompt", async () => {
+  const order: string[] = [];
+  const deps = { env: box.env(), configPath: box.config, home: box.home, release: () => order.push("release"),
+    search: async () => { order.push("search"); return { outcome: "empty", backend: "twg", trace: null } as const; } };
+  await recallContext({ session_id: SESSION, cwd: box.cwd, prompt: PROMPT }, deps);
+  assert.deepEqual(order, ["release", "search"]);
+  await recallContext({ session_id: SESSION, cwd: box.cwd, prompt: "weiter" }, deps);
+  await recallContext({ session_id: SESSION, cwd: box.cwd, prompt: `Look into ${MARKER} for the host today, please now` }, deps);
+  assert.deepEqual(order, ["release", "search"]);
+});
+
+test("through the hook runtime entry in reader mode: admitted, released, searched, printed", () => {
+  const run = box.runEntry("research-first.mts", { session_id: SESSION, cwd: box.cwd, prompt: PROMPT },
+    { KB_RECALL_FAKE_SCRIPT: box.script({ stdout: EMPTY_STDOUT, exit: 1 }) });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal((JSON.parse(run.stdout) as Out).hookSpecificOutput.additionalContext.split("\n")[0], "KB RECALL: no matching page (backend=twg)");
 });
 
 test("banal prompts: silent, no search, no log line", () => {

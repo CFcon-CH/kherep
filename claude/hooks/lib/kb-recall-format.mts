@@ -105,7 +105,9 @@ export function renderBlock(result: RecallResult): string {
 // to asking for a manual search.
 export function recallFirstLines(entries: TranscriptEntry[], from: number): string[] {
   const lines: string[] = [];
-  for (const entry of entries.slice(Math.max(0, from + 1))) {
+  // No prompt entry: nothing belongs to this turn, so no recall counts.
+  if (from < 0) return lines;
+  for (const entry of entries.slice(from + 1)) {
     const attachment = entry && entry.type === "attachment" ? entry.attachment as Record<string, unknown> | undefined : undefined;
     if (!attachment || attachment.type !== "hook_additional_context" || attachment.hookEvent !== "UserPromptSubmit") continue;
     const content = Array.isArray(attachment.content) ? attachment.content : [attachment.content];

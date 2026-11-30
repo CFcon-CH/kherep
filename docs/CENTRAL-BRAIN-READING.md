@@ -49,6 +49,8 @@ On Claude the hooks search the space without being asked. `research-first` runs 
 - The query is at most 600 cleaned characters of the prompt. It leaves the host to Atlassian and the model provider, and it appears in the local process list as the broker's argument.
 - Nothing private is searched. The privacy predicate is the one the dispatch guard uses, and it is a keyword list: private text it does not match leaves the host, exactly as a manual search would.
 - Each search or skip writes one line to `<claude-home>/.cache/kb-recall/<session>.jsonl`. The line holds the outcome, the page ids, the backend, the raw semantic-trace line, and the query's sha256 and length; it never holds prompt text. Compare its `trace` with the block header to check a delivery.
+- The recall cannot recurse. Its one guard is the broker's ranking child, `claude -p --safe-mode`, which loads no hooks, so that child never starts a recall of its own.
+- A search that reaches its budget is killed. On macOS and Linux the broker starts its ranking child in its own process group, so that child can keep running until its own 45 s limit (accepted, lead decision 7).
 - `KHEREP_RECALL=off` switches the recall off. The hooks then print the plain instruction to research, and `research-stop` accepts the opt-out for every prompt again.
 
 ## Writing
