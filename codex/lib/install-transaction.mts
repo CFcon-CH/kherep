@@ -146,19 +146,20 @@ export class InstallTransaction {
 
   // Restores in reverse order; targets named in `last` (the model-selection
   // anchor) are restored after everything else. Returns the relative paths left
-  // in place because a concurrent writer changed them after this transaction.
-  rollback(options: { last?: readonly string[] } = {}): string[] {
+  // in place when the caller rejects a path or the transaction no longer owns it.
+  rollback(options: { last?: readonly string[]; canRestore?: (target: string, backup: string | undefined) => boolean } = {}): string[] {
     const last = new Set((options.last ?? []).map((target) => path.resolve(target)));
     const ordered = [...this.entries.values()].reverse();
     const conflicts: string[] = [];
     for (const entry of [...ordered.filter((row) => !last.has(row.target)), ...ordered.filter((row) => last.has(row.target))]) {
-      if (this.owned.has(entry.target) && fileHash(entry.target) !== this.owned.get(entry.target)) {
+      const backup = entry.existed ? path.join(this.backupRoot, entry.relative) : undefined;
+      if (options.canRestore?.(entry.target, backup) === false
+        || (this.owned.has(entry.target) && fileHash(entry.target) !== this.owned.get(entry.target))) {
         conflicts.push(entry.relative);
         continue;
       }
       if (fs.existsSync(entry.target)) fs.rmSync(entry.target, { force: true, recursive: true });
-      if (entry.existed) {
-        const backup = path.join(this.backupRoot, entry.relative);
+      if (backup) {
         fs.mkdirSync(path.dirname(entry.target), { recursive: true });
         const stat = fs.statSync(backup);
         fs.cpSync(backup, entry.target, { recursive: stat.isDirectory() });

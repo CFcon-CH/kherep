@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { sha256, type AnchoredState } from "./model-selection-anchor.mts";
+import { homeFile, sha256, type AnchoredState } from "./model-selection-anchor.mts";
 import type { InstallSelection } from "./model-selection-install.mts";
 import { dispatchModelSelection } from "./model-resolution-receipt.mts";
 import { record, type ModelEffort } from "./model-policy.mts";
@@ -14,17 +14,38 @@ export const PARITY = "orchestra/parity-receipt.json";
 export const CONFIG = "config.toml";
 const DOCUMENT_LIMIT = 1_048_576;
 
-// Never follow a link at a managed target. Check parent directories separately
-// before the anchored reader or the transaction can reach a target through one.
-export function assertRegular(target: string, directory = false, optional = false): void {
+// The caller chooses and canonicalizes the home independently of the artifact.
+// Visit every existing parent in order, so lstat never walks through a link.
+export function assertRegular(home: string, relative: string, directory = false, optional = false): boolean {
+  const target = path.resolve(home, relative);
+  const prefix = home.endsWith(path.sep) ? home : home + path.sep;
+  if (!path.isAbsolute(home) || path.isAbsolute(relative) || !target.startsWith(prefix)
+    || homeFile(home, relative, "codex-start-target-not-regular") !== target
+    || path.relative(home, fs.realpathSync.native(home))) refuseStart("target-not-regular");
+
+  let parent = home;
+  for (const part of relative.split("/").slice(0, -1)) {
+    parent = path.join(parent, part);
+    if (!parent.startsWith(prefix)) refuseStart("target-not-regular");
+    const stat = fs.lstatSync(parent, { throwIfNoEntry: false });
+    if (!stat && optional) return false;
+    if (!stat?.isDirectory() || path.relative(parent, fs.realpathSync.native(parent))) refuseStart("target-not-regular");
+  }
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (!stat && optional) return;
-  if (!stat || (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)) refuseStart("target-not-regular");
+  if (!stat && optional) return false;
+  if (!stat || (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)
+    || path.relative(target, fs.realpathSync.native(target))) refuseStart("target-not-regular");
   if (!directory && stat.size > DOCUMENT_LIMIT) refuseStart("target-unreadable");
+  return true;
 }
 
-export function readManagedText(file: string): string {
-  assertRegular(file);
+export function readManagedText(home: string, relative: string): string;
+export function readManagedText(home: string, relative: string, optional: true): string | undefined;
+export function readManagedText(home: string, relative: string, optional = false): string | undefined {
+  const file = path.resolve(home, relative);
+  const prefix = home.endsWith(path.sep) ? home : home + path.sep;
+  if (!file.startsWith(prefix)) refuseStart("target-not-regular");
+  if (!assertRegular(home, relative, false, optional)) return undefined;
   const bytes = fs.readFileSync(file);
   const text = bytes.toString("utf8");
   if (bytes.length > DOCUMENT_LIMIT || !Buffer.from(text, "utf8").equals(bytes)) refuseStart("target-unreadable");

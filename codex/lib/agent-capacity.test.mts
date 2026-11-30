@@ -135,11 +135,13 @@ test("read-only capacity verifies version and floors, accepts higher values and 
   assert.deepEqual(fs.readFileSync(receipt), before);
   fs.writeFileSync(receipt, JSON.stringify({ schemaVersion: 1, advisorCapacity: { status: "opted-out" } }));
   assert.deepEqual(checkAdvisorCapacity(home), { status: "opted-out" });
+  assert.equal(advisorCapacityOptedOut(link), true);
 });
 
 test("implicit opt-out lookup refuses an unreadable or malformed existing receipt", (t) => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kherep-capacity-intent-")));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  assert.equal(advisorCapacityOptedOut(path.join(home, "fresh-home")), false);
   const receipt = path.join(home, "orchestra", "parity-receipt.json");
   assert.equal(advisorCapacityOptedOut(home), false);
   fs.mkdirSync(path.dirname(receipt));
@@ -150,4 +152,15 @@ test("implicit opt-out lookup refuses an unreadable or malformed existing receip
   fs.unlinkSync(receipt);
   fs.mkdirSync(receipt);
   assert.throws(() => advisorCapacityOptedOut(home), /advisor-capacity-intent-unavailable/);
+});
+
+test("capacity readers refuse a linked receipt parent even when the receipt is absent", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-capacity-linked-parent-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "home"), outside = path.join(root, "outside");
+  fs.mkdirSync(home);
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(home, "orchestra"), process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => advisorCapacityOptedOut(home), /advisor-capacity-intent-unavailable/);
+  assert.deepEqual(checkAdvisorCapacity(home), { status: "drift", reason: "target-unreadable" });
 });
