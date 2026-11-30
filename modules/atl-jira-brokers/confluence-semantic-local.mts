@@ -10,10 +10,10 @@ import os from "node:os";
 
 import { hashFiles, readiness, type BenchEntry, type DevicesRecord, type Ready } from "./confluence-local-cache.mts";
 import { passageOf, rankOrder } from "./confluence-local-encode.mts";
-import { acquireLock, type Held, type LockDeps } from "./confluence-local-lock.mts";
+import { acquireLock, type LockDeps } from "./confluence-local-lock.mts";
 import { gpuDeviceFor, LOCAL_PIN, RECALL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, short, weightsOf, type Device, type Fallback,
   type LocalManifest } from "./confluence-local-manifest.mts";
-import { createScorer, ScorerError, type CreateScorer } from "./confluence-local-scorer.mts";
+import { createScorer, firstLine, ScorerError, type CreateScorer } from "./confluence-local-scorer.mts";
 import { buildPool, type PoolEntry } from "./confluence-semantic-pool.mts";
 import type { Proposals, SemanticPool } from "./confluence-semantic.mts";
 
@@ -51,7 +51,7 @@ export function chooseDevice(gpu: Device | null, record: DevicesRecord, forced =
   if (wanted && wanted !== "auto") return { error: `KHEREP_LOCAL_DEVICE "${forced.trim()}" is not one of auto, cpu` };
   const verdict = gpu ? record.devices[gpu] : undefined;
   if (gpu && verdict?.ok) return { device: gpu, fallback: "none" };
-  const fallback = gpu ? verdict?.reason ?? "no-ep" : "no-ep";
+  const fallback = verdict?.reason ?? "no-ep";
   return cpu ? { ...cpu, fallback } : { error: "no device of the local ranker passed verify on this host" };
 }
 
@@ -70,12 +70,15 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   const env = deps.env ?? process.env;
   const io = deps.localRanker ?? {};
   const manifest = io.manifest ?? LOCAL_PIN;
+  const freemem = io.freemem ?? os.freemem;
+  const create = io.createScorer ?? createScorer;
   const now = deps.now ?? Date.now;
   const platform = deps.platform ?? process.platform;
   const arch = io.arch ?? process.arch;
   const recall = env.KHEREP_SEMANTIC_CONTEXT?.trim() === "recall";
   const configured = Number(env.KHEREP_LOCAL_TIMEOUT_MS);
-  const timeoutMs = Number.isInteger(configured) && configured > 0 ? configured : recall ? RECALL_TIMEOUT_MS : SEARCH_TIMEOUT_MS;
+  let timeoutMs = recall ? RECALL_TIMEOUT_MS : SEARCH_TIMEOUT_MS;
+  if (Number.isInteger(configured) && configured > 0) timeoutMs = configured;
   // Elapsed time of the whole broker process, not of this function.
   const deadlineAt = (io.start ?? performance.timeOrigin) + timeoutMs;
   const exceeded = (what: string) => fail(`the local ranker exceeded ${Math.round(timeoutMs / 1000)} s ${what}`);
@@ -85,8 +88,7 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   const choice = chooseDevice(gpuDeviceFor(platform, arch), ready.devices, env.KHEREP_LOCAL_DEVICE);
   if ("error" in choice) return fail(choice.error);
   if (recall && choice.device === "cpu") return fail(GPU_REQUIRED);
-  const free = (io.freemem ?? os.freemem)();
-  const memory = memoryError(ready.bench.devices[choice.device], choice.device, free);
+  const memory = memoryError(ready.bench.devices[choice.device], choice.device, freemem());
   if (memory) return fail(memory);
 
   const started = now();
@@ -107,14 +109,16 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   const lock = await acquireLock(ready.home, deadlineAt, io.lock);
   if ("error" in lock) return fail(lock.error);
   try {
-    let run = await rank(query, built.entries, choice.device, ready, io.createScorer ?? createScorer, now, deadlineAt);
+    let run = await rank(query, built.entries, choice.device, ready, create, now, deadlineAt);
     let fallback = choice.fallback;
     if ("failure" in run && choice.device !== "cpu" && (run.failure.kind === "ep-init" || run.failure.kind === "oom")) {
       if (recall) return fail(GPU_REQUIRED);
-      const cpuShort = ready.devices.devices.cpu?.ok ? memoryError(ready.bench.devices.cpu, "cpu", (io.freemem ?? os.freemem)()) : "no device of the local ranker passed verify on this host";
+      // Memory is read again: the GPU attempt may have changed it.
+      const cpuShort = ready.devices.devices.cpu?.ok ? memoryError(ready.bench.devices.cpu, "cpu", freemem())
+        : "no device of the local ranker passed verify on this host";
       if (cpuShort) return fail(cpuShort);
       fallback = run.failure.kind;
-      run = await rank(query, built.entries, "cpu", ready, io.createScorer ?? createScorer, now, deadlineAt);
+      run = await rank(query, built.entries, "cpu", ready, create, now, deadlineAt);
     }
     if ("failure" in run) return fail(run.failure.message);
     if ("late" in run) return exceeded(run.late);
@@ -123,7 +127,7 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
     const items = order.slice(0, limit).map((i) => ({ id: built.entries[i]!.id, title: built.entries[i]!.title, snippet: built.entries[i]!.excerpt }));
     return { titles: items.map((item) => item.title), items };
   } finally {
-    await (lock as Held).release();
+    await lock.release();
   }
 }
 
@@ -162,5 +166,4 @@ async function rank(query: string, entries: readonly PoolEntry[], device: Device
   }
 }
 
-const asScorerError = (error: unknown) => error instanceof ScorerError ? error
-  : new ScorerError("score", String((error as Error)?.message ?? error).split(/\r?\n/)[0]!.slice(0, 160));
+const asScorerError = (error: unknown) => (error instanceof ScorerError ? error : new ScorerError("score", firstLine(error)));
