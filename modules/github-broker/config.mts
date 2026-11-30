@@ -6,7 +6,7 @@ import { readProtected } from './key-access.mts';
 /** A repository's opt-in to pr.merge: the one merge method the broker sends. */
 const MERGE_METHODS = ['rebase','squash','merge'] as const;
 export type MergePolicy = {method:typeof MERGE_METHODS[number]};
-export type Identity = { appId:number; clientId:string; botId:number; botLogin:string; installationId:number; keyRef:string; operations:Operation[]; repositories:{slug:string; id:number; moduleLabels?:string[]; merge?:MergePolicy}[];
+export type Identity = { appId:number; clientId:string; botId:number; botLogin:string; installationId:number; keyRef:string; operations:Operation[]; repositories:{slug:string; id:number; moduleLabels?:string[]; merge?:MergePolicy; ready?:{workflowId:number}}[];
   allowedAuthorBotIds?:number[]; authorEmails?:string[] };
 export function canonicalRoot(): string {
   try { return path.join(os.userInfo().homedir, '.kherep', 'github-broker'); }
@@ -15,6 +15,10 @@ export function canonicalRoot(): string {
 function validMerge(value: unknown): boolean {
   const m = object(value); exact(m, ['method']);
   return typeof m.method === 'string' && (MERGE_METHODS as readonly string[]).includes(m.method);
+}
+function validReady(value: unknown): boolean {
+  const ready = object(value); exact(ready, ['workflowId']);
+  return positive(ready.workflowId);
 }
 function validModuleLabels(value: unknown): boolean {
   return Array.isArray(value) && value.length >= 1 && value.length <= 100 && value.every(l => typeof l === 'string' && l.length > 0);
@@ -25,7 +29,7 @@ export const noreply = (botId:number, botLogin:string) => `${botId}+${botLogin}@
  * Version 1 admits the issue operations only. Version 2 adds the push, pull
  * request and run operations, `identity`, and an optional allowedAuthorBotIds per
  * runtime: the configured bots whose commits that runtime may push (default: its own),
- * and an optional per-repository `merge` entry, without which pr.merge is refused.
+ * and separate optional per-repository `merge` and `ready` opt-ins.
  */
 export function validatePolicy(value: unknown, runtime: Runtime, request: Request): Identity {
   try {
@@ -39,8 +43,9 @@ export function validatePolicy(value: unknown, runtime: Runtime, request: Reques
       if (![i.appId,i.botId,i.installationId].every(positive) || typeof i.clientId !== 'string' || !/^[A-Za-z0-9_.-]{1,100}$/.test(i.clientId) || typeof i.botLogin !== 'string' || !/^[A-Za-z0-9_-]{1,100}\[bot\]$/.test(i.botLogin) || typeof i.keyRef !== 'string' || !/^[A-Za-z0-9_-]{1,80}\.pem$/.test(i.keyRef)) fail('policy-invalid');
       if (!Array.isArray(i.operations) || !i.operations.length || i.operations.some(o => !admitted.includes(o))) fail('policy-invalid');
       if (!Array.isArray(i.repositories) || !i.repositories.length || i.repositories.length > 100) fail('policy-invalid');
-      for (const r of i.repositories) { const repo = object(r); exact(repo,['slug','id','moduleLabels',...(v2?['merge']:[])]);
-        if (!slug(repo.slug) || !positive(repo.id) || repo.moduleLabels !== undefined && !validModuleLabels(repo.moduleLabels) || repo.merge !== undefined && !validMerge(repo.merge)) fail('policy-invalid'); }
+      for (const r of i.repositories) { const repo = object(r); exact(repo,['slug','id','moduleLabels',...(v2?['merge','ready']:[])]);
+        if (!slug(repo.slug) || !positive(repo.id) || repo.moduleLabels !== undefined && !validModuleLabels(repo.moduleLabels) || repo.merge !== undefined && !validMerge(repo.merge)
+          || repo.ready !== undefined && !validReady(repo.ready)) fail('policy-invalid'); }
     }
     const values = Object.values(runtimes) as Identity[];
     if (values.length === 2 && ['appId','clientId','botId','installationId','keyRef'].some(k => values[0][k as keyof Identity] === values[1][k as keyof Identity])) fail('policy-invalid');
@@ -53,6 +58,7 @@ export function validatePolicy(value: unknown, runtime: Runtime, request: Reques
     if (!selected || !entry) fail('policy-invalid');
     if (request.operation === 'identity' ? !v2 : request.operation !== 'verify' && !selected.operations.includes(request.operation)) fail('policy-invalid');
     if (request.operation === 'pr.merge' && !entry.merge) fail('policy-invalid');
+    if (request.operation === 'pr.ready' && (!entry.ready || selected.repositories.filter(r => r.slug === entry.slug).length !== 1)) fail('policy-invalid');
     const authors = (selected.allowedAuthorBotIds ?? [selected.botId]).map(id => values.find(o => o.botId === id)!);
     return {...selected, authorEmails: authors.map(o => noreply(o.botId, o.botLogin).toLowerCase())};
   } catch (e) { if (e instanceof Error && e.message === 'policy-disabled') throw e; fail('policy-invalid'); }

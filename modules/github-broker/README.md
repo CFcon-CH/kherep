@@ -32,6 +32,7 @@ The binding does not authenticate arbitrary callers sharing the same OS account.
 | `pr.create` | required head, base and title; optional body, draft and labels |
 | `pr.update` | required prNumber and at least one title/body/state/base |
 | `pr.comment` | required prNumber and body |
+| `pr.ready` | required prNumber and sha (the PR head, 40 lowercase hex) |
 | `run.rerun` | required runId, optional failedOnly |
 | `run.cancel` | required runId |
 | `pr.merge` | required prNumber and sha (the PR head, 40 lowercase hex) |
@@ -46,11 +47,12 @@ and a token that carries anything else besides `metadata: read` is refused:
 | `branch.push`, `pr.merge`, `branch.delete` | `contents: write` |
 | `pr.create` | `pull_requests: write`, plus `issues: write` when labels are given |
 | `pr.update`, `pr.comment` | `pull_requests: write` |
+| `pr.ready` | `pull_requests: write`, `actions: read`, `checks: read` |
 | `run.rerun`, `run.cancel` | `actions: write` |
 
 There is no auto-merge, force-push, tag push or `workflows` permission, and the
 only branch deletion is `branch.delete` of a closed pull request's head branch.
-`pr.merge` is off by default per repository (see the policy below).
+`pr.merge` and `pr.ready` require separate per-repository opt-ins.
 
 State is `open` or `closed`; stateReason is `completed`, `not_planned`, or
 `reopened`. Requests are at most 64 KiB, titles 256 codepoints, and bodies 32 KiB.
@@ -192,6 +194,21 @@ asynchronously, so an early readback fails with `verification-failed` and a
 later `verify` settles it. Successful results of these operations name their
 `operation`.
 
+`pr.ready` marks an open, unmerged draft ready for review at the exact SHA
+named in the request. The PR's head and base must belong to the same repository.
+The newest run for that head in the configured `pull_request` workflow must have
+completed successfully and explicitly identify this PR, head and base. The head
+commit must also have a successful GitHub check rollup with at least one context.
+Missing, ambiguous or non-green evidence blocks Ready before mutation.
+
+The broker writes a pending receipt, rechecks the head and sends one Ready
+mutation. GitHub provides no atomic expected-head input. The broker verifies the
+returned target and head, then independently reads back the open non-draft PR
+at that same head. A lost or mismatched mutation acknowledgment leaves the
+receipt pending with `outcome-unknown` and the same operationId cannot write
+again. An acknowledged attempt that needs another readback can be checked
+with `verify` or retried using the same operationId.
+
 `pr.merge` merges one pull request once, at the exact head the caller names, with
 the merge method of the repository's policy entry. Preflight reads the PR once and
 refuses with `target-refused`, before any receipt, unless it is open, unmerged and
@@ -258,10 +275,15 @@ branches `branch.delete` may remove, default its own bot only.
 A version 2 repository entry may add `merge: {"method": "rebase"|"squash"|"merge"}`;
 `pr.merge`, even when listed in the runtime's operations, returns `policy-invalid`
 before any key read or provider call for a repository without that entry.
+To enable `pr.ready`, list it in the selected runtime's operations and add
+`"ready": {"workflowId": 123}` to its repository entry. Use the positive numeric
+ID of the trusted Actions workflow. An omitted opt-in returns `policy-invalid`
+before any key read or provider call.
 Policy schema version 1 contains `enabled`, `runtimes.claude` and/or
 `runtimes.codex`. Each runtime names appId, clientId, botId, botLogin,
 installationId, keyRef (a flat `.pem` reference), allowed operations and
-repositories (`slug`, numeric `id`, optional `moduleLabels`, in version 2 optional `merge`). Configuration is maintained outside source
+repositories (`slug`, numeric `id`, optional `moduleLabels`, in version 2 optional
+`merge` and `ready`). Configuration is maintained outside source
 control by an authorized operator. No request field grants publication authority.
 
 A repository entry with `moduleLabels` (1 to 100 names) refuses an `issue.create` with
@@ -277,15 +299,18 @@ allowance and five-minute future expiration. App slug/client/installation checks
 each mutation. Authentication includes an explicit one-repository token exchange with the operation's permission set; the token exists only in
 process memory. Optional provider scope fields are validated when present.
 Transport fixes `https://api.github.com`, API version `2026-03-10`, ten requests
-(twelve for `branch.delete`), 15 seconds per request, 1 MiB response, and refuses
+(twelve for `branch.delete` and thirteen for `pr.ready`), 15 seconds per request, 1 MiB response, and refuses
 redirects. It sends `DELETE` only to a `git/refs/heads/` branch ref, and reads a
-JSON array, with a bounded query string, only in an explicit list mode. Mutations never
+JSON array, with a bounded query string, only in an explicit list mode.
+Ready uses one fixed Actions list endpoint with up to three pages of 25 runs
+and two fixed GraphQL documents for the head check and mutation. Mutations never
 retry automatically. Errors expose fixed codes, never provider messages or paths.
 
 Version 1 receipts record issue operations; version 2 receipts add `kind`
 (`push`, `pull`, `run`, `branch`) and the public targets `branch`, `sha`, `prNumber`,
 `runId`, `attempt` and `admittedAt`, for `pr.merge` the merge commit `mergeSha`, and
-for `branch.delete` its `result`.
+for `branch.delete` its `result`. A Ready receipt also binds the base ref and PR
+node ID and records a checked acknowledgment.
 Durable receipts store payload/field hashes and necessary public target IDs, never
 bodies or secrets. An exclusive operation lock is never stolen based on age.
 Pending operations with unknown outcomes cannot replay. Known IDs survive
