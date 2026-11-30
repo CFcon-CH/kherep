@@ -12,13 +12,10 @@
  * record already claimed. SubagentStart cannot block; any error prints nothing
  * and exits 0, so the subagent starts unchanged.
  */
-import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { claimPending } from "./lib/kb-recall-fallback.mts";
 import { recallEnabled } from "./lib/kb-recall-gate.mts";
-import { homeOf } from "./lib/kb-recall-log.mts";
+import { homeOf, isEntryModule } from "./lib/kb-recall-log.mts";
 import type { EnvLike } from "./lib/workspace-scope.mts";
 
 export interface SubagentOutput {
@@ -41,14 +38,4 @@ async function main(): Promise<void> {
   }
 }
 
-function isMainModule(): boolean {
-  const entry = process.argv[1] || "";
-  try {
-    return import.meta.url === pathToFileURL(path.resolve(entry)).href
-      || import.meta.url === pathToFileURL(fs.realpathSync(entry)).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) await main();
+if (isEntryModule(import.meta.url)) await main();
