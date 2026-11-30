@@ -27,13 +27,10 @@
  * Wired in reader mode, "timeout": 30. Fail-open: any error prints nothing and
  * the dispatch goes on; the brief is never printed or logged.
  */
-import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { hasRecallBlock, renderBlock, withoutPrivateTitles, type RecallResult } from "./lib/kb-recall-format.mts";
 import { DISPATCH_DELIVERY, isBanal, isPrivate, queryOf, recallEnabled, sha256Hex } from "./lib/kb-recall-gate.mts";
-import { appendRecall, homeOf, idOrNull, recentRewrite, recordOf, saveDispatch } from "./lib/kb-recall-log.mts";
+import { appendRecall, homeOf, isEntryModule, idOrNull, recentRewrite, recordOf, saveDispatch } from "./lib/kb-recall-log.mts";
 import { entryStart, releaseReader, runRecall, searchBudget, type SearchOptions } from "./lib/kb-recall-search.mts";
 import { brokerPath } from "./lib/research-evidence.mts";
 import { workspaceForPayload, type EnvLike } from "./lib/workspace-scope.mts";
@@ -118,14 +115,4 @@ async function main(): Promise<void> {
   }
 }
 
-function isMainModule(): boolean {
-  const entry = process.argv[1] || "";
-  try {
-    return import.meta.url === pathToFileURL(path.resolve(entry)).href
-      || import.meta.url === pathToFileURL(fs.realpathSync(entry)).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) await main();
+if (isEntryModule(import.meta.url)) await main();

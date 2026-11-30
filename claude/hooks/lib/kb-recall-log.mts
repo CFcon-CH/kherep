@@ -17,6 +17,7 @@
 // swallowed and never changes what the hook prints.
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { MAX_SHOWN, outcomeLabel, type RecallResult } from "./kb-recall-format.mts";
 import { sha256Hex } from "./kb-recall-gate.mts";
@@ -140,4 +141,16 @@ export function recentRewrite(home: string, session: unknown, sha: string, now: 
       && now - r.ts >= 0 && now - r.ts <= LOOP_GUARD_MS && typeof r.block === "string") return r;
   }
   return null;
+}
+
+// True when the module at moduleUrl is the process entry. Node loads the main
+// module from its real path, so a script started through a symlinked directory
+// matches only after realpath; under --preserve-symlinks-main the given path counts.
+export function isEntryModule(moduleUrl: string, entry: string = process.argv[1] || ""): boolean {
+  try {
+    return moduleUrl === pathToFileURL(path.resolve(entry)).href
+      || moduleUrl === pathToFileURL(fs.realpathSync(entry)).href;
+  } catch {
+    return false;
+  }
 }
