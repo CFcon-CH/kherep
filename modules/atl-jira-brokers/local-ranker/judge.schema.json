@@ -1,0 +1,6 @@
+{
+  "type": "object",
+  "properties": { "on_topic": { "type": "boolean" } },
+  "required": ["on_topic"],
+  "additionalProperties": false
+}

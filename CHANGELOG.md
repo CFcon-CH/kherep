@@ -11,6 +11,16 @@ increments the minor version; every other release increments the patch version.
 
 ### Added
 
+- `KHEREP_SEMANTIC_BACKEND=local` ranks the live knowledge-space candidate pool on
+  the host with the pinned `BAAI/bge-reranker-v2-m3` cross-encoder (FP32 ONNX,
+  `onnxruntime-node` 1.31.1 and `@huggingface/tokenizers` 0.2.0, Kherep's first
+  third-party runtime code, decision D1 on #1028). The model and runtime are
+  fetched only by the interactive `local-ranker/cli.mts approve` into a per-user
+  cache, installed from a committed lockfile with `--ignore-scripts`, and
+  sha256-pinned. GPU first (DirectML, CoreML), CPU fallback, deterministic
+  rounding and tie-breaks, a host-wide lock, a memory check, and one fail-closed
+  reason per failure. Both recall hooks accept `local`; in recall a CPU-only host
+  fails fast. `verify`, `bench` and a local judge harness run on the host (#1028).
 - Claude recalls the knowledge space automatically (#1031). `research-first`
   runs one broker search for every relevant prompt in the workspace, and the
   new PreToolUse hook `kb-recall-dispatch` runs one for every dispatch brief,

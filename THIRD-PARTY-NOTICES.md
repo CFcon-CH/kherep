@@ -127,6 +127,15 @@ file of it is in this repository. It is proprietary. When the operator sets
 it, and Claude Code fetches it from Anthropic's marketplace under Anthropic's terms.
 It is never available to Codex.
 
+The `local` semantic backend (#1028) uses files that are fetched on operator approval
+and not distributed: no file of them is in this repository. `local-ranker/cli.mts approve`
+downloads `BAAI/bge-reranker-v2-m3` (Apache-2.0; tokenizer files from BAAI at
+`953dc6f6`, the FP32 ONNX conversion from `onnx-community/bge-reranker-v2-m3-ONNX` at
+`6f5ff652`, which carries no licence statement of its own) into a per-user cache. It
+installs `onnxruntime-node` 1.31.1 (MIT, Microsoft), `@huggingface/tokenizers` 0.2.0
+(Apache-2.0) and their dependencies, as pinned in
+`modules/atl-jira-brokers/local-ranker/runtime/package-lock.json`, under their own licences.
+
 ## Adapted and copied material outside the plugin sources
 
 | Material | Kherep paths | Upstream source | Upstream revision | License | Copyright |
