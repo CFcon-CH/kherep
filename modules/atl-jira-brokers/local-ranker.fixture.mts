@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { BenchRecord, DevicesRecord } from "./confluence-local-cache.mts";
-import { channelOf, readToken } from "./confluence-local-channel.mts";
 import { LOCAL_PIN, manifestId, short, type Device, type LocalManifest } from "./confluence-local-manifest.mts";
 import type { CreateScorer } from "./confluence-local-scorer.mts";
 import { startWorker, type Worker } from "./confluence-local-worker.mts";
@@ -94,7 +93,7 @@ export function inProcessWorkers(manifest: LocalManifest, create: CreateScorer, 
   let exits = 0;
   const launch = async (home: string, device: Device) => {
     launches.push(device);
-    workers.push(await startWorker({ home, channel: channelOf(home), token: await readToken(home), device, create, manifest,
+    workers.push(await startWorker({ home, device, create, manifest,
       idleMs: options.idleMs ?? 60_000, onExit: () => { exits++; } }));
   };
   return { launch, workers, launches, exits: () => exits, closeAll: () => Promise.all(workers.map((worker) => worker.close())) };

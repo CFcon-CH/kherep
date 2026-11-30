@@ -72,7 +72,7 @@ async function rankAll(queries: readonly JudgeQuery[], device: Device, home: str
     const started = performance.now();
     const deadlineAt = Date.now() + SEARCH_TIMEOUT_MS;
     const connection = await connectWorker(home, device, deadlineAt, deps);
-    const answer = "token" in connection ? await rankOnWorker(connection, query.text, query.pool.map(passageOf), device, deadlineAt) : connection;
+    const answer = "record" in connection ? await rankOnWorker(connection, query.text, query.pool.map(passageOf), device, deadlineAt) : connection;
     if ("scores" in answer && answer.device === device) tops.set(query.id, rankOrder(query.pool, answer.scores).map((i) => query.pool[i]!.id));
     else {
       errors++;

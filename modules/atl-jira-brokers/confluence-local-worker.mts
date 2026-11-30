@@ -10,13 +10,17 @@
 // `launch` exists so the worker is no child of the broker: a hook that kills
 // the broker's process tree at its deadline does not take the worker with it.
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { chmod, readFile, unlink, writeFile } from "node:fs/promises";
+import { chmod, readdir, unlink } from "node:fs/promises";
 import net from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { hashFiles, modelDir, runtimeDir } from "./confluence-local-cache.mts";
-import { channelOf, readLine, readToken, tokenMatches, workerFile, type Request } from "./confluence-local-channel.mts";
+import { Lines, newChannel, newSecret, parse, prepareRunDir, proof, proofMatches, readRecord, runDir, workerFile, writeRecord,
+  type Request } from "./confluence-local-channel.mts";
 import { LOCAL_PIN, type Device, type LocalManifest } from "./confluence-local-manifest.mts";
 import { createScorer, firstLine, ScorerError, type CreateScorer, type Scorer } from "./confluence-local-scorer.mts";
 
@@ -25,8 +29,6 @@ export const LINGER_MS = 10_000; // a worker whose model cannot load answers wit
 
 export interface WorkerOptions {
   home: string;
-  channel: string;
-  token: string;
   device: Device;
   runtime?: string;
   models?: string;
@@ -48,6 +50,8 @@ export async function startWorker(o: WorkerOptions): Promise<Worker> {
   const create = o.create ?? createScorer;
   const now = o.now ?? Date.now;
   const idleMs = o.idleMs ?? IDLE_MS;
+  const channel = newChannel(o.home);
+  const secret = newSecret();
   let scorer: Scorer | undefined;
   let device: Device | undefined;
   let failure: { error: string; kind: string; device: Device } | undefined;
@@ -111,32 +115,38 @@ export async function startWorker(o: WorkerOptions): Promise<Worker> {
     idle.unref?.();
   }
 
-  const server = net.createServer((socket) => {
+  const reply = (socket: net.Socket, value: Answer) => socket.end(JSON.stringify(value) + "\n");
+
+  // Handshake first (confluence-local-channel.mts): nothing is read as a
+  // request before the client proved the secret.
+  const server = net.createServer(async (socket) => {
     socket.on("error", () => {});
-    readLine(socket).then(async (line) => {
-      let request: Request;
-      try {
-        request = JSON.parse(line) as Request;
-      } catch {
-        return socket.end(JSON.stringify({ error: "unreadable request", kind: "protocol" }) + "\n");
-      }
-      if (!tokenMatches(request?.token, o.token)) return socket.end(JSON.stringify({ error: "refused", kind: "refused" }) + "\n");
-      if (request.op === "ping") return socket.end(JSON.stringify({ ok: true, pid: process.pid, device: device ?? null }) + "\n");
-      // stop: the tools that load the model themselves end the worker first; queued rankings finish.
-      if (request.op === "stop") {
-        socket.end(JSON.stringify({ ok: true }) + "\n");
-        return void queue.then(() => shutdown(true));
-      }
-      if (request.op !== "rank" || !Array.isArray(request.passages)) return socket.end(JSON.stringify({ error: "unknown request", kind: "protocol" }) + "\n");
-      const received = now();
-      pending++;
-      const turn = queue.then(() => rank(request as Extract<Request, { op: "rank" }>, received));
-      queue = turn.catch(() => {});
-      const answer = await turn.catch((error: unknown) => ({ error: firstLine(error), kind: "score" }));
-      pending--;
-      if (!failure) rearm();
-      socket.end(JSON.stringify(answer) + "\n");
-    }, () => socket.destroy());
+    // An unauthenticated connection gets 10 s to finish the handshake.
+    socket.setTimeout(10_000, () => socket.destroy());
+    const lines = new Lines(socket);
+    const clientNonce = parse(await lines.next())?.hello;
+    if (typeof clientNonce !== "string" || !/^[0-9a-f]{64}$/.test(clientNonce)) return void socket.destroy();
+    const workerNonce = randomBytes(32).toString("hex");
+    socket.write(JSON.stringify({ nonce: workerNonce, proof: proof(secret, "worker", clientNonce, workerNonce) }) + "\n");
+    const message = parse(await lines.next());
+    if (!message || !proofMatches(message.proof, proof(secret, "client", clientNonce, workerNonce))) return void reply(socket, { error: "refused", kind: "refused" });
+    socket.setTimeout(0); // authenticated: a queued ranking may wait longer than the handshake
+    const request = message.request as Request | undefined;
+    if (request?.op === "ping") return void reply(socket, { ok: true, pid: process.pid, device: device ?? null });
+    // stop: the tools that load the model themselves end the worker first; queued rankings finish.
+    if (request?.op === "stop") {
+      reply(socket, { ok: true });
+      return void queue.then(() => shutdown(true));
+    }
+    if (request?.op !== "rank" || !Array.isArray(request.passages)) return void reply(socket, { error: "unknown request", kind: "protocol" });
+    const received = now();
+    pending++;
+    const turn = queue.then(() => rank(request, received));
+    queue = turn.catch(() => {});
+    const answer = await turn.catch((error: unknown) => ({ error: firstLine(error), kind: "score" }));
+    pending--;
+    if (!failure) rearm();
+    reply(socket, answer);
   });
 
   async function shutdown(exit: boolean): Promise<void> {
@@ -146,19 +156,28 @@ export async function startWorker(o: WorkerOptions): Promise<Worker> {
     clearInterval(heart);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await scorer?.release();
-    const record = await readFile(workerFile(o.home), "utf8").catch(() => "");
-    if (record.includes(`"pid":${process.pid},`) && record.includes(`"channel":${JSON.stringify(o.channel)}`)) await unlink(workerFile(o.home)).catch(() => {});
-    if (process.platform !== "win32") await unlink(o.channel).catch(() => {});
+    const record = await readRecord(o.home);
+    if (record?.pid === process.pid && record.channel === channel) await unlink(workerFile(o.home)).catch(() => {});
+    if (process.platform !== "win32") await unlink(channel).catch(() => {});
     if (exit) (o.onExit ?? (() => process.exit(0)))();
   }
 
-  if (process.platform !== "win32") await unlink(o.channel).catch(() => {});
-  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(o.channel, () => resolve()));
-  if (process.platform !== "win32") await chmod(o.channel, 0o600);
+  await prepareRunDir(o.home);
+  // The starter found no live worker under the lock: sockets of earlier ones are stale.
+  if (process.platform !== "win32") {
+    for (const name of await readdir(runDir(o.home))) if (/^w-[0-9a-f]{32}\.sock$/.test(name)) await unlink(path.join(runDir(o.home), name)).catch(() => {});
+  }
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(channel, () => resolve()));
+  if (process.platform !== "win32") await chmod(channel, 0o600);
   const startedAt = now();
-  const beat = () => writeFile(workerFile(o.home), JSON.stringify({ pid: process.pid, channel: o.channel, startedAt, beat: now() }), { mode: 0o600 });
+  const beat = () => writeRecord(o.home, { pid: process.pid, channel, secret, startedAt, beat: now() });
   await beat();
-  heart = setInterval(() => { void beat().catch(() => {}); }, 5_000);
+  // A worker whose record now names another worker was replaced: it ends itself
+  // rather than overwrite its successor's channel and secret.
+  heart = setInterval(() => {
+    void readRecord(o.home).then((record) => (record && (record.pid !== process.pid || record.channel !== channel) ? shutdown(true) : beat()))
+      .catch(() => {});
+  }, 5_000);
   heart.unref?.();
   rearm();
   queue = load(o.device).catch(() => {});
@@ -183,16 +202,16 @@ export function launchWorker(home: string, device: Device): Promise<number> {
 async function main([mode, home, device]: string[]): Promise<void> {
   if (!home || (device !== "dml" && device !== "coreml" && device !== "cpu")) process.exit(2);
   if (mode === "launch") {
-    const worker = spawn(process.execPath, [import.meta.filename, "serve", home, device], { detached: true, stdio: "ignore", windowsHide: true });
+    // The long-lived worker holds no workspace directory open and inherits no credential variable.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/CRED|TOKEN|SECRET|PASS|API_?KEY/i.test(name)));
+    const worker = spawn(process.execPath, [import.meta.filename, "serve", home, device], { detached: true, stdio: "ignore", windowsHide: true, cwd: os.homedir(), env });
     worker.unref();
     process.stdout.write(String(worker.pid ?? ""));
     return;
   }
   if (mode !== "serve") process.exit(2);
-  const token = await readToken(home);
-  if (!token) process.exit(2);
   const idle = Number(process.env.KHEREP_LOCAL_WORKER_IDLE_MS);
-  await startWorker({ home, channel: channelOf(home), token, device, idleMs: Number.isInteger(idle) && idle > 0 ? idle : IDLE_MS });
+  await startWorker({ home, device, idleMs: Number.isInteger(idle) && idle > 0 ? idle : IDLE_MS });
 }
 
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
