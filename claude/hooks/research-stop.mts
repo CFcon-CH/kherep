@@ -18,9 +18,18 @@
  *   3. the transcript is missing, unreadable or empty
  *   4. the ending turn is trivial - the predicate observation-stop.mts uses
  *   5. the ending turn opts out with [research: none - <reason>]; the reason is
- *      required, the dash may be a hyphen, en dash or em dash
- *   6. the ending turn made a Brain lookup and, if it changed files inside a git
- *      repository, also queried the code graph
+ *      required, the dash may be a hyphen, en dash or em dash. With the
+ *      automatic recall on (issue #1031) the opt-out counts only when the prompt
+ *      of the turn is banal (lib/kb-recall-gate.mts) or was skipped for privacy;
+ *      KHEREP_RECALL=off restores the opt-out for every prompt
+ *   6. the ending turn made a Brain lookup, or research-first.mts delivered a
+ *      recall (a search that answered with hits or a verified empty) into it,
+ *      and, if it changed files inside a git repository, also queried the code
+ *      graph
+ *
+ * A delivered recall is read from the transcript, the text the model actually
+ * received: a UserPromptSubmit hook context after the last prompt entry whose
+ * FIRST line is a delivered recall header (lib/kb-recall-format.mts).
  *
  * Besides the built-in lookups, a Skill named in the optional operator file
  * <claude-home>/kherep/research-sources.json, {"brainSkills": ["<skill>", ...]},
@@ -34,6 +43,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { lastPromptIndex, PRIVACY_SKIPPED, promptText, RECALL_DELIVERED, recallFirstLines } from "./lib/kb-recall-format.mts";
+import { isBanal, isPrivate, recallEnabled } from "./lib/kb-recall-gate.mts";
 import { brainSearchCommand, RESEARCH_OPT_OUT, researchFacts, type Exists } from "./lib/research-evidence.mts";
 import {
   endingTurn,
@@ -59,15 +70,20 @@ export interface Continuation {
 }
 
 // The broker command is resolved exactly as research-first.mts resolves it, so
-// the model never composes a path (issue #13).
-export function researchReason(workspace: string, configPath?: string): string {
+// the model never composes a path (issue #13). With the recall on, the last
+// sentence names the narrowed opt-out; it reads true after a banal prompt and
+// after a relevant one alike.
+export function researchReason(workspace: string, configPath?: string, recallOn = true): string {
+  const optOut = recallOn
+    ? "If research is not relevant to this directive, end the turn with [research: none - <reason>] instead; that opt-out counts only after a banal prompt (acknowledgement, short reply, slash command) or one the automatic recall skipped for privacy."
+    : "If research is not relevant to this directive, end the turn with [research: none - <reason>] instead.";
   return [
     "Evidence first (ROUTING.md, Evidence first): this turn was substantial and shows no research.",
     `Before ending, look up the Central Brain with ${brainSearchCommand(workspace, configPath)}`,
     "and, when this turn changed code in a repository, query the code graph through the codebase-memory MCP tools (mcp__codebase-memory-mcp__*).",
     "Search terms follow the privacy classification; private content never goes to Atlassian.",
     "Compare what you found with your answer and name the page id of any Brain page it contradicts.",
-    "If research is not relevant to this directive, end the turn with [research: none - <reason>] instead.",
+    optOut,
   ].join(" ");
 }
 
@@ -115,10 +131,22 @@ export function decision(
 
   const turn = endingTurn(entries, startsTurn);
   if (!turnIsSubstantial(turn)) return null;
-  if (optedOut(turn, payload)) return null;
+  const recallOn = recallEnabled(env);
+  const prompt = lastPromptIndex(entries);
+  const recalled = recallOn ? recallFirstLines(entries, prompt) : [];
+  if (optedOut(turn, payload) && optOutCounts(recallOn, promptText(entries, prompt), recalled, payload)) return null;
   const facts = researchFacts(turn, payload.cwd, exists, brainSkillsFrom(sourcesPath));
-  if (facts.brain && (!facts.codeWork || facts.codeGraph)) return null;
-  return { decision: "block", reason: researchReason(workspace, configPath) };
+  const brain = facts.brain || recalled.some((line) => RECALL_DELIVERED.test(line));
+  if (brain && (!facts.codeWork || facts.codeGraph)) return null;
+  return { decision: "block", reason: researchReason(workspace, configPath, recallOn) };
+}
+
+// Issue #1031: with the recall on, the opt-out counts after a banal prompt or a
+// privacy-skipped one (the skip line in the transcript, or the same predicate
+// on the prompt when the prompt hook's output was lost).
+function optOutCounts(recallOn: boolean, prompt: string, recalled: string[], payload: StopPayload): boolean {
+  if (!recallOn || isBanal(prompt)) return true;
+  return recalled.includes(PRIVACY_SKIPPED) || isPrivate(prompt, payload);
 }
 
 async function main(): Promise<void> {
