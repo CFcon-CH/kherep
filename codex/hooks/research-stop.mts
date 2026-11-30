@@ -7,8 +7,11 @@ import {
   brainSearchCommand, codexConfigPath, RESEARCH_OPT_OUT, workspaceFor, type EnvLike,
 } from "./research-common.mts";
 import { readLatestTurn, researchFacts, type Exists } from "./research-transcript.mts";
+import { deliveredRecall } from "./kb-recall-evidence.mts";
+import { installedRecallEnvironment, recallInputIsPrivate, recallQuery } from "./kb-recall.mts";
 
 interface StopInput {
+  session_id?: unknown;
   cwd?: unknown;
   transcript_path?: unknown;
   turn_id?: unknown;
@@ -68,14 +71,22 @@ export function decision(
   if (!facts.substantial) return null;
   const final = typeof input.last_assistant_message === "string"
     ? input.last_assistant_message : turn.finalAssistantText;
-  if (RESEARCH_OPT_OUT.test(final)) return null;
-  if (facts.brain && (!facts.codeWork || facts.codeGraph)) return null;
-  return { decision: "block", reason: researchReason(workspace, configPath, !facts.brain, facts.codeWork && !facts.codeGraph) };
+  const automatic = env.KHEREP_RECALL !== "off";
+  const optedOut = RESEARCH_OPT_OUT.test(final);
+  if (optedOut && !automatic) return null;
+  const delivered = automatic ? deliveredRecall(input, turn.recallDigests, env) : null;
+  const privateInput = delivered === "privacy"
+    || Boolean(turn.originalPrompt) && recallInputIsPrivate({ cwd: input.cwd, prompt: turn.originalPrompt }, env);
+  const needsBrain = !privateInput && !(optedOut && !recallQuery(turn.originalPrompt));
+  const missingBrain = needsBrain && !facts.brain && delivered !== "hit" && delivered !== "empty";
+  const missingGraph = facts.codeWork && !facts.codeGraph;
+  if (!missingBrain && !missingGraph) return null;
+  return { decision: "block", reason: researchReason(workspace, configPath, missingBrain, missingGraph) };
 }
 
 async function main(): Promise<void> {
   try {
-    const result = decision(JSON.parse((await (await import("./stdin-reader.mts")).readStdinBytes({ maxBytes: null })).toString("utf8") || "{}"));
+    const result = decision(JSON.parse((await (await import("./stdin-reader.mts")).readStdinBytes({ maxBytes: null })).toString("utf8") || "{}"), installedRecallEnvironment() ?? { ...process.env, KHEREP_RECALL: "off" });
     if (result) process.stdout.write(JSON.stringify(result));
   } catch {
     // Unreadable or unstable inputs are undecidable and fail open.

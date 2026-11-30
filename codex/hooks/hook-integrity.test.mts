@@ -88,7 +88,7 @@ test("maps every installed file to its versioned source, and the rendered ones t
     assert.ok(fs.existsSync(path.join(REPO, from)), `${specifier} has a source in claude/hooks/lib`);
   }
   // The guard really loads them through a computed require: the names stand in its source.
-  const guard = fs.readFileSync(path.join(REPO, "codex", "hooks", "privacy-boundary-guard.mts"), "utf8");
+  const guard = fs.readFileSync(path.join(REPO, "codex", "hooks", "privacy-boundary-policy.mts"), "utf8");
   for (const name of ["workspace-scope.mts", "private-path-policy.mts"]) assert.match(guard, new RegExp(`libRoot, "${name}"`));
   const dispatchGuard = fs.readFileSync(path.join(REPO, "codex", "hooks", "dispatch-contract-guard.mts"), "utf8");
   for (const name of ["obs-brief-policy", "worker-brief-policy"]) {

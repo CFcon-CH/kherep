@@ -6,6 +6,7 @@ import { readInboxRecord } from "./inbox-storage.mts";
 import { acknowledgeCodexOffer } from "./codex-inbox-ack.mts";
 import { codexSessionRefs, listCodexSessions, readCodexSession } from "./codex-sessions.mts";
 import { CODEX_CONTEXT_BYTES, CODEX_ESCALATION_NOTE } from "./deliver-codex.mts";
+import { appendPackageRecall } from "./codex-package-recall.mts";
 import { deliveryContext } from "./deliver-core.mts";
 import type { NodePaths } from "./config.mts";
 import { readDirectory, type LocalSession, type SentRecord } from "./exchange.mts";
@@ -19,7 +20,7 @@ type InboxIo = Required<MsgContext>;
 
 // Inspection is read-only. --receive offers bounded peer context to the current
 // Codex continuation; only an explicit exact-offer ACK confirms processing.
-export function inbox(io: InboxIo, values: MsgArgs["values"], selectors: string[] = []): number {
+export async function inbox(io: InboxIo, values: MsgArgs["values"], selectors: string[] = []): Promise<number> {
   const fail = (message: string): number => { io.err("kherep-node msg: " + message); return 1; };
   if ((values.receive || values.ack !== undefined) && Object.keys(values).some(key => !["from", "receive", "ack", "all"].includes(key))) return fail("receive and ACK accept only their own inbox selectors");
   if (selectors.length > 1 || (selectors.length && (!values.receive || !isMessageId(selectors[0])))) return fail("single receive needs exactly one message id and --receive");
@@ -29,6 +30,7 @@ export function inbox(io: InboxIo, values: MsgArgs["values"], selectors: string[
 
   let refs: string[];
   let owner: SelectedOwner;
+  let cwd: string | undefined;
   if (values.from !== undefined) {
     try {
       const session = readCodexSession(io.paths, values.from);
@@ -36,6 +38,7 @@ export function inbox(io: InboxIo, values: MsgArgs["values"], selectors: string[
         return fail("--from needs a recorded Codex session id for inbox access");
       }
       owner = { sessionId: session.sessionId, runtime: "codex" };
+      cwd = session.cwd;
       const verified = senderSession(io.paths, io.env, values.from, io.now(), io);
       if (!verified.ok) return fail(verified.error);
       // An unsuccessful listing cannot prove an alias is unambiguous.
@@ -77,13 +80,16 @@ export function inbox(io: InboxIo, values: MsgArgs["values"], selectors: string[
           || !["accepted", "offered"].includes(selected.state) || !isMessageText(selected.text)) return fail("single receive record is not currently owned and waiting");
       } catch { return fail("single receive record is missing, invalid or unreadable"); }
     }
+    let offers: readonly InboxRecord[] = [];
     const context = deliveryContext("UserPromptSubmit", refs, {
       paths: io.paths, now: io.now, replyFrom: values.from, owner: { sessionId: values.from!, runtime: "codex" },
       maxBytes: (selected ? 128 * 1024 : CODEX_CONTEXT_BYTES) - Buffer.byteLength(CODEX_ESCALATION_NOTE) - 1,
       codexSelected: selected,
       reofferOffered: true, offeredBy: "receive", codexOwner: values.from,
+      onCodexOffers(records) { offers = records; },
     });
-    io.out(context ? context + "\n" + CODEX_ESCALATION_NOTE : "no messages waiting for this continuation");
+    const body = context ? context + "\n" + CODEX_ESCALATION_NOTE : "no messages waiting for this continuation";
+    io.out(await appendPackageRecall(body, offers, { cwd, refs, owner: values.from!, paths: io.paths, env: io.env, maxBytes: CODEX_CONTEXT_BYTES }));
     return 0;
   }
   const records = listInbox(io.paths.inbox)

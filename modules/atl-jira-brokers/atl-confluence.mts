@@ -81,7 +81,7 @@ export const FLAGS = {
   space: { required: { space: "<key>" } },
   children: { required: { id: "<id>" } },
   related: { required: { space: "<key>", title: "<title>" }, optional: { topic: "<text>", id: "<id>", limit: "<n>" } },
-  search: { required: { space: "<key>", query: "<terms>" }, optional: { limit: "<n>" } },
+  search: { required: { space: "<key>", query: "<terms>" }, optional: { limit: "<n>", format: "recall" } },
   list: { required: { space: "<key>" }, optional: { "title-contains": "<text>", label: "<name>", limit: "<n>" } },
   context: { required: { space: "<key>", id: "<id>" } },
   orphans: { required: { space: "<key>" } },
@@ -150,9 +150,21 @@ const COMMANDS: Record<Verb, (ctx: CliContext, args: Args) => Promise<number>> =
   selftest: cmdSelftest,
 };
 
+async function readRecallQuery(): Promise<Uint8Array> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
+    size += chunk.byteLength;
+    if (size > 2400) throw new ConfluenceError("Recall query exceeds its byte limit.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 export async function runCli(argv: string[], injected: Injected = {}): Promise<number> {
   const ctx: CliContext = {
     readBodyBytes: injected.readBodyBytes,
+    readRecallQuery: injected.readRecallQuery ?? readRecallQuery,
     env: injected.env ?? process.env,
     credEnv: CRED_ENV,
     readFile: injected.readFile ?? nodeReadFile,
@@ -180,6 +192,10 @@ export async function runCli(argv: string[], injected: Injected = {}): Promise<n
     let message = "Internal error.";
     if (error instanceof CliFailure || error instanceof ConfluenceError) message = error.cliMessage;
     else if (error instanceof CliArgsError) message = error.message;
+    if (command === "search" && error instanceof CliArgsError && rest.includes("--format")) {
+      ctx.log('{"status":"unavailable"}');
+      return 2;
+    }
     ctx.logError(message);
     // search keeps its research contract: exit 1 is a measured "no match", so a
     // call that never searched is unavailable (2), not a zero.

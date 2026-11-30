@@ -26,7 +26,7 @@ test("the four private marker pattern copies have one source and one flag set", 
   const copies = {
     "claude/hooks/privacy-boundary-guard.mts": literal("claude/hooks/privacy-boundary-guard.mts", "PRIVATE_PATTERN"),
     "claude/hooks/lib/dispatch-policy.mts": literal("claude/hooks/lib/dispatch-policy.mts", "PRIVACY_PATTERN"),
-    "codex/hooks/privacy-boundary-guard.mts": literal("codex/hooks/privacy-boundary-guard.mts", "PRIVATE"),
+    "codex/hooks/privacy-boundary-policy.mts": literal("codex/hooks/privacy-boundary-policy.mts", "PRIVATE"),
     "claude/hooks/lib/denial-journal.mts": literal("claude/hooks/lib/denial-journal.mts", "PRIVATE_MARKER_PATTERN"),
   };
   for (const [rel, copy] of Object.entries(copies)) {

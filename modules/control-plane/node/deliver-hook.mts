@@ -2,6 +2,8 @@
 import { isClaudeSlot, isClaudeSlotResult, isNodeId, type ClaudeSlotSelection } from "../protocol.mts";
 import { readSlotExchange, writeSlotExchange, slotExchangeFile } from "./exchange.mts";
 import fs from "node:fs";
+import { appendPackageRecall } from "./codex-package-recall.mts";
+import type { InboxRecord } from "./inbox.mts";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -9,7 +11,7 @@ import { markListenerIdle, mayContinue } from "./autonomy.mts";
 import { nodePaths, readConfig } from "./config.mts";
 import { isCodexSessionId } from "./codex-sessions.mts";
 import { reconcileNativeQueues } from "./codex-native-reconcile.mts";
-import { CODEX_FORK_ENV, deliverForCodex } from "./deliver-codex.mts";
+import { CODEX_CONTEXT_BYTES, CODEX_FORK_ENV, deliverForCodex } from "./deliver-codex.mts";
 import {
   contextOutput, deliveryContext, RECORD_LOCK_BUDGET_MS, retryOffered, sessionInbox, type HookDeps,
 } from "./deliver-core.mts";
@@ -116,7 +118,22 @@ export function runHook(stdin: string, deps: HookDeps, write: (text: string) => 
 export async function runCodexHook(stdin: string, deps: HookDeps, write: (text: string) => void,
   warn: (line: string) => void,
   reconcile: (owner: string) => Promise<void> = (owner) => reconcileNativeQueues(deps.paths, owner)): Promise<void> {
-  runHook(stdin, deps, write, warn, "codex");
+  let out = "";
+  let offers: readonly InboxRecord[] = [], refs: readonly string[] = [];
+  runHook(stdin, { ...deps, onCodexOffers(records, owners) { offers = records; refs = owners; } }, (text) => { out = text; }, warn, "codex");
+  if (out && offers.length) {
+    try {
+      const { hookSpecificOutput: context } = JSON.parse(out);
+      const { session_id: owner, cwd } = JSON.parse(stdin);
+      if (context?.hookEventName === "UserPromptSubmit" && isCodexSessionId(owner)) {
+        const text = await appendPackageRecall(context.additionalContext, offers, {
+          owner, refs, cwd, paths: deps.paths, env: deps.recallEnv, maxBytes: CODEX_CONTEXT_BYTES,
+        });
+        out = contextOutput("UserPromptSubmit", text);
+      }
+    } catch { /* Preserve the unmodified offer and ACK when recall fails. */ }
+  }
+  if (out) write(out);
   // A hook of a Codex fork helper reconciles nothing (issue #408).
   if (process.env[CODEX_FORK_ENV] === "1") return;
   try {
