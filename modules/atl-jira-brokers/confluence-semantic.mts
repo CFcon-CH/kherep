@@ -2,8 +2,9 @@
 // #1020, #1028). `twg` asks Rovo search (confluence-semantic-twg.mts); `model`
 // ranks a pool built on the host with the small model of the calling runtime
 // (confluence-semantic-model.mts); `local` ranks the same pool with the pinned
-// cross-encoder on this host (confluence-semantic-local.mts). Everything either returns is a PROPOSAL,
-// filtered afterwards against the space index in confluence-related.mts.
+// cross-encoder on this host (confluence-semantic-local.mts). Everything any of
+// them returns is a PROPOSAL, filtered afterwards against the space index in
+// confluence-related.mts.
 //
 // A failed search and a search with no hits are different facts and must not
 // collapse into the same empty array (golden rule 12). The reason travels with

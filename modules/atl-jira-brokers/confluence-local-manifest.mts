@@ -67,7 +67,6 @@ export const weightsOf = (manifest: LocalManifest): PinnedFile =>
 // everywhere; Linux GPU is out of v1. Never two devices within one ranking.
 export type Device = "dml" | "coreml" | "cpu";
 export type Fallback = "none" | "no-ep" | "ep-init" | "oom" | "probe" | "forced";
-export const DEVICES: readonly Device[] = ["dml", "coreml", "cpu"];
 
 // Platforms with a bundled onnxruntime-node 1.31.1 binary. darwin/x64 has
 // none (design D4): it fails closed.

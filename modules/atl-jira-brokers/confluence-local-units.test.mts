@@ -139,6 +139,10 @@ test("scorer: a non-finite logit, unexpected special tokens and a missing runtim
   await assert.rejects(createScorer({ runtime: stubRuntime(box.home, "ok"), models: box.models, device: "cpu" }), /expected special tokens/);
   await assert.rejects(createScorer({ runtime: path.join(box.home, "absent"), models: box.models, device: "cpu" }),
     (error: unknown) => error instanceof ScorerError && error.kind === "load");
+  // A broken tokenizer file on a GPU is a load failure, never a GPU start failure that would allow the CPU retry.
+  writeFileSync(path.join(box.models, "tokenizer.json"), "{not json");
+  await assert.rejects(createScorer({ runtime: stubRuntime(box.home, "ok"), models: box.models, device: "dml" }),
+    (error: unknown) => error instanceof ScorerError && error.kind === "load" && /^the local tokenizer could not load: /.test(error.message));
 });
 
 test("the manifest pins the runtime lockfile it ships", () => {
