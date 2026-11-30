@@ -93,6 +93,26 @@ test("prelaunch refuses concurrent changes and rolls back only its own writes", 
   assert.equal(fs.existsSync(f.file(files.lock)), false);
 });
 
+test("rollback refuses a redirected managed parent and restores unaffected files", async (t) => {
+  const { f, options, deps } = installed(t);
+  const agent = "agents/kherep-builder.toml";
+  const originalAgent = f.read(agent);
+  const originalConfig = f.read("config.toml"), originalReceipt = f.read(files.receipt);
+  const moved = path.join(f.root, "moved-fixture-agents");
+  let writtenAgent: string | undefined;
+  await assert.rejects(startCodex(options, { ...deps, afterWrite: (target) => {
+    if (target !== "config.toml") return;
+    writtenAgent = f.read(agent);
+    fs.renameSync(f.file("agents"), moved);
+    fs.symlinkSync(moved, f.file("agents"), process.platform === "win32" ? "junction" : "dir");
+  } }), { message: "codex-start-rollback-conflict" });
+  assert.ok(writtenAgent);
+  assert.notEqual(writtenAgent, originalAgent);
+  assert.equal(fs.readFileSync(path.join(moved, "kherep-builder.toml"), "utf8"), writtenAgent);
+  assert.equal(f.read("config.toml"), originalConfig);
+  assert.equal(f.read(files.receipt), originalReceipt);
+});
+
 test("refuses source policy drift and unrelated dispatch snapshot changes", async (t) => {
   const { f, options, deps, source } = installed(t);
   const policyPath = "codex/parity/model-policy.toml", capabilityPath = "codex/parity/capabilities.json";

@@ -53,17 +53,43 @@ test("checks only the declared workspace ancestry up to its Git boundary", (t) =
   assert.throws(() => assertWorkspaceConfig(caseAlias, workspace, "linux"), { message: "codex-start-project-config" });
 });
 
+test("reads a managed artifact relative to its canonical home", (t) => {
+  const home = workdir(t);
+  fs.mkdirSync(path.join(home, "orchestra"));
+  fs.writeFileSync(path.join(home, "orchestra", "managed.toml"), "synthetic\n");
+  assert.equal(readManagedText(home, "orchestra/managed.toml"), "synthetic\n");
+  assert.equal(readManagedText(home, "missing/nested/managed.toml", true), undefined);
+  assert.equal(readManagedText(home, "orchestra/missing.toml", true), undefined);
+});
+
+test("rejects artifact names outside the managed relative path grammar", (t) => {
+  const home = workdir(t);
+  for (const name of [path.join(home, "managed.toml"), path.join(path.dirname(home), "outside.toml"), "orchestra/../managed.toml", "../managed.toml",
+    "orchestra\\managed.toml", "orchestra/./managed.toml", "orchestra//managed.toml", "C:managed.toml"]) {
+    assert.throws(() => readManagedText(home, name, true), { message: "codex-start-target-not-regular" }, name);
+  }
+});
+
+test("rejects a linked managed parent even when the optional artifact is absent", (t) => {
+  const directory = workdir(t), home = path.join(directory, "home"), outside = path.join(directory, "outside");
+  fs.mkdirSync(home);
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(home, "orchestra"), process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => readManagedText(home, "orchestra/missing.toml", true), { message: "codex-start-target-not-regular" });
+});
+
 test("rejects non-regular, oversized and invalid UTF-8 managed inputs", (t) => {
   const directory = workdir(t), file = path.join(directory, "managed.toml");
-  assert.doesNotThrow(() => assertRegular(file, false, true));
-  assert.throws(() => readManagedText(directory), { message: "codex-start-target-not-regular" });
+  fs.mkdirSync(path.join(directory, "nested"));
+  assert.doesNotThrow(() => assertRegular(directory, "managed.toml", false, true));
+  assert.throws(() => readManagedText(directory, "nested"), { message: "codex-start-target-not-regular" });
   fs.writeFileSync(file, Buffer.alloc(1_048_577));
-  assert.throws(() => readManagedText(file), { message: "codex-start-target-unreadable" });
+  assert.throws(() => readManagedText(directory, "managed.toml"), { message: "codex-start-target-unreadable" });
   fs.writeFileSync(file, Buffer.from([0xc3]));
-  assert.throws(() => readManagedText(file), { message: "codex-start-target-unreadable" });
+  assert.throws(() => readManagedText(directory, "managed.toml"), { message: "codex-start-target-unreadable" });
   if (process.platform !== "win32") {
     const link = path.join(directory, "linked.toml");
     fs.linkSync(file, link);
-    assert.throws(() => readManagedText(link), { message: "codex-start-target-not-regular" });
+    assert.throws(() => readManagedText(directory, "linked.toml"), { message: "codex-start-target-not-regular" });
   }
 });

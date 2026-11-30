@@ -3,7 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { record } from "./model-policy.mts";
 import { parseModelPolicyJson } from "./model-policy-user.mts";
-import { assertRegular, CONFIG, PARITY, readManagedText } from "./start-model-artifacts.mts";
+import { CONFIG, PARITY, readManagedText } from "./start-model-artifacts.mts";
 import { configuredLimits, LEGACY_THREADS, managed, MAX_TOML_INTEGER, MIN_DEPTH, MIN_THREADS, THREADS,
   type AdvisorCapacityReceipt, type Managed } from "./agent-capacity-config.mts";
 export { planAdvisorCapacity, type AdvisorCapacityReceipt } from "./agent-capacity-config.mts";
@@ -15,14 +15,15 @@ function drift(reason: DriftReason): AdvisorCapacityCheck {
   return { status: "drift", reason };
 }
 
-function canonicalHome(home: string): string {
+function canonicalHome(home: string): string;
+function canonicalHome(home: string, optional: true): string | undefined;
+function canonicalHome(home: string, optional = false): string | undefined {
   if (!path.isAbsolute(home)) throw new Error("target-unreadable");
-  const actual = fs.realpathSync.native(home);
-  assertRegular(actual, true);
-  const orchestra = path.join(actual, "orchestra");
-  assertRegular(orchestra, true);
-  if (path.relative(orchestra, fs.realpathSync.native(orchestra))) throw new Error("target-unreadable");
-  return actual;
+  try { return fs.realpathSync.native(home); }
+  catch (error) {
+    if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 function validCount(value: unknown, minimum: bigint): boolean {
@@ -47,9 +48,10 @@ function parsedReceipt(text: string): AdvisorCapacityReceipt | { status: "unmana
 
 export function advisorCapacityOptedOut(codexHome: string): boolean {
   try {
-    if (!path.isAbsolute(codexHome)) throw new Error();
-    if (!fs.lstatSync(path.join(codexHome, PARITY), { throwIfNoEntry: false })) return false;
-    return parsedReceipt(readManagedText(path.join(canonicalHome(codexHome), PARITY))).status === "opted-out";
+    const home = canonicalHome(codexHome, true);
+    if (home === undefined) return false;
+    const receipt = readManagedText(home, PARITY, true);
+    return receipt !== undefined && parsedReceipt(receipt).status === "opted-out";
   } catch {
     throw new Error("advisor-capacity-intent-unavailable: select --preserve-agent-limits or --manage-agent-limits");
   }
@@ -61,7 +63,7 @@ export function checkAdvisorCapacity(codexHome: string, exact?: AdvisorCapacityR
   let home: string, receiptText: string;
   try {
     home = canonicalHome(codexHome);
-    receiptText = readManagedText(path.join(home, PARITY));
+    receiptText = readManagedText(home, PARITY);
   } catch { return drift("target-unreadable"); }
   let recorded: AdvisorCapacityReceipt | { status: "unmanaged" };
   try { recorded = parsedReceipt(receiptText); }
@@ -69,7 +71,7 @@ export function checkAdvisorCapacity(codexHome: string, exact?: AdvisorCapacityR
   if (exact && !isDeepStrictEqual(exact, recorded)) return drift("receipt-invalid");
   if (recorded.status !== "managed" && !exact) return recorded;
   let config: string;
-  try { config = readManagedText(path.join(home, CONFIG)); }
+  try { config = readManagedText(home, CONFIG); }
   catch { return drift("target-unreadable"); }
   if (recorded.status !== "managed") return recorded;
   let limits: ReturnType<typeof configuredLimits>;
