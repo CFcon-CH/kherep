@@ -71,12 +71,19 @@ function spawnHook(stdin: string, env: Record<string, string | undefined>) {
   return spawnSync(process.execPath, [path.join(HERE, "research-first.mts")], { input: stdin, encoding: "utf8", env: merged });
 }
 
+// Issue #1031. With KHEREP_RECALL=off the hook prints today's instruction; with
+// the recall on, a payload without a prompt is banal and stays silent (the
+// recall cases live in research-first-recall.test.mts).
 test("as a hook: JSON additionalContext in scope, silence out of scope, exit 0 always", () => {
-  const inside = spawnHook(JSON.stringify({ cwd: `${WORKSPACE}/x` }), ENV);
+  const inside = spawnHook(JSON.stringify({ cwd: `${WORKSPACE}/x` }), { ...ENV, KHEREP_RECALL: "off" });
   assert.equal(inside.status, 0);
   const out = JSON.parse(inside.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
   assert.equal(out.hookSpecificOutput.hookEventName, "UserPromptSubmit");
   assert.match(out.hookSpecificOutput.additionalContext, /RESEARCH FIRST/);
+
+  const banal = spawnHook(JSON.stringify({ cwd: `${WORKSPACE}/x` }), { ...ENV, KHEREP_RECALL: "on" });
+  assert.equal(banal.status, 0);
+  assert.equal(banal.stdout, "", "no prompt is a banal prompt: no search, no text");
 
   const outside = spawnHook(JSON.stringify({ cwd: "/Users/tester/elsewhere" }), ENV);
   assert.equal(outside.status, 0);
