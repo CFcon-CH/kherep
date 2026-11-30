@@ -14,7 +14,7 @@ increments the minor version; every other release increments the patch version.
 - Claude recalls the knowledge space automatically (#1031). `research-first`
   runs one broker search for every relevant prompt in the workspace, and the
   new PreToolUse hook `kb-recall-dispatch` runs one for every dispatch brief,
-  appending the result to the brief through `updatedInput`. Each search is
+  delivered to the started subagent (see #1039 under Changed). Each search is
   bounded to 15 s inside the 30 s hook timeout. The result is injected as
   `KB RECALL (backend=<backend>, hits=<n>):` with up to five page lines,
   `KB RECALL: no matching page (backend=<backend>)`,
