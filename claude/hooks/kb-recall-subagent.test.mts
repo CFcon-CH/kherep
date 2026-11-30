@@ -77,6 +77,13 @@ test("sequential starts take the records in the order the dispatch hooks started
   assert.equal(subagentRecall(startPayload("order-agent"), box.home, box.env())!.hookSpecificOutput.additionalContext, late!.hookSpecificOutput.additionalContext);
 });
 
+test("accepted limit: a recorded dispatch that never starts (guard deny) shifts the next start of its type by one record", () => {
+  const orphan = dispatch("orphan-agent", brief("denied"), hits("401", "Denied page"));
+  const started = dispatch("orphan-agent", brief("started"), hits("402", "Started page"));
+  assert.equal(start("orphan-agent")!.hookSpecificOutput.additionalContext, orphan);
+  assert.equal(start("orphan-agent")!.hookSpecificOutput.additionalContext, started);
+});
+
 test("kill switch: KHEREP_RECALL=off delivers nothing and claims nothing", () => {
   const block = dispatch("killswitch-agent", brief("kill switch"));
   assert.equal(start("killswitch-agent", { KHEREP_RECALL: "off" }), null);
