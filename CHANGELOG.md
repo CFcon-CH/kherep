@@ -11,6 +11,21 @@ increments the minor version; every other release increments the patch version.
 
 ### Added
 
+- Claude recalls the knowledge space automatically (#1031). `research-first`
+  runs one broker search for every relevant prompt in the workspace, and the
+  new PreToolUse hook `kb-recall-dispatch` runs one for every dispatch brief,
+  appending the result to the brief through `updatedInput`. Each search is
+  bounded to 15 s inside the 30 s hook timeout. The result is injected as
+  `KB RECALL (backend=<backend>, hits=<n>):` with up to five page lines,
+  `KB RECALL: no matching page (backend=<backend>)`,
+  `KB RECALL unavailable: <reason>` or `KB RECALL skipped: privacy`.
+  Banal prompts and briefs are not searched, private ones are skipped, and
+  hit titles that match the privacy predicate are left out. Up to 600 cleaned
+  characters of the prompt go to Atlassian and the model provider. The local
+  log `<claude-home>/.cache/kb-recall/<session>.jsonl` holds the query's
+  sha256 and length, never its text. `KHEREP_RECALL=off` switches the recall
+  off.
+
 - Codex defaults to Terra (`gpt-6.1-terra`) for Central Brain search on native Windows
   and macOS (#1020), using Kherep's separate app authorization under the user's ChatGPT
   account. The broker verifies the site's resolved space key and ID against the
@@ -213,6 +228,12 @@ increments the minor version; every other release increments the patch version.
 
 ### Changed
 
+- `research-stop` on Claude counts a recall that `research-first` delivered
+  into the turn (hits or a verified empty, read from the transcript) as the
+  knowledge-space lookup. With the recall on, the opt-out
+  `[research: none - <reason>]` counts only after a banal or a
+  privacy-skipped prompt; `KHEREP_RECALL=off` restores it for every prompt
+  (#1031).
 - `atl-confluence.mts`, `atl-confluence-ccoder.mts` and
   `confluence-related.mts` are split below the file-size limit: the shared page
   verbs move to `confluence-page-cli.mts`, the space inventory to

@@ -32,6 +32,11 @@
             "type": "command",
             "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" pretool \"__KHEREP_CLAUDE_HOME__/hooks/guard-dispatch.mts\" \"__KHEREP_CLAUDE_HOME__/hooks/dispatch-contract-guard.mts\"",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" reader \"__KHEREP_CLAUDE_HOME__/hooks/kb-recall-dispatch.mts\"",
+            "timeout": 30
           }
         ]
       },
@@ -192,7 +197,8 @@
           },
           {
             "type": "command",
-            "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" reader \"__KHEREP_CLAUDE_HOME__/hooks/research-first.mts\""
+            "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" reader \"__KHEREP_CLAUDE_HOME__/hooks/research-first.mts\"",
+            "timeout": 30
           },
           {
             "type": "command",

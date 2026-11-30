@@ -7,7 +7,7 @@ import { readStdinBytes as canonical } from "../claude/hooks/lib/stdin-reader.mt
 import { readStdinBytes as codex } from "../codex/hooks/stdin-reader.mts";
 import { readStdinBytes as controlPlane } from "../modules/control-plane/node/stdin-reader.mts";
 
-// The reviewed 44-site scope; neither fixture readers nor indirect integrity read(0) is migrated.
+// The reviewed 45-site scope (issue #1031 added kb-recall-dispatch.mts); neither fixture readers nor indirect integrity read(0) is migrated.
 const READERS = [
   "bootstrap/prepare-secrets.mts",
   "claude/hooks/atlassian-destructive-guard.mts",
@@ -15,6 +15,7 @@ const READERS = [
   "claude/hooks/critical-file-integrity.mts",
   "claude/hooks/dispatch-contract-guard.mts",
   "claude/hooks/drift-check-nudge.mts",
+  "claude/hooks/kb-recall-dispatch.mts",
   "claude/hooks/drift-managed-path-watch.mts",
   "claude/hooks/live-hook-integrity.mts",
   "claude/hooks/loc-watch.mts",
@@ -55,8 +56,8 @@ const READERS = [
   "modules/control-plane/node/wake-hook.mts"
 ] as const;
 
-test("all 44 reviewed production readers await explicit null-cap byte transport", () => {
-  assert.equal(READERS.length, 44);
+test("all 45 reviewed production readers await explicit null-cap byte transport", () => {
+  assert.equal(READERS.length, 45);
   for (const relative of READERS) {
     const source = fs.readFileSync(path.resolve(import.meta.dirname, "..", relative), "utf8");
     assert.doesNotMatch(source, /readFileSync\(\s*(?:0|process\.stdin\.fd)(?:\s*[,)]|\s*\))/u, relative);
