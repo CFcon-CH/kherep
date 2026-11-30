@@ -11,9 +11,9 @@ import { run as claude } from './github-claude.mts';
 import { stubWindowsAcl } from './flow.fixture.mts';
 import { BRANCH, HEAD, REF, repository, setup } from './branch-delete.fixture.mts';
 stubWindowsAcl();
-test('branch.delete requests exactly contents:write and declares twelve requests; no other handler raises the cap',()=>{
+test('branch.delete requests exactly contents:write and only branch.delete and pr.ready declare request limits',()=>{
   assert.deepEqual(permissionsFor('branch.delete',false),{contents:'write'});
-  assert.deepEqual(Object.entries(HANDLERS).filter(([,h])=>h.requests!==undefined).map(([o,h])=>[o,h.requests]),[['branch.delete',12]]);
+  assert.deepEqual(Object.entries(HANDLERS).filter(([,h])=>h.requests!==undefined).map(([o,h])=>[o,h.requests]),[['branch.delete',12],['pr.ready',13]]);
 });
 for (const runtime of ['claude','codex'] as const) test(`${runtime} branch.delete deletes the ref once, verifies and never replays`,async t=>{
   const s=setup(t,runtime), operationId=randomUUID();
