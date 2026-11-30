@@ -7,6 +7,8 @@ const turn = (assistantText: string, calls: ToolCall[]): ParsedTurn => ({
   assistantText,
   finalAssistantText: assistantText,
   calls,
+  originalPrompt: "",
+  recallDigests: [],
 });
 
 const read = (name: "Read" | "Grep" | "Glob"): ToolCall => ({ name, input: {} });

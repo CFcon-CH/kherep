@@ -28,10 +28,13 @@ export { budgetFor, runAdaptedHook, type AdaptedOptions, type AdaptedResult } fr
 // The pre-intent entry has `timeout = 15` (pinned too): the hook waits up to 8 s for its receipt.
 const HOOK_TIMEOUT_MS = 10_000;
 const INTENT_HOOK_TIMEOUT_MS = 15_000;
+const RECALL_DISPATCH_TIMEOUT_MS = 22_000;
+const RECALL_DISPATCH = path.basename(process.argv[2] || "") === "codex-dispatch-contract-guard.mts"
+  && process.argv[3] === "pre" && process.argv[4] === "--recall-dispatch";
 const SAFETY_MARGIN_MS = 1_500;
 const PHASE_ARG = process.argv[3] || "pre"; // never pre-intent when the shell dispatcher imports this module
 const START = Math.floor(Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : Date.now());
-const DEADLINE = START + (PHASE_ARG === INTENT_PHASE ? INTENT_HOOK_TIMEOUT_MS : HOOK_TIMEOUT_MS) - SAFETY_MARGIN_MS;
+const DEADLINE = START + (RECALL_DISPATCH ? RECALL_DISPATCH_TIMEOUT_MS : PHASE_ARG === INTENT_PHASE ? INTENT_HOOK_TIMEOUT_MS : HOOK_TIMEOUT_MS) - SAFETY_MARGIN_MS;
 const remaining = (): number => Math.max(0, DEADLINE - Date.now());
 const GUARD_TIMEOUT_MS = 5_000;
 const INTENT_GUARD_TIMEOUT_MS = 12_000;
@@ -213,7 +216,14 @@ async function main(target: string | undefined, phase: string): Promise<void> {
     { guardArgs: process.argv.slice(4), deadline: DEADLINE });
   const [notice] = await Promise.all([within(recheck(raw, result.broken), remaining(),
     () => "hook integrity re-check unavailable (no result before the hook deadline)"), journalCall(payload as HookPayload, result.verdicts)]);
-  emit(result.verdict, result.stderr, notice, phase);
+  let verdict = result.verdict;
+  if (RECALL_DISPATCH && verdict?.decision !== "deny") {
+    try {
+      const { recallDispatch } = await import("./kb-recall-dispatch.mts");
+      verdict = await recallDispatch(payload as HookPayload, verdict, remaining() - 500);
+    } catch { /* Keep the existing dispatch decision if recall cannot load. */ }
+  }
+  emit(verdict, result.stderr, notice, phase);
 }
 
 // Node loads the main module from its real path, so a script started through a

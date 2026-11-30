@@ -105,12 +105,16 @@ test("kein endungsloses require zeigt auf eine migrierte .mts: Node löst das ni
     `endungsloses require auf eine TypeScript-Datei, zur Laufzeit MODULE_NOT_FOUND:\n  ${stale.join("\n  ")}`);
 });
 
-// codex/hooks/privacy-boundary-guard.mts lädt die Policy-Libs über
+// codex/hooks/privacy-boundary-policy.mts lädt die Policy-Libs über
 // require(path.join(libRoot, "<name>")): der Pfad steht erst zur Laufzeit fest,
 // der Dateiname aber im Quelltext. Genau dieser Name fällt beim Rename durch.
 test("der Codex-Privacy-Guard benennt Lib-Dateien, die in claude/hooks/lib liegen", () => {
-  const guard = path.join("codex", "hooks", "privacy-boundary-guard.mts");
+  const guard = path.join("codex", "hooks", "privacy-boundary-policy.mts");
   const text = fs.readFileSync(path.join(repo, guard), "utf8");
+  for (const entry of ["privacy-boundary-guard.mts", "kb-recall.mts"]) {
+    const consumer = fs.readFileSync(path.join(repo, "codex", "hooks", entry), "utf8");
+    assert.match(consumer, /import \{ evaluate \} from "\.\/privacy-boundary-policy\.mts"/);
+  }
   const named = [...text.matchAll(/path\.join\(\s*libRoot\s*,\s*(["'])([^"']+)\1\s*\)/g)].map((m) => m[2]);
   assert.ok(named.length > 0, `${guard} lädt die Libs nicht mehr über path.join(libRoot, ...) - Test nachziehen`);
   const libDir = path.join(repo, "claude", "hooks", "lib");

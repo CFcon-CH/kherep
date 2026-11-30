@@ -25,7 +25,12 @@ increments the minor version; every other release increments the patch version.
   log `<claude-home>/.cache/kb-recall/<session>.jsonl` holds the query's
   sha256 and length, never its text. `KHEREP_RECALL=off` switches the recall
   off.
-
+- Codex automatically recalls Central Brain evidence for eligible prompts, worker briefs,
+  and complete owner-verified team packages (#1031). The installed broker applies
+  privacy and scope checks, times out after 15 seconds, and returns bounded source
+  labels. Verified native recall satisfies the Central Brain Stop check while
+  repository changes still require code-graph research. `KHEREP_RECALL=off`
+  restores the manual workflow.
 - Codex defaults to Terra (`gpt-6.1-terra`) for Central Brain search on native Windows
   and macOS (#1020), using Kherep's separate app authorization under the user's ChatGPT
   account. The broker verifies the site's resolved space key and ID against the

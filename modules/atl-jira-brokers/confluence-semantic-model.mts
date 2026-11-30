@@ -143,7 +143,7 @@ const SCOPE_UNAVAILABLE = "the configured knowledge space is unavailable or malf
 const SCOPE_MISMATCH = "Terra ranking is limited to the configured knowledge space";
 const MAX_SCOPE_BYTES = 32_000;
 
-async function codexScopeError(pool: SemanticPool, scope: CodexScope): Promise<string | null> {
+export async function codexScopeError(pool: Pick<SemanticPool, "session" | "spaceKey" | "spaceId">, scope: CodexScope): Promise<string | null> {
   try {
     if (pool.session.origin !== scope.origin()) return SCOPE_MISMATCH;
     const file = await open(path.join(scope.home, "kherep", "confluence.json"), "r");

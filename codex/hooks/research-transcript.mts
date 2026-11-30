@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { recallDigest } from "./kb-recall-evidence.mts";
 import { inputRecord, nestedToolCalls, type ParsedToolCall } from "./research-exec-parser.mts";
 
 export type ToolCall = ParsedToolCall;
-export interface ParsedTurn { assistantText: string; finalAssistantText: string; calls: ToolCall[] }
+export interface ParsedTurn {
+  assistantText: string; finalAssistantText: string; calls: ToolCall[];
+  originalPrompt: string; recallDigests: string[];
+}
 export interface ResearchFacts { brain: boolean; codeGraph: boolean; codeWork: boolean; substantial: boolean }
 export type Exists = (candidate: string) => boolean;
 
@@ -63,6 +67,23 @@ function callsFrom(entry: RecordLike): ToolCall[] {
   return [{ name: payload.name, input }];
 }
 
+function deliveredHookContexts(turn: RecordLike[], firstUser: number): string[] {
+  if (firstUser < 0) return [];
+  const digests: string[] = [];
+  for (const entry of turn.slice(firstUser + 1)) {
+    const payload = object(entry.payload);
+    if (entry.type !== "response_item" || !payload) continue;
+    if (payload.type !== "message" || payload.role === "user" || payload.role === "assistant") break;
+    if (payload.role !== "developer" || !Array.isArray(payload.content) || payload.content.length !== 1) continue;
+    const kinds = object(payload.internal_chat_message_metadata_passthrough)?.content_item_kinds;
+    if (!Array.isArray(kinds) || kinds.length !== 1 || kinds[0] !== "hooks.additional_context") continue;
+    const content = object(payload.content[0]);
+    if (content?.type === "input_text" && typeof content.text === "string"
+      && content.text.length <= 8192 && content.text.includes("\nKB RECALL")) digests.push(recallDigest(content.text));
+  }
+  return digests;
+}
+
 export function parseRollout(raw: string, requestedTurnId?: string): ParsedTurn | null {
   const entries: RecordLike[] = [];
   for (const line of raw.split(/\r?\n/).filter(Boolean)) {
@@ -93,7 +114,11 @@ export function parseRollout(raw: string, requestedTurnId?: string): ParsedTurn 
     return entry.type === "response_item" && payload.type === "message" && payload.role === "assistant"
       ? textContent(payload) : "";
   }).filter(Boolean);
+  const firstUser = turn.findIndex(isUserMessage);
   return {
+    originalPrompt: firstUser < 0 ? "" : textContent(payloadOf(turn[firstUser])),
+    recallDigests: requestedTurnId && isTaskStart(turn[0]) && taskId(turn[0]) === requestedTurnId
+      ? deliveredHookContexts(turn, firstUser) : [],
     assistantText: assistantParts.join(""),
     finalAssistantText: assistantParts.at(-1) || "",
     calls: turn.flatMap(callsFrom),

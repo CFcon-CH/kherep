@@ -21,6 +21,14 @@ one additional canonical helper through one explicit source override, retaining
 its exact inventory and per-file hash checks. Installed copies never resolve a
 source shim through a checkout fallback.
 
+## Automatic Central Brain recall
+
+The full installer records the workspace in its parity receipt and copies the Codex recall and privacy-policy modules into the managed hook directory. Prompt and dispatch recall both use that installed binding and the Codex Confluence broker. The broker receives a bounded query on stdin and returns a single structured result. The query process inherits `KHEREP_RECALL=off` and cannot start a recursive recall. The unchanged default broker format still serves manual lookups.
+
+The prompt hook emits typed developer context and saves a local digest after writing it. Stop credits a hit or verified empty only when the matching native developer item is recorded in that same turn. A typed privacy skip suppresses Central Brain advice and leaves the code-graph gate in place. The dispatch adapter waits for the existing contract guard, then uses native `updatedInput` to preserve the allowed argument object and append recall to its message. A separate guard denial takes precedence.
+
+The Control Plane collects the complete, owner-verified records from its existing offer transaction. Both Codex prompt delivery and explicit `msg inbox --receive` run recall after releasing the record locks. They load the installed Codex module, screen the full `PACKAGE`, and search with its title and `GOAL`. The result can occupy only the remaining context budget and is appended outside peer text. Offer and acknowledgment state remain in the existing delivery path.
+
 ## Memory backends
 
 Memory is unconfigured. The only accepted explicit `InstallOptions.memoryProvider` or `--memory-provider-config` selection is `{ "provider": "unconfigured" }`; the installer persists it in `orchestra/memory-provider.json`. Shared knowledge is the Central Brain: a dedicated Confluence space that `codex-obs` reaches through its narrow local service-account publication adapter (see turn-completion observations below). Invalid selections stop installation.
