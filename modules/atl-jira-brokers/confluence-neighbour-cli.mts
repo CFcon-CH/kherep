@@ -10,6 +10,8 @@ import { findSpace, getPageBody, listChildren, listLabels, movePage, updatePage 
 import { reportContext, reportOrphans, reportRelated, type NeighbourDeps } from "./confluence-neighbours.mts";
 import { spaceIndex } from "./confluence-related.mts";
 import type { Proposals, SemanticOptions } from "./confluence-semantic.mts";
+import { codexHome } from "./confluence-model-gates.mts";
+import { codexScopeError } from "./confluence-semantic-model.mts";
 import { createSession, siteOrigin, type ConfluenceContext } from "./confluence-session.mts";
 import { stitchCandidates, stitchDecisions, stitchSweep } from "./confluence-stitch.mts";
 
@@ -24,6 +26,7 @@ export interface NeighbourCliContext extends ConfluenceContext {
   // Creates a new file and fails on an existing one. Only stitch --out uses it.
   writeNew?: (path: string, text: string) => Promise<void>;
   readBodyBytes?: (file: string) => Promise<Uint8Array>;
+  readRecallQuery?: () => Promise<Uint8Array>;
 }
 
 export type NeighbourArgs = Record<string, string | undefined>;
@@ -133,17 +136,30 @@ export async function cmdStitch(ctx: NeighbourCliContext, args: NeighbourArgs): 
 // and nothing in the space matched, 2 the search could not run. A search that
 // never ran is UNKNOWN and must not read like a measured zero (golden rule 12).
 export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): Promise<number> {
+  // Only the Codex entry accepts --format. Both default CLI protocols stay the same.
+  const machine = args.format !== undefined;
+  let backend: "model:codex" | "twg" | undefined;
   try {
-    const query = (args.query ?? "").trim();
+    const input = machine && args.query === "-" ? await ctx.readRecallQuery?.() : undefined;
+    const query = (input ? new TextDecoder("utf-8", { fatal: true }).decode(input) : args.query ?? "").trim();
+    if (machine && (input && input.byteLength > 2400 || Array.from(query).length > 600)) throw new ConfluenceError("Recall query exceeds its limit.");
     if (!query) throw new ConfluenceError("--query is missing.");
     const limit = positive(args.limit, "--limit") ?? 3;
+    if (machine && (args.format !== "recall" || limit > 5)) throw new ConfluenceError("Invalid recall format or limit.");
     const deps = await neighbourDeps(ctx, args);
+    if (machine && await codexScopeError(deps, { home: codexHome(ctx.env), origin: () => siteOrigin(ctx.env) })) {
+      throw new ConfluenceError("Recall requires the configured knowledge space.");
+    }
     const index = await spaceIndex(deps.session, deps.spaceId);
     // Issue #315: both backends use the 100-proposal cap of one ranked twg page.
     const asked = Math.min(Math.max(limit, 25), 100);
     const proposed = await deps.semantic(query, asked, { spaceKey: deps.spaceKey, pool: { session: deps.session, spaceKey: deps.spaceKey, spaceId: deps.spaceId, pages: index } });
+    if (machine) {
+      if (proposed.backend !== "model:codex" && proposed.backend !== "twg") throw new ConfluenceError("Unverified recall backend.");
+      backend = proposed.backend;
+    }
     if (proposed.error) {
-      ctx.logError(proposed.error);
+      if (!machine) ctx.logError(proposed.error);
       throw new ConfluenceError("Nothing was searched, so nothing was found. This result is UNKNOWN, not zero.");
     }
     const hits = new Map<string, string>();
@@ -157,21 +173,40 @@ export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): 
       hits.set(page.id, page.title);
     }
     const base = `${siteOrigin(ctx.env)}/wiki/spaces/${encodeURIComponent(deps.spaceKey)}/pages`;
+    const rows: Array<{ id: string; title: string; evidence: string; url: string }> = [];
     for (const [id, title] of hits) {
       const evidence = await listLabels(deps.session, id)
         .then((labels) => labels.filter((label) => label.startsWith("evidence-")).join(",") || "no evidence label")
         .catch(() => "evidence UNKNOWN - labels not readable");
-      ctx.log(`hit\t${id}\t${title}\t${evidence}\t${base}/${id}`);
+      const url = base + "/" + id;
+      if (machine) rows.push({ id, title, evidence, url });
+      else ctx.log(["hit", id, title, evidence, url].join("\t"));
     }
-    ctx.log(`truncated: ${more || items.length >= asked || limit > asked}`);
-    ctx.log(`count: ${hits.size}`);
-    ctx.log(`status: ${hits.size ? "hit" : "no match"}`);
+    const truncated = more || items.length >= asked || limit > asked;
+    const status = hits.size ? "hit" : "no match";
+    if (machine && backend) {
+      logRecallTrace(ctx, backend, status);
+      ctx.log(JSON.stringify({ status, count: hits.size, truncated, hits: rows }));
+    } else {
+      ctx.log("truncated: " + truncated);
+      ctx.log("count: " + hits.size);
+      ctx.log("status: " + status);
+    }
     return hits.size ? 0 : 1;
   } catch (error) {
-    ctx.logError(error instanceof ConfluenceError ? error.cliMessage : "Internal error.");
-    ctx.log("status: unavailable");
+    if (machine) {
+      if (backend) logRecallTrace(ctx, backend, "unavailable");
+      ctx.log('{"status":"unavailable"}');
+    } else {
+      ctx.logError(error instanceof ConfluenceError ? error.cliMessage : "Internal error.");
+      ctx.log("status: unavailable");
+    }
     return 2;
   }
+}
+
+function logRecallTrace(ctx: NeighbourCliContext, backend: "model:codex" | "twg", status: string): void {
+  ctx.logError("semantic-trace\tbackend=" + backend + "\tstatus=" + status);
 }
 
 // Where a space is and what hangs directly under a page. They sit here rather

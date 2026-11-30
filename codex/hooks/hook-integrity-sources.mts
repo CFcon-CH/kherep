@@ -6,7 +6,7 @@
  * reported (kind "self") and restored.
  */
 
-// privacy-boundary-guard.mts requires workspace-scope and private-path-policy by a
+// privacy-boundary-policy.mts requires workspace-scope and private-path-policy by a
 // computed path the walk cannot see (the other two are the latter's imports), and
 // dispatch-contract-guard.mts requires obs-brief-policy (issue #331) and
 // worker-brief-policy (issue #701) the same way,
@@ -15,7 +15,7 @@ export const COMPUTED: Record<string, string[]> = {
   // Registers the child guard edges appended by computedImports below; its re-check lib
   // is loaded by a computed path like the adapter's (issue #507, part 4).
   "kherep-maestro/codex-shell-checks.mts": ["guard-recheck", "tool-event-shape"],
-  "kherep-maestro/codex-privacy-boundary-guard.mts": ["workspace-scope", "private-path-policy", "private-path-rules", "real-path-policy"],
+  "kherep-maestro/privacy-boundary-policy.mts": ["workspace-scope", "private-path-policy", "private-path-rules", "real-path-policy"],
   "kherep-maestro/codex-dispatch-contract-guard.mts": ["obs-brief-policy", "worker-brief-policy", "obs-handback-state"],
   // Issue #731 PR-B: the promotion state lib, required the same way by the result check and the Stop hook.
   "kherep-maestro/codex-obs-result-check.mts": ["obs-handback-state"],
@@ -34,7 +34,8 @@ export const DISPATCHERS = new Set(["kherep-maestro/codex-hook-adapter.mts", "kh
 export const RENDERED = new Set(["kherep-maestro/codex-observation-stop.mts", "kherep-maestro/codex-observation-turn-completion.mts"]);
 // Copied from codex/hooks under their own name; every other plain name is a shared Claude guard.
 export const CODEX_HELPERS = new Set(["acceptance-policy.mts", "obs-candidate-policy.mts", "obs-result-policy.mts", "research-common.mts", "research-exec-parser.mts",
-  "research-transcript.mts", "post-edit-tool-calls.mts", "hook-adapter.mts", "hook-adapter-payload.mts", "hook-adapter-verdict.mts",
+  "research-transcript.mts", "kb-recall.mts", "kb-recall-evidence.mts", "kb-recall-dispatch.mts", "privacy-boundary-policy.mts",
+  "post-edit-tool-calls.mts", "hook-adapter.mts", "hook-adapter-payload.mts", "hook-adapter-verdict.mts",
   "hook-adapter-run.mts", "hook-integrity-repair.mts", "hook-integrity-sources.mts"]);
 
 // The checkout path of the versioned source of an installed file (rel to

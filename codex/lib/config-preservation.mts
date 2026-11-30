@@ -367,6 +367,7 @@ function prepareAnchoredConfig(config: string, options: ManagedConfigOptions, or
     );
     return [
       ...currentVariants.map(value => parityConfig.render({ ...value, contextWorkspace: options.contextWorkspace })),
+      ...currentVariants.map(value => parityConfig.render({ ...value, contextWorkspace: options.contextWorkspace, omitRecall: true })),
       ...[...currentVariants, ...beforeControlPlaneWindowsVariants].flatMap((value) =>
         [parityConfig.renderBeforeShellDispatcher(value), parityConfig.renderBeforeAdaptedDirectGuards(value),
           parityConfig.renderBeforeAdaptedIntentHook(value), parityConfig.renderBeforeSelfAssignment(value),
