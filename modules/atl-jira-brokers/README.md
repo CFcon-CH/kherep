@@ -45,7 +45,7 @@ The explicit `twg` backend runs the `twg` executable directly, without a shell. 
 
 The Codex `atl-confluence.mts` entry also accepts `search --space <key> --query - --limit 5 --format recall` for automatic recall (#1031). It reads the bounded query from stdin and verifies that the named space matches the installed scope. Stdout contains a single compact JSON record. Hit and no-match records contain `status`, `count`, `truncated` and `hits`, and unavailable carries only `status`. The sanitized `semantic-trace` on stderr identifies the backend that reached a semantic outcome. Process exits still mean 0 hit, 1 no match and 2 unavailable. Default text output and the Claude entry keep their existing contract.
 
-The semantic search has two backends behind one seam (issue #1020). `twg` asks Rovo search. `model` builds a candidate pool on the host with at most 65 pages. It combines BM25 over the loaded space inventory's leaf titles (top 40) with the excerpts from one CQL full-text request (`GET /wiki/rest/api/search`, `limit=25`, `excerpt=indexed`). Model output ranks only candidate numbers. The broker maps them back to the loaded space. The broker entry binds the runtime. `KHEREP_SEMANTIC_BACKEND=model|twg` selects a backend, and an unset value selects `model` on all platforms. This also applies to a generic request without a bound runtime, which reports the missing runtime. An invalid setting or a backend failure reports `semantic search did not run: <reason>` and ends the attempt. When the semantic half of `related` cannot run, a stdout line `semantic<TAB>unavailable<TAB><reason>` precedes `count:`.
+The semantic search has three backends behind one seam (issues #1020, #1028). `twg` asks Rovo search. `local` ranks the same pool as `model` on this host (see below). `model` builds a candidate pool on the host with at most 65 pages. It combines BM25 over the loaded space inventory's leaf titles (top 40) with the excerpts from one CQL full-text request (`GET /wiki/rest/api/search`, `limit=25`, `excerpt=indexed`). Model output ranks only candidate numbers. The broker maps them back to the loaded space. The broker entry binds the runtime. `KHEREP_SEMANTIC_BACKEND=model|local|twg` selects a backend, and an unset value selects `model` on all platforms. This also applies to a generic request without a bound runtime, which reports the missing runtime. An invalid setting or a backend failure reports `semantic search did not run: <reason>` and ends the attempt. When the semantic half of `related` cannot run, a stdout line `semantic<TAB>unavailable<TAB><reason>` precedes `count:`.
 
 Claude ranks through `claude -p` with Haiku 5.5, a minimum CLI version of 2.1.293 and an allowlisted environment. The broker checks that `<temp>/kherep-model-cwd` is an empty plain directory and resolves outside the Git workspace. On POSIX the directory must belong to the current user and be writable only by that user. On Windows the broker also considers `%ProgramData%\kherep\<user>\kherep-model-cwd` if the temp directory is inside the workspace. The search ends if no eligible directory is available. The child uses a 45-second timeout and a process-tree kill. On Windows the broker invokes `taskkill.exe` by its absolute System32 path. `KHEREP_CLAUDE_BIN` overrides the Claude binary as `KHEREP_TWG_BIN` does for Rovo.
 
@@ -76,6 +76,68 @@ node modules/atl-jira-brokers/confluence-luna-cli.mts probe --model gpt-6.1-terr
 ```
 
 On Linux, the Codex model backend reports that it lacks a supported ChatGPT credential store before invoking a ranking provider. Set `KHEREP_SEMANTIC_BACKEND=twg` to select Rovo. With model ranking selected, the Windows installer uses the existing local DPAPI reader and prints one consent warning when it can confirm that the protected state has no grant. This includes a host identity seeded before interrupted first consent. An unreadable snapshot is unknown. On macOS, the installer gives a setup hint without inspecting the Keychain. The model route verifies live authorization on use. A missing app grant, unavailable model, invalid scope or failed ranking ends the attempt. A lookup uses one provider.
+
+#### Local ranking on this host (issue #1028)
+
+`KHEREP_SEMANTIC_BACKEND=local` ranks the unchanged `model` pool on this host with the pinned cross-encoder `BAAI/bge-reranker-v2-m3`. Only the pool's one CQL request leaves the host. No model provider receives the query. Both broker entries behave the same and need no runtime binding.
+
+The pin (`confluence-local-manifest.mts`) is the FP32 ONNX conversion `onnx-community/bge-reranker-v2-m3-ONNX` at revision `6f5ff652` (`model.onnx` and `model.onnx_data`), plus BAAI's own `tokenizer.json` and `tokenizer_config.json` at revision `953dc6f6`. Each file is pinned by size and sha256. The runtime is `onnxruntime-node` 1.31.1 plus `@huggingface/tokenizers` 0.2.0. It is installed from the committed lockfile `local-ranker/runtime/package-lock.json` with `npm ci --ignore-scripts --omit=dev` into the Kherep cache. The repository's own `npm ci` never installs it. The broker loads it with `createRequire` from the cache.
+
+The cache lives outside every repository. `KHEREP_LOCAL_RANKER_HOME` overrides it. The defaults are `%LOCALAPPDATA%\kherep\local-ranker` on Windows, `~/Library/Caches/kherep/local-ranker` on macOS and `${XDG_CACHE_HOME:-~/.cache}/kherep/local-ranker` on Linux. It holds `approval.json`, `devices.json`, `bench.json`, `models/<sha12>/` and `runtime/<sha12>/`. To remove the backend, delete the directory.
+
+Run the three host steps in a terminal on the host, from the Kherep source checkout. The `local-ranker/` directory is never installed into the tools tree, so an installed broker cannot download anything.
+
+```sh
+node modules/atl-jira-brokers/local-ranker/cli.mts approve   # interactive: prints every URL, size, sha256 and package, then waits for the typed word
+node modules/atl-jira-brokers/local-ranker/cli.mts verify    # token-id parity and per-device probe against the committed reference
+node modules/atl-jira-brokers/local-ranker/cli.mts bench     # 5 cold runs per device, synthetic text; prints pin_gate
+node modules/atl-jira-brokers/local-ranker/cli.mts status
+```
+
+`approve` writes `approval.json` last, and only after every file matched its pin and the runtime installed. `verify` disables a device that misses the reference logits by more than 0.005 or changes the probe order. A missing reference verifies nothing. `bench` records per device the median hash, load and model time, the worst end-to-end run and the peak RSS.
+
+Devices: DirectML on Windows x64 (`enableMemPattern: false`, sequential execution), CoreML on Apple Silicon (`coreMlFlags` MLProgram with CPU and GPU, no ANE) and CPU everywhere. Linux and Windows arm64 run CPU only in v1. Intel Macs have no runtime build and fail closed. `KHEREP_LOCAL_DEVICE=cpu` forces CPU. A ranking never mixes devices. If a GPU cannot start or runs out of memory in an explicit search, the whole query is reranked on CPU. In recall it fails closed.
+
+Determinism: one pair per run, 4 intra-op threads, fixed session options, and the passage cut to 512 positions while the query stays whole. Scores are rounded to 0.01. Ties go by pool position, then page id. There is no score threshold in v1: a non-empty pool reports hits, and only an empty pool reports `no match`.
+
+Budget: the deadline counts from broker process start. The broker checks it again after the model load and between candidates. Both recall hooks pass `KHEREP_SEMANTIC_CONTEXT=recall`, which sets the deadline to 12 s and refuses CPU (`local backend needs a GPU within the recall budget`). An explicit search allows CPU within 90 s. `KHEREP_LOCAL_TIMEOUT_MS` overrides either. One host-wide lock (`ranker.lock`) serializes rankers. A second caller waits within its deadline, and a lock whose process is gone or which is older than 5 minutes is taken over. Before loading, the broker compares free memory with the RSS that `bench` recorded.
+
+Each failure gives `semantic search did not run: <reason>` and no fallback to another backend. The reasons cover a missing approval (`run node modules/atl-jira-brokers/local-ranker/cli.mts approve in the Kherep source checkout`), another pin, no verify record, uncommitted reference scores, token parity, no bench record, a runtime that is not the pinned version, and a file that is missing or fails the full sha256 at load. They also cover a missing platform build, no verified device, a full lock, short memory, CPU in recall, an exceeded deadline, unexpected model inputs and a non-finite score. A host without approval makes no request.
+
+One trace line on stderr, matched strictly by the Codex recall hook:
+
+```text
+semantic-trace	backend=local	model=bge-reranker-v2-m3	model_sha256=<12 hex>	engine=ort-1.31.1	device=dml|coreml|cpu	fallback=none|no-ep|ep-init|oom|probe|forced	candidates=<n>	pool_ms=<n>	load_ms=<n>	model_ms=<n>
+```
+
+`load_ms` includes the full file hash. The Claude recall shows `KB RECALL unavailable: semantic search did not run: <reason>`. The Codex recall prints only `KB RECALL unavailable: search could not run`.
+
+The reference in `local-ranker/probe.json` is computed once, outside Kherep code: token ids come from the Rust `tokenizers`, and logits from PyTorch FP32 on BAAI's `model.safetensors` (sha256 `d9e3e081…`), with no ONNX involved. The download of the safetensors weights for this step is separate from the approved cache download. Run from the repository root, then update the probe test, which pins `reference: null`:
+
+```sh
+python - <<'PY'
+import hashlib, json, torch, tokenizers
+from huggingface_hub import hf_hub_download
+from transformers import AutoModelForSequenceClassification
+REV = "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
+path = "modules/atl-jira-brokers/local-ranker/probe.json"
+probe = json.load(open(path, encoding="utf-8"))
+text = lambda v: v if isinstance(v, str) else v["repeat"] * v["times"]
+tok = tokenizers.Tokenizer.from_file(hf_hub_download("BAAI/bge-reranker-v2-m3", "tokenizer.json", revision=REV))
+tok.enable_truncation(max_length=512, strategy="only_second")
+model = AutoModelForSequenceClassification.from_pretrained("BAAI/bge-reranker-v2-m3", revision=REV, torch_dtype=torch.float32).eval()
+pairs = []
+for pair in probe["pairs"]:
+    ids = tok.encode(text(pair["query"]), text(pair["passage"])).ids
+    with torch.no_grad():
+        logit = model(input_ids=torch.tensor([ids]), attention_mask=torch.ones(1, len(ids), dtype=torch.long)).logits[0, 0].item()
+    pairs.append({"ids_sha256": hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest(), "logit": logit})
+probe["reference"] = {"tokenizers": tokenizers.__version__, "torch": torch.__version__, "weights": "BAAI/bge-reranker-v2-m3@" + REV, "pairs": pairs}
+json.dump(probe, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PY
+```
+
+Acceptance stays on the host. `local-ranker/fixture-shape.mts <file>…` prints the key paths, types and lengths of the frozen #1020 files, never a value. A map written from that output (format in `local-ranker/judge-data.mts`) drives `local-ranker/judge.mts`. It ranks every query on the verified GPU and on CPU and releases the ranker. Only then does it judge each distinct top-3 page of the local and twg arms through the local inference runner (`--private`, `judge.schema.json`, `--repeat 3` majority). It prints one JSON object: the five #1020 criteria with their booleans, `judge_invalid`, `judge_model`, `fixture_sha256` and `device_top5_diff_queries`, which must be 0. Every error prints a class only.
 
 `list --space <key> [--title-contains <text>] [--label <name>] [--limit N]` is the read-only inventory of a space. It reads every page of the space through the paginated v2 pages endpoint. `--title-contains` keeps titles that contain the text, case-insensitively, compared in the broker rather than by CQL `title ~`, which is fuzzy. `--label` reads the pages with that label through one v1 CQL query (`space="<key>" and type=page and label="<name>"`, values JSON-quoted), follows `_links.next`, and keeps only pages that are also in the space index. Each page prints `page`, id, title and URL, tab-separated, followed by `total:` (the number of matching pages, counted by reading every result page, never taken from `totalSize`), `shown:` and `truncated:`. Only `--limit` truncates the rows; `total:` still counts every match. Exit 0 means the read completed, including `total: 0`. Exit 1 means a Confluence or argument error; a failed read prints no rows and no `total:`. `list` adds no scope: a permission error names `read:page:confluence`, as for `get`, and the `--label` query uses the same v1 CQL search endpoint that `related` already uses.
 
