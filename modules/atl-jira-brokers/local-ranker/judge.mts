@@ -8,18 +8,19 @@
 //   node modules/atl-jira-brokers/local-ranker/judge.mts --map <map.json> --file fixture=<path> \
 //     --file pools=<path> --file baseline=<path> --runner <runner.mts> --backend win --work <private dir> [--repeat 3]
 //
-// All queries are ranked first and the ranker is released before the first
-// judgment: the judge shares the GPU (VRAM) on the Windows host.
+// All queries are ranked first, through the host's one resident worker, and
+// the worker is ended before the first judgment: the judge shares the GPU
+// (VRAM) on the Windows host.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { cacheHome, readiness } from "../confluence-local-cache.mts";
+import { readiness } from "../confluence-local-cache.mts";
 import { passageOf, rankOrder } from "../confluence-local-encode.mts";
-import { gpuDeviceFor, type Device, type LocalManifest } from "../confluence-local-manifest.mts";
-import { createScorer, type CreateScorer } from "../confluence-local-scorer.mts";
+import { gpuDeviceFor, SEARCH_TIMEOUT_MS, type Device, type LocalManifest } from "../confluence-local-manifest.mts";
+import { connectWorker, rankOnWorker, stopWorker, type WorkerDeps } from "../confluence-local-client.mts";
 import { adapt, criteria, score, type JudgeMap, type JudgeQuery } from "./judge-data.mts";
 
 export const RUBRIC = "You judge one search result for a knowledge-space lookup. The input file holds a query, a page title and an "
@@ -61,49 +62,47 @@ export const runnerJudge = (args: JudgeArgs, schema: string): RunJudge => (input
   });
 });
 
-async function rankAll(queries: readonly JudgeQuery[], device: Device, ready: { runtime: string; models: string }, create: CreateScorer) {
+// Through the host's one resident worker, like every broker search; a query that
+// fails counts as a ranker error with an empty ranking.
+async function rankAll(queries: readonly JudgeQuery[], device: Device, home: string, deps: WorkerDeps) {
   const tops = new Map<string, string[]>();
   const latencies: number[] = [];
   let errors = 0;
-  const scorer = await create({ runtime: ready.runtime, models: ready.models, device });
-  try {
-    for (const query of queries) {
-      const started = performance.now();
-      try {
-        const scores: number[] = [];
-        for (const entry of query.pool) scores.push(await scorer.score(query.text, passageOf(entry)));
-        tops.set(query.id, rankOrder(query.pool, scores).map((i) => query.pool[i]!.id));
-      } catch {
-        errors++;
-        tops.set(query.id, []);
-      }
-      latencies.push(Math.round(performance.now() - started));
+  for (const query of queries) {
+    const started = performance.now();
+    const deadlineAt = Date.now() + SEARCH_TIMEOUT_MS;
+    const connection = await connectWorker(home, device, deadlineAt, deps);
+    const answer = "token" in connection ? await rankOnWorker(connection, query.text, query.pool.map(passageOf), device, deadlineAt) : connection;
+    if ("scores" in answer && answer.device === device) tops.set(query.id, rankOrder(query.pool, answer.scores).map((i) => query.pool[i]!.id));
+    else {
+      errors++;
+      tops.set(query.id, []);
     }
-  } finally {
-    await scorer.release();
+    latencies.push(Math.round(performance.now() - started));
   }
   return { tops, latencies, errors };
 }
 
-export interface JudgeDeps { create?: CreateScorer; runJudge?: RunJudge; env?: NodeJS.ProcessEnv; manifest?: LocalManifest; platform?: string; arch?: string }
+export interface JudgeDeps { worker?: WorkerDeps; runJudge?: RunJudge; env?: NodeJS.ProcessEnv; manifest?: LocalManifest; platform?: string; arch?: string }
 
 export async function judge(args: JudgeArgs, deps: JudgeDeps = {}) {
   const env = deps.env ?? process.env;
   const platform = deps.platform ?? process.platform;
   const arch = deps.arch ?? process.arch;
-  const bytes = Object.keys(args.files).sort().map((alias) => readFileSync(args.files[alias]!));
-  const files = Object.fromEntries(Object.keys(args.files).sort().map((alias, i) => [alias, JSON.parse(bytes[i]!.toString("utf8"))]));
+  const aliases = Object.keys(args.files).sort();
+  const bytes = aliases.map((alias) => readFileSync(args.files[alias]!));
+  const files = Object.fromEntries(aliases.map((alias, i) => [alias, JSON.parse(bytes[i]!.toString("utf8"))]));
   const queries = adapt(files, JSON.parse(readFileSync(args.map, "utf8")) as JudgeMap);
-  const ready = await readiness({ env, platform, arch, home: cacheHome(env, platform), manifest: deps.manifest });
+  const ready = await readiness({ env, platform, arch, manifest: deps.manifest });
   if ("error" in ready) throw Object.assign(new Error("not ready"), { name: "RankerNotReady" });
   const gpu = gpuDeviceFor(platform, arch);
   const primary: Device = gpu && ready.devices.devices[gpu]?.ok ? gpu : "cpu";
-  const create = deps.create ?? createScorer;
-  const local = await rankAll(queries, primary, ready, create);
-  const cpu = primary === "cpu" ? local : await rankAll(queries, "cpu", ready, create);
+  const local = await rankAll(queries, primary, ready.home, deps.worker ?? {});
+  const cpu = primary === "cpu" ? local : await rankAll(queries, "cpu", ready.home, deps.worker ?? {});
+  await stopWorker(ready.home);
   const top5Diff = queries.filter((q) => (local.tops.get(q.id) ?? []).slice(0, 5).join() !== (cpu.tops.get(q.id) ?? []).slice(0, 5).join()).length;
 
-  // Rank finished and released; only now the judge runs.
+  // Ranking finished and the worker ended (GPU memory free); only now the judge runs.
   mkdirSync(path.join(args.work, "inputs"), { recursive: true });
   mkdirSync(path.join(args.work, "judgments"), { recursive: true });
   const schema = path.join(import.meta.dirname, "judge.schema.json");
