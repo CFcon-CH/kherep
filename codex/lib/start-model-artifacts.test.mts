@@ -8,7 +8,7 @@ import { assertRegular, assertWorkspaceConfig, configureRoot, readManagedText } 
 
 const root = { model: "gpt-6.10-sol", effort: "xhigh" };
 function workdir(t: TestContext): string {
-  const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "kherep-start-artifacts-"));
+  const directory = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "kherep-start-artifacts-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
