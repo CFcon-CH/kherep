@@ -3,17 +3,17 @@ import { chmod, link, lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promis
 import { userInfo } from "node:os";
 import path from "node:path";
 
-import { CODEX_CONSENT_COMMAND, type LunaStore } from "./confluence-luna-auth.mts";
-import { LunaError } from "./confluence-luna-http.mts";
-import { MACOS_LUNA_NATIVE } from "./confluence-luna-macos-native.mts";
-import { macosLunaPipe, MACOS_LUNA_ENV, MACOS_LUNA_MAX } from "./confluence-luna-macos-pipe.mts";
+import { CODEX_CONSENT_COMMAND, type CodexGrantStore } from "./confluence-codex-auth.mts";
+import { CodexTransportError } from "./confluence-codex-http.mts";
+import { MACOS_CODEX_NATIVE } from "./confluence-codex-macos-native.mts";
+import { macosCodexPipe, MACOS_CODEX_ENV, MACOS_CODEX_MAX } from "./confluence-codex-macos-pipe.mts";
 
 const helperName = "kherep-terra-keychain-v1";
 const privateDirectory = "semantic-terra-macos";
 const consentHint = `; run ${CODEX_CONSENT_COMMAND} from the Kherep source checkout`;
-const unavailable = () => new LunaError("Luna authorization: protected macOS storage is unavailable" + consentHint);
-const storageError = () => new LunaError("Luna authorization: protected macOS storage is unavailable; check the unlocked login Keychain" + consentHint);
-const browserError = () => new LunaError("Luna authorization: could not open the macOS browser");
+const unavailable = () => new CodexTransportError("Codex authorization: protected macOS storage is unavailable" + consentHint);
+const storageError = () => new CodexTransportError("Codex authorization: protected macOS storage is unavailable; check the unlocked login Keychain" + consentHint);
+const browserError = () => new CodexTransportError("Codex authorization: could not open the macOS browser");
 const errno = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code;
 
 async function directory(create: boolean): Promise<{ dir: string; uid: number }> {
@@ -58,26 +58,26 @@ async function existingHelper(): Promise<string> {
   return file;
 }
 
-export const MACOS_LUNA_CLANG_ARGS = [
+export const MACOS_CODEX_CLANG_ARGS = [
   "-std=c17", "-D_DARWIN_C_SOURCE", "-Werror", "-Wno-deprecated-declarations", "-O2",
   "-framework", "Security", "-framework", "CoreServices", "-x", "c", "-", "-o",
 ];
 
 function compileHelper(file: string): void {
   const cwd = path.dirname(file);
-  const result = spawnSync("/usr/bin/clang", [...MACOS_LUNA_CLANG_ARGS, file], {
-    cwd, env: { ...MACOS_LUNA_ENV, TMPDIR: cwd }, input: MACOS_LUNA_NATIVE,
+  const result = spawnSync("/usr/bin/clang", [...MACOS_CODEX_CLANG_ARGS, file], {
+    cwd, env: { ...MACOS_CODEX_ENV, TMPDIR: cwd }, input: MACOS_CODEX_NATIVE,
     stdio: ["pipe", "ignore", "ignore"], timeout: 30_000,
   });
   if (result.status !== 0) {
-    throw new LunaError("Luna authorization: macOS helper build failed; install the Apple Command Line Tools and rerun consent");
+    throw new CodexTransportError("Codex authorization: macOS helper build failed; install the Apple Command Line Tools and rerun consent");
   }
 }
 
 // Only the explicit consent CLI calls this. Publish by hard link to a fixed
 // path without replacing an enrolled helper. The second link in the build
 // directory is harmless if a process exits before it can clean up.
-export async function prepareMacosLunaConsent(): Promise<void> {
+export async function prepareMacosCodexConsent(): Promise<void> {
   const { dir, uid } = await directory(true);
   const file = path.join(dir, helperName);
   if (await helperExists(file, uid)) return;
@@ -95,16 +95,16 @@ export async function prepareMacosLunaConsent(): Promise<void> {
   if (!await helperExists(file, uid)) throw unavailable();
 }
 
-export function macosLunaStore(testHelper?: { file: string; args: string[] }): LunaStore {
+export function macosCodexStore(testHelper?: { file: string; args: string[] }): CodexGrantStore {
   return {
     async transaction(action, signal) {
       signal?.throwIfAborted();
       const file = testHelper?.file ?? await existingHelper();
-      const pipe = macosLunaPipe(file, testHelper?.args ?? ["store-v1"], storageError);
+      const pipe = macosCodexPipe(file, testHelper?.args ?? ["store-v1"], storageError);
       let complete = false;
       try {
         const ready = await pipe.ready(signal);
-        if (ready.status === "B" && !ready.bytes.length) throw new LunaError("Luna authorization: protected storage is busy");
+        if (ready.status === "B" && !ready.bytes.length) throw new CodexTransportError("Codex authorization: protected storage is busy");
         if (ready.status !== "K" || ready.bytes.length) throw storageError();
         signal?.throwIfAborted();
         const value = await action({
@@ -126,7 +126,7 @@ export function macosLunaStore(testHelper?: { file: string; args: string[] }): L
             // No AbortSignal here. A validated rotated grant must be saved.
             const bytes = Buffer.from(JSON.stringify(value));
             try {
-              if (!bytes.length || bytes.length > MACOS_LUNA_MAX) throw storageError();
+              if (!bytes.length || bytes.length > MACOS_CODEX_MAX) throw storageError();
               const answer = await pipe.exchange("S", bytes);
               if (answer.status !== "O" || answer.bytes.length) throw storageError();
             } finally {
@@ -143,7 +143,7 @@ export function macosLunaStore(testHelper?: { file: string; args: string[] }): L
   };
 }
 
-export async function openMacosLunaBrowser(url: string): Promise<void> {
+export async function openMacosCodexBrowser(url: string): Promise<void> {
   let target: URL;
   try {
     target = new URL(url);
@@ -152,7 +152,7 @@ export async function openMacosLunaBrowser(url: string): Promise<void> {
   }
   if (target.origin !== "https://auth.openai.com" || target.pathname !== "/api/accounts/authorize" ||
     target.username || target.password || target.hash || target.searchParams.has("id_token_hint")) throw browserError();
-  const pipe = macosLunaPipe(await existingHelper(), ["browser-v1"], browserError);
+  const pipe = macosCodexPipe(await existingHelper(), ["browser-v1"], browserError);
   try {
     const ready = await pipe.ready();
     if (ready.status !== "K" || ready.bytes.length) throw browserError();

@@ -250,24 +250,24 @@ cmp_file "project/tools/confluence-semantic-pool.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-semantic-pool.mts" "$WS/tools/confluence-semantic-pool.mts"
 cmp_file "project/tools/confluence-semantic-model.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-semantic-model.mts" "$WS/tools/confluence-semantic-model.mts"
-cmp_file "project/tools/confluence-luna-http.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-http.mts" "$WS/tools/confluence-luna-http.mts"
-cmp_file "project/tools/confluence-luna-responses.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-responses.mts" "$WS/tools/confluence-luna-responses.mts"
-cmp_file "project/tools/confluence-luna-metadata.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-metadata.mts" "$WS/tools/confluence-luna-metadata.mts"
-cmp_file "project/tools/confluence-luna-auth.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-auth.mts" "$WS/tools/confluence-luna-auth.mts"
-cmp_file "project/tools/confluence-luna-windows.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-windows.mts" "$WS/tools/confluence-luna-windows.mts"
-cmp_file "project/tools/confluence-luna-platform.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-platform.mts" "$WS/tools/confluence-luna-platform.mts"
-cmp_file "project/tools/confluence-luna-macos.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-macos.mts" "$WS/tools/confluence-luna-macos.mts"
-cmp_file "project/tools/confluence-luna-macos-native.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-macos-native.mts" "$WS/tools/confluence-luna-macos-native.mts"
-cmp_file "project/tools/confluence-luna-macos-pipe.mts" \
-  "$HERE/../modules/atl-jira-brokers/confluence-luna-macos-pipe.mts" "$WS/tools/confluence-luna-macos-pipe.mts"
+cmp_file "project/tools/confluence-codex-http.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-http.mts" "$WS/tools/confluence-codex-http.mts"
+cmp_file "project/tools/confluence-codex-responses.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-responses.mts" "$WS/tools/confluence-codex-responses.mts"
+cmp_file "project/tools/confluence-codex-metadata.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-metadata.mts" "$WS/tools/confluence-codex-metadata.mts"
+cmp_file "project/tools/confluence-codex-auth.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-auth.mts" "$WS/tools/confluence-codex-auth.mts"
+cmp_file "project/tools/confluence-codex-windows.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-windows.mts" "$WS/tools/confluence-codex-windows.mts"
+cmp_file "project/tools/confluence-codex-platform.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-platform.mts" "$WS/tools/confluence-codex-platform.mts"
+cmp_file "project/tools/confluence-codex-macos.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-macos.mts" "$WS/tools/confluence-codex-macos.mts"
+cmp_file "project/tools/confluence-codex-macos-native.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-macos-native.mts" "$WS/tools/confluence-codex-macos-native.mts"
+cmp_file "project/tools/confluence-codex-macos-pipe.mts" \
+  "$HERE/../modules/atl-jira-brokers/confluence-codex-macos-pipe.mts" "$WS/tools/confluence-codex-macos-pipe.mts"
 cmp_file "project/tools/confluence-semantic-twg.mts" \
   "$HERE/../modules/atl-jira-brokers/confluence-semantic-twg.mts" "$WS/tools/confluence-semantic-twg.mts"
 cmp_file "project/tools/confluence-page-cli.mts" \

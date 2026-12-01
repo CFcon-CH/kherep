@@ -64,12 +64,12 @@ export function codexHome(env: Record<string, string | undefined>, homedir: stri
   return path.resolve(env.CODEX_HOME || path.join(homedir, ".codex"));
 }
 
-export type LunaSelection = { model: string; effort: string } | { error: string };
+export type DiagnosticModelSelection = { model: string; effort: string } | { error: string };
 
-// The managed model policy is the one place that picks the Luna id and effort.
+// The managed model policy selects the diagnostic model and effort.
 // The anchor is written last and pins the exact receipt, so the receipt is
 // trusted only when its bytes hash to the anchor's value (issue #737).
-export function lunaSelection(home: string, read: (file: string) => Buffer = readFileSync): LunaSelection {
+export function readDiagnosticModelSelection(home: string, read: (file: string) => Buffer = readFileSync): DiagnosticModelSelection {
   let anchor: { receipt?: { target?: unknown; sha256?: unknown } };
   try {
     anchor = JSON.parse(read(path.join(home, "orchestra", "model-selection-anchor.json")).toString("utf8"));
@@ -97,7 +97,7 @@ export function lunaSelection(home: string, read: (file: string) => Buffer = rea
   }
   const model = effective?.model, effort = effective?.effort;
   if (typeof model !== "string" || !/^gpt-\d+(?:\.\d+)?-luna$/.test(model)) {
-    return { error: "the Codex model-selection receipt names no Luna model for the broker role" };
+    return { error: "the Codex model-selection receipt names no supported model for the broker diagnostic" };
   }
   if (typeof effort !== "string" || !/^[a-z]+$/.test(effort)) {
     return { error: "the Codex model-selection receipt names no effort for the broker role" };

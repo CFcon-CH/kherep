@@ -6,33 +6,34 @@ import { userInfo } from "node:os";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
-import { lunaGrantPresence, type LunaStore } from "./confluence-luna-auth.mts";
-import { LunaError } from "./confluence-luna-http.mts";
+import { codexGrantPresence, type CodexGrantStore } from "./confluence-codex-auth.mts";
+import { CodexTransportError } from "./confluence-codex-http.mts";
 
 const MAX_BYTES = 96 * 1024;
 const grantName = "connection.dpapi";
-const lunaDirectory = (home: string) => path.join(home, ".kherep", "semantic-luna");
+// Keep the on-disk directory name so existing DPAPI grants and lock markers still resolve.
+const grantDirectory = (home: string) => path.join(home, ".kherep", "semantic-luna");
 const samePath = (left: string, right: string) => path.normalize(left).toLowerCase() === right.toLowerCase();
-const storageError = () => new LunaError("Luna authorization: protected Windows storage is unavailable");
+const storageError = () => new CodexTransportError("Codex authorization: protected Windows storage is unavailable");
 const errno = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code;
 
 // Atomic replacement lets the installer read a protected snapshot without locking or making changes.
-export async function windowsLunaGrantPresence(home?: string): Promise<"present" | "missing" | "unknown"> {
+export async function windowsCodexGrantPresence(home?: string): Promise<"present" | "missing" | "unknown"> {
   try {
-    const directory = lunaDirectory(home ?? userInfo().homedir);
+    const directory = grantDirectory(home ?? userInfo().homedir);
     if (!path.isAbsolute(directory)) return "unknown";
     const canonical = realpathSync(directory);
     if (!samePath(directory, canonical)) return "missing";
     const file = path.join(canonical, grantName);
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BYTES) return "missing";
-    return lunaGrantPresence(await load(file));
+    return codexGrantPresence(await load(file));
   } catch (error) {
     return errno(error) === "ENOENT" || errno(error) === "ENOTDIR" ? "missing" : "unknown";
   }
 }
 
-function runPowerShell(script: string, bytes: Buffer, reason: () => LunaError): Promise<string> {
+function runPowerShell(script: string, bytes: Buffer, reason: () => CodexTransportError): Promise<string> {
   const systemRoot = process.env.SystemRoot;
   if (process.platform !== "win32" || !systemRoot || !path.isAbsolute(systemRoot)) throw reason();
   const exe = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -69,9 +70,9 @@ async function protect(bytes: Buffer, operation: "Protect" | "Unprotect"): Promi
   return result;
 }
 
-export async function openLunaBrowser(url: string): Promise<void> {
+export async function openWindowsCodexBrowser(url: string): Promise<void> {
   const target = new URL(url);
-  const error = () => new LunaError("Luna authorization: could not open the Windows browser");
+  const error = () => new CodexTransportError("Codex authorization: could not open the Windows browser");
   if (target.origin !== "https://auth.openai.com" || target.pathname !== "/api/accounts/authorize" ||
     target.username || target.password || target.hash || target.searchParams.has("id_token_hint")) throw error();
   await runPowerShell(
@@ -170,7 +171,7 @@ async function lockMarker(file: string, signal?: AbortSignal): Promise<FileHandl
     } catch (error) {
       if (errno(error) !== "EBUSY") throw storageError();
       const remaining = deadline - performance.now();
-      if (remaining <= 0) throw new LunaError("Luna authorization: protected storage is busy");
+      if (remaining <= 0) throw new CodexTransportError("Codex authorization: protected storage is busy");
       await wait(Math.min(50, remaining), undefined, { signal });
     }
   }
@@ -178,17 +179,17 @@ async function lockMarker(file: string, signal?: AbortSignal): Promise<FileHandl
 
 // The OS account, independent of Codex home overrides, selects the credential
 // directory. The optional overrides exist for synthetic Windows tests only.
-export function windowsLunaStore(
+export function windowsCodexStore(
   testDirectory?: string,
   closeLock = (handle: FileHandle) => handle.close(),
-): LunaStore {
+): CodexGrantStore {
   return {
     async transaction(action, signal) {
-      if (process.platform !== "win32") throw new LunaError("Luna authorization: Windows protected storage is required");
+      if (process.platform !== "win32") throw new CodexTransportError("Codex authorization: Windows protected storage is required");
       signal?.throwIfAborted();
       let canonical: string;
       try {
-        const directory = testDirectory ?? lunaDirectory(userInfo().homedir);
+        const directory = testDirectory ?? grantDirectory(userInfo().homedir);
         if (!path.isAbsolute(directory)) throw storageError();
         await mkdir(directory, { recursive: true, mode: 0o700 });
         canonical = await realpath(directory);

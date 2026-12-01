@@ -65,9 +65,9 @@ function fixture() {
 }
 
 test("consent binds a stable host, callback, client, PKCE and validated account", async () => {
-  const { authorizeLuna } = await import("./confluence-luna-auth.mts");
+  const { authorizeCodexTransport } = await import("./confluence-codex-auth.mts");
   const f = fixture();
-  await authorizeLuna(f.deps);
+  await authorizeCodexTransport(f.deps);
   const first = f.authorization().searchParams;
   assert.equal(f.authorization().origin + f.authorization().pathname, URLS.authorization_endpoint);
   assert.equal(first.get("client_id"), "dynamic_agent_client");
@@ -80,7 +80,7 @@ test("consent binds a stable host, callback, client, PKCE and validated account"
   assert.equal(form.get("redirect_uri"), first.get("redirect_uri"));
   assert.equal(form.get("resource"), "https://api.openai.com/v1");
   assert.equal(createHash("sha256").update(form.get("code_verifier")!).digest("base64url"), first.get("code_challenge"));
-  await authorizeLuna(f.deps);
+  await authorizeCodexTransport(f.deps);
   const second = f.authorization().searchParams;
   assert.equal(second.get("client_id"), CLIENT);
   assert.equal(second.get("agent_name_hint"), null);
@@ -93,9 +93,9 @@ test("consent binds a stable host, callback, client, PKCE and validated account"
 });
 
 test("bad state, issuer, audience, nonce, expiry, signature, scope or account never replace a saved session", async () => {
-  const { authorizeLuna } = await import("./confluence-luna-auth.mts");
+  const { authorizeCodexTransport } = await import("./confluence-codex-auth.mts");
   const f = fixture();
-  await authorizeLuna(f.deps);
+  await authorizeCodexTransport(f.deps);
   const original = structuredClone(f.state());
   for (const [change, reason] of [
     [{ state: false }, /callback state/], [{ callbackClient: "oaiapp_other" }, /client ID/],
@@ -108,19 +108,46 @@ test("bad state, issuer, audience, nonce, expiry, signature, scope or account ne
     const before = { ...f.controls };
     Object.assign(f.controls, change);
     const exchanges = f.forms.length;
-    await assert.rejects(authorizeLuna(f.deps), reason);
+    await assert.rejects(authorizeCodexTransport(f.deps), reason);
     if ("state" in change || "callbackClient" in change || "discovery" in change) assert.equal(f.forms.length, exchanges);
     assert.deepEqual(f.state(), original);
     Object.assign(f.controls, before);
   }
 });
 
-test("near expiry, overlapping accesses share one rotating refresh and keep the issued client's scope", async () => {
-  const { authorizeLuna, lunaAccessToken } = await import("./confluence-luna-auth.mts");
+
+test("consent refuses malformed callbacks and token exchanges without replacing a saved grant", async () => {
+  const { authorizeCodexTransport } = await import("./confluence-codex-auth.mts");
   const f = fixture();
-  await authorizeLuna(f.deps);
+  await authorizeCodexTransport(f.deps);
+  const original = f.state();
+  for (const uri of ["https://example.invalid/auth/callback", "http://127.0.0.1:80/auth/callback",
+    "http://127.0.0.1:65536/auth/callback", "http://127.0.0.1:18455/auth/callback"]) {
+    await assert.rejects(authorizeCodexTransport({ ...f.deps, callback: async build => {
+      if (uri.endsWith(":18455/auth/callback")) build(uri);
+      build(uri);
+      return assert.fail("an invalid or duplicate callback was accepted");
+    } }), /invalid loopback URI/);
+    assert.deepEqual(f.state(), original);
+  }
+  for (const override of [{ access_token: "" }, { refresh_token: "" }, { token_type: 0 },
+    { token_type: "not-a-bearer" }, { expires_in: "3600" }, { expires_in: 1.5 },
+    { expires_in: 0 }, { expires_in: 86_401 }]) {
+    await assert.rejects(authorizeCodexTransport({ ...f.deps, fetch: async (url, init) => {
+      const answer = await f.deps.fetch(url, init);
+      if (url !== URLS.token_endpoint) return answer;
+      return Response.json({ ...await answer.json() as object, ...override });
+    } }), /Codex token exchange: invalid credentials/);
+    assert.deepEqual(f.state(), original);
+  }
+});
+
+test("near expiry, overlapping accesses share one rotating refresh and keep the issued client's scope", async () => {
+  const { authorizeCodexTransport, codexAccessToken } = await import("./confluence-codex-auth.mts");
+  const f = fixture();
+  await authorizeCodexTransport(f.deps);
   const deps = { ...f.deps, now: () => NOW + 3590_000 };
-  assert.deepEqual(await Promise.all([lunaAccessToken(deps), lunaAccessToken(deps)]), ["renewed-access", "renewed-access"]);
+  assert.deepEqual(await Promise.all([codexAccessToken(deps), codexAccessToken(deps)]), ["renewed-access", "renewed-access"]);
   assert.equal(f.controls.refreshes, 1);
   assert.deepEqual(Object.fromEntries(f.forms[1]), {
     grant_type: "refresh_token", client_id: CLIENT, refresh_token: "synthetic-refresh", resource: "https://api.openai.com/v1",
@@ -130,29 +157,29 @@ test("near expiry, overlapping accesses share one rotating refresh and keep the 
 });
 
 test("cancelled first consent keeps the stable host identity without a grant", async () => {
-  const { authorizeLuna } = await import("./confluence-luna-auth.mts");
+  const { authorizeCodexTransport } = await import("./confluence-codex-auth.mts");
   const f = fixture();
-  await assert.rejects(authorizeLuna({ ...f.deps, callback: async () => { throw new Error("synthetic cancelled"); } }), /cancelled/);
+  await assert.rejects(authorizeCodexTransport({ ...f.deps, callback: async () => { throw new Error("synthetic cancelled"); } }), /cancelled/);
   const seed = f.state() as { hostId: string; credential?: unknown };
   assert.match(seed.hostId, /^urn:uuid:[a-f0-9-]+$/);
   assert.equal(seed.credential, undefined);
-  await authorizeLuna(f.deps);
+  await authorizeCodexTransport(f.deps);
   assert.equal(f.authorization().searchParams.get("ext_agent_host_id"), seed.hostId);
 });
 
 test("browser wait does not block refresh and a refresh keeps the same consent version", async () => {
-  const { authorizeLuna, lunaAccessToken } = await import("./confluence-luna-auth.mts");
+  const { authorizeCodexTransport, codexAccessToken } = await import("./confluence-codex-auth.mts");
   const f = fixture();
-  await authorizeLuna(f.deps);
+  await authorizeCodexTransport(f.deps);
   const opened = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-  const pending = authorizeLuna({ ...f.deps, callback: async open => {
+  const pending = authorizeCodexTransport({ ...f.deps, callback: async open => {
     opened.resolve();
     await resume.promise;
     return f.deps.callback(open);
   } });
   try {
     await opened.promise;
-    const access = lunaAccessToken({ ...f.deps, now: () => NOW + 3590_000 });
+    const access = codexAccessToken({ ...f.deps, now: () => NOW + 3590_000 });
     assert.equal(await within(access), "renewed-access");
     assert.equal(f.controls.refreshes, 1);
   } finally {
@@ -163,11 +190,11 @@ test("browser wait does not block refresh and a refresh keeps the same consent v
 
 for (const initial of ["absent", "same account"]) {
   test("stale browser consent stops before exchange when the " + initial + " grant changes", async () => {
-    const { authorizeLuna } = await import("./confluence-luna-auth.mts");
+    const { authorizeCodexTransport } = await import("./confluence-codex-auth.mts");
     const f = fixture();
-    if (initial === "same account") await authorizeLuna(f.deps);
+    if (initial === "same account") await authorizeCodexTransport(f.deps);
     const opened = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-    const pending = authorizeLuna({ ...f.deps, callback: async open => {
+    const pending = authorizeCodexTransport({ ...f.deps, callback: async open => {
       opened.resolve();
       await resume.promise;
       return f.deps.callback(open);
@@ -175,7 +202,7 @@ for (const initial of ["absent", "same account"]) {
     void pending.catch(() => {});
     try {
       await opened.promise;
-      await within(authorizeLuna(f.deps));
+      await within(authorizeCodexTransport(f.deps));
     } finally {
       resume.resolve();
       await assert.rejects(pending, /protected account binding changed/);

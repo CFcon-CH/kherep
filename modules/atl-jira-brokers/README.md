@@ -58,7 +58,7 @@ The broker checks the authorized ChatGPT account's `/v1/models` catalog for Terr
 In an interactive terminal under the OS account that runs the broker, run from the Kherep source checkout and select your own ChatGPT account and workspace in the system browser.
 
 ```sh
-node modules/atl-jira-brokers/confluence-luna-cli.mts consent
+node modules/atl-jira-brokers/confluence-codex-cli.mts consent
 ```
 
 Authorization uses a loopback callback, PKCE S256, validated state and nonce, and the granted direct-usage scope. Reopening consent verifies the same ChatGPT account before replacing the registration. [OpenAI registration and sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
@@ -72,7 +72,7 @@ Keep the enrolled helper binary in place. If it is lost, moved or replaced, or t
 The diagnostic probe sends one fixed synthetic message and reports the sentinel result, model, terminal event, request size, token counts when present and wall time. `--help` works offline.
 
 ```sh
-node modules/atl-jira-brokers/confluence-luna-cli.mts probe --model gpt-6.1-terra
+node modules/atl-jira-brokers/confluence-codex-cli.mts probe --model gpt-6.1-terra
 ```
 
 On Linux, the Codex model backend reports that it lacks a supported ChatGPT credential store before invoking a ranking provider. Set `KHEREP_SEMANTIC_BACKEND=twg` to select Rovo. With model ranking selected, the Windows installer uses the existing local DPAPI reader and prints one consent warning when it can confirm that the protected state has no grant. This includes a host identity seeded before interrupted first consent. An unreadable snapshot is unknown. On macOS, the installer gives a setup hint without inspecting the Keychain. The model route verifies live authorization on use. A missing app grant, unavailable model, invalid scope or failed ranking ends the attempt. A lookup uses one provider.

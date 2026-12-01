@@ -96,7 +96,7 @@ export async function semanticSearch(query: string, limit = 25, deps: SemanticDe
 // The broker entry file is the runtime (design section 3): each entry binds
 // its own credential variable here once. No environment sniffing.
 // Test I/O is supplied at construction, never through a CLI flag or MCP argument.
-export type SemanticIO = Pick<SemanticDeps, "platform" | "luna" | "localRanker" | "trace" | "cli" | "exec" | "read" | "remove">;
+export type SemanticIO = Pick<SemanticDeps, "platform" | "codexTransport" | "localRanker" | "trace" | "cli" | "exec" | "read" | "remove">;
 
 export function semanticFor(credEnv: string, env?: NodeJS.ProcessEnv, options: {
   home?: string;

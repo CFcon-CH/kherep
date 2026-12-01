@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 
-import { LunaError } from "./confluence-luna-http.mts";
-import { probeLuna, runLunaCli } from "./confluence-luna-cli.mts";
-import { inferLuna, LUNA_MODEL, lunaRequest, TERRA_MODEL, type LunaModel } from "./confluence-luna-responses.mts";
-import { binding, body, completed, message, query, setup, sse, stream } from "./luna-responses.fixture.mts";
+import { CodexTransportError } from "./confluence-codex-http.mts";
+import { probeCodexTransport, runCodexTransportCli } from "./confluence-codex-cli.mts";
+import { inferCodexResponses, LUNA_MODEL, codexResponsesRequest, TERRA_MODEL, type CodexTransportModel } from "./confluence-codex-responses.mts";
+import { binding, body, completed, message, query, setup, sse, stream } from "./codex-responses.fixture.mts";
 
 const modelHeader = (model: string) => sse({ type: "response.metadata", headers: { "openai-model": model } });
 const ranked = message('{"ranked":[1]}');
@@ -23,10 +23,10 @@ test("the default Darwin model route ranks through Terra after space validation"
 
 test("Darwin storage errors end model ranking without fallback", async () => {
   const f = setup(() => assert.fail("POST ran"));
-  const luna = { ...f.deps.luna, accessToken: async () => {
-    throw new LunaError("Luna authorization: protected macOS storage is unavailable");
+  const codexTransport = { ...f.deps.codexTransport, accessToken: async () => {
+    throw new CodexTransportError("Codex authorization: protected macOS storage is unavailable");
   } };
-  const answer = await binding(query, 3, { ...f.deps, luna, platform: "darwin" });
+  const answer = await binding(query, 3, { ...f.deps, codexTransport, platform: "darwin" });
   assert.match(answer.error ?? "", /protected macOS storage is unavailable/);
   assert.equal(f.calls.length, 0);
 });
@@ -39,13 +39,13 @@ test("Codex verifies Terra in the account catalog without substituting Luna", as
 });
 
 test("the direct transport refuses unsupported models and extra request fields before protected or network access", async () => {
-  const unknownModel = "PRIVATE-MARKER" as LunaModel;
+  const unknownModel = "PRIVATE-MARKER" as CodexTransportModel;
   const f = setup(() => assert.fail("POST ran"));
-  assert.throws(() => lunaRequest("synthetic", undefined, unknownModel), /unsupported model/);
-  await assert.rejects(inferLuna(JSON.stringify({ ...body, model: unknownModel }), f.deps.luna), /unsupported model/);
-  await assert.rejects(inferLuna(JSON.stringify(body).replace('{"model":', '{"model":"gpt-6-luna","model":'), f.deps.luna), /invalid request/);
+  assert.throws(() => codexResponsesRequest("synthetic", undefined, unknownModel), /unsupported model/);
+  await assert.rejects(inferCodexResponses(JSON.stringify({ ...body, model: unknownModel }), f.deps.codexTransport), /unsupported model/);
+  await assert.rejects(inferCodexResponses(JSON.stringify(body).replace('{"model":', '{"model":"gpt-6-luna","model":'), f.deps.codexTransport), /invalid request/);
   for (const extra of [{ tools: [] }, { store: true }, { previous_response_id: "PRIVATE-MARKER" }]) {
-    await assert.rejects(inferLuna(JSON.stringify({ ...body, ...extra }), f.deps.luna), /invalid request/);
+    await assert.rejects(inferCodexResponses(JSON.stringify({ ...body, ...extra }), f.deps.codexTransport), /invalid request/);
   }
   assert.equal(f.calls.length + f.authorized(), 0);
 });
@@ -69,15 +69,15 @@ test("the direct transport validates any HTTP model header against the request m
     const f = setup(() => new Response(completed([message("OK-1020")]), {
       headers: { "content-type": "text/event-stream", "openai-model": echoed },
     }));
-    const answer = probeLuna(f.deps.luna, Date.now, TERRA_MODEL);
+    const answer = probeCodexTransport(f.deps.codexTransport, Date.now, TERRA_MODEL);
     if (echoed === TERRA_MODEL) assert.equal((await answer).status, "pass");
-    else await assert.rejects(answer, { message: "Luna inference: unexpected response model" });
+    else await assert.rejects(answer, { message: "Codex inference: unexpected response model" });
     assert.equal(f.calls.length, 2);
   }
 });
 
 test("the source CLI advertises only allowlisted probe models and rejects arbitrary arguments offline", () => {
-  const entry = path.join(import.meta.dirname, "confluence-luna-cli.mts");
+  const entry = path.join(import.meta.dirname, "confluence-codex-cli.mts");
   const help = spawnSync(process.execPath, [entry, "--help"], { encoding: "utf8" });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /probe \[--model gpt-6-luna\|gpt-6\.1-terra\]/);
@@ -94,7 +94,7 @@ test("the native CLI uses Terra by default and accepts the explicit Luna diagnos
   for (const [args, expected] of [[["probe"], TERRA_MODEL], [["probe", "--model", LUNA_MODEL], LUNA_MODEL]] as const) {
     const f = setup(() => stream(completed([message("OK-1020")], expected)),
       () => Response.json({ models: [{ slug: expected, visibility: "list" }] }));
-    const code = await runLunaCli([...args], (_transport, _now, model) => probeLuna(f.deps.luna, () => 0, model));
+    const code = await runCodexTransportCli([...args], (_transport, _now, model) => probeCodexTransport(f.deps.codexTransport, () => 0, model));
     assert.equal(code, 0);
     assert.equal(JSON.parse(log.mock.calls.at(-1)!.arguments[0]).model, expected);
     assert.equal(f.calls.length, 2);

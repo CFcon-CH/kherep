@@ -3,15 +3,15 @@ import { createServer } from "node:http";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import { authorizeLuna, lunaAccessToken, type LunaCallback } from "./confluence-luna-auth.mts";
-import { codexModelError, LunaError } from "./confluence-luna-http.mts";
-import { inferLuna, isLunaModel, LUNA_MODEL, lunaRequest, TERRA_MODEL, type LunaModel, type LunaTransport } from "./confluence-luna-responses.mts";
-import { lunaPlatform, UNSUPPORTED_LUNA_STORAGE } from "./confluence-luna-platform.mts";
+import { authorizeCodexTransport, codexAccessToken, type CodexConsentCallback } from "./confluence-codex-auth.mts";
+import { codexModelError, CodexTransportError } from "./confluence-codex-http.mts";
+import { inferCodexResponses, isCodexTransportModel, LUNA_MODEL, codexResponsesRequest, TERRA_MODEL, type CodexTransportModel, type CodexResponsesTransport } from "./confluence-codex-responses.mts";
+import { codexTransportPlatform, UNSUPPORTED_CODEX_STORAGE } from "./confluence-codex-platform.mts";
 
 const callbackPath = "/auth/callback";
-const callbackError = () => new LunaError("Luna authorization: loopback callback unavailable");
+const callbackError = () => new CodexTransportError("Codex authorization: loopback callback unavailable");
 
-export const loopbackCallback = (openBrowser = lunaPlatform()?.openBrowser): LunaCallback => async (browserUrl, signal) => {
+export const loopbackCallback = (openBrowser = codexTransportPlatform()?.openBrowser): CodexConsentCallback => async (browserUrl, signal) => {
   signal.throwIfAborted();
   if (!openBrowser) throw callbackError();
   const server = createServer({
@@ -64,13 +64,13 @@ export const loopbackCallback = (openBrowser = lunaPlatform()?.openBrowser): Lun
   }
 };
 
-const USAGE = `Usage: node modules/atl-jira-brokers/confluence-luna-cli.mts consent | probe [--model ${LUNA_MODEL}|${TERRA_MODEL}]`;
+const USAGE = `Usage: node modules/atl-jira-brokers/confluence-codex-cli.mts consent | probe [--model ${LUNA_MODEL}|${TERRA_MODEL}]`;
 const SENTINEL = "OK-1020";
 
-export async function probeLuna(transport: LunaTransport, now = Date.now, model: LunaModel = TERRA_MODEL) {
-  const body = lunaRequest(`Reply with exactly ${SENTINEL}.`, undefined, model);
+export async function probeCodexTransport(transport: CodexResponsesTransport, now = Date.now, model: CodexTransportModel = TERRA_MODEL) {
+  const body = codexResponsesRequest(`Reply with exactly ${SENTINEL}.`, undefined, model);
   const started = now();
-  const completion = await inferLuna(body, transport);
+  const completion = await inferCodexResponses(body, transport);
   return {
     status: completion.text === SENTINEL ? "pass" : "unexpected-sentinel",
     model: completion.model, terminal: "response.completed", request_bytes: Buffer.byteLength(body),
@@ -79,36 +79,36 @@ export async function probeLuna(transport: LunaTransport, now = Date.now, model:
   };
 }
 
-export async function runLunaCli(args: string[], probe = probeLuna): Promise<number> {
+export async function runCodexTransportCli(args: string[], probe = probeCodexTransport): Promise<number> {
   if (args.length === 1 && args[0] === "--help") {
     console.log(USAGE);
     return 0;
   }
   const [command, flag, selection] = args;
   const consent = command === "consent" && args.length === 1;
-  let probeModel: LunaModel | undefined;
+  let probeModel: CodexTransportModel | undefined;
   if (command === "probe" && args.length === 1) probeModel = TERRA_MODEL;
-  if (command === "probe" && args.length === 3 && flag === "--model" && isLunaModel(selection)) probeModel = selection;
+  if (command === "probe" && args.length === 3 && flag === "--model" && isCodexTransportModel(selection)) probeModel = selection;
   if (!consent && !probeModel) {
     console.error(USAGE);
     return 2;
   }
-  const platform = lunaPlatform();
+  const platform = codexTransportPlatform();
   if (!platform) {
-    console.error("Codex authorization: " + UNSUPPORTED_LUNA_STORAGE);
+    console.error("Codex authorization: " + UNSUPPORTED_CODEX_STORAGE);
     return 1;
   }
   const store = platform.store();
   try {
     if (consent) {
-      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new LunaError("Luna authorization: consent requires an interactive terminal");
+      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new CodexTransportError("Codex authorization: consent requires an interactive terminal");
       await platform.prepareConsent?.();
       console.log("Continue with ChatGPT in your browser and select the account and workspace for Kherep.");
-      await authorizeLuna({ store, callback: loopbackCallback(platform.openBrowser) });
+      await authorizeCodexTransport({ store, callback: loopbackCallback(platform.openBrowser) });
       console.log(`Codex authorization: granted and stored for this ${platform.account} account.`);
       return 0;
     }
-    const result = await probe({ accessToken: (signal) => lunaAccessToken({ store }, signal) }, Date.now, probeModel);
+    const result = await probe({ accessToken: (signal) => codexAccessToken({ store }, signal) }, Date.now, probeModel);
     console.log(JSON.stringify(result));
     return result.status === "pass" ? 0 : 1;
   } catch (error) {
@@ -118,5 +118,5 @@ export async function runLunaCli(args: string[], probe = probeLuna): Promise<num
 }
 
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
-  process.exitCode = await runLunaCli(process.argv.slice(2));
+  process.exitCode = await runCodexTransportCli(process.argv.slice(2));
 }

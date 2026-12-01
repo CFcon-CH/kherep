@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { AGENTS_START, CONFIG_START, install, renderObservationHook, setMarkedBlock } from "./install.mts";
 import { renderRegistryMcpServer } from "./lib/parity-config.mts";
+import { workingTreeReader } from "./lib/model-selection-git.mts";
 import { here, AGENTS_END, renderedObservationHook, fixture, occurrences, intentCommands, mcpTable } from "./install.fixture.mts";
 
 test("uses repository-canonical plugin sources instead of host Claude versions", (t) => {
@@ -581,6 +582,54 @@ test("retires a declared workspace file into _deprecated without the Jira toolin
   assert.ok(lines.includes(`retire: SKIP project/tools/jira-links.mjs (nothing at ${path.join(tools, "jira-links.mjs")})`));
   for (const file of [claudeHook, codexHook]) assert.equal(fs.readFileSync(file, "utf8"), "claude-home entry\n");
   assert.equal(lines.some((line) => line.includes("hooks/em-dash-watch.js")), false);
+});
+
+
+test("full install retires the previous Codex transport and keeps operator-edited files", (t) => {
+  const base = "9db06bb4e5da766a598bd8defda994c47f55301b";
+  const repo = path.join(here, "..");
+  const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args]);
+  if (git("cat-file", "-e", base + "^{commit}").status !== 0) {
+    t.skip("no predecessor history");
+    return;
+  }
+  const { root, installOptions, workspace } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const directory = path.join(workspace, "tools");
+  fs.mkdirSync(directory, { recursive: true });
+  const oldFiles = ["auth", "http", "macos-native", "macos-pipe", "macos", "metadata", "platform", "responses", "windows"]
+    .map(part => "confluence-luna-" + part + ".mts");
+  const edited = "confluence-luna-http.mts";
+  const oldCli = path.join(directory, "confluence-luna-cli.mts");
+  const sourceDir = path.join(repo, "modules", "atl-jira-brokers");
+  const oldBytes = new Map<string, Buffer>();
+  for (const name of oldFiles) {
+    const loaded = git("show", base + ":modules/atl-jira-brokers/" + name);
+    assert.equal(loaded.status, 0);
+    const bytes = name === edited ? Buffer.from("synthetic operator edit\n") : loaded.stdout;
+    oldBytes.set(name, bytes);
+    fs.writeFileSync(path.join(directory, name), bytes);
+  }
+  fs.writeFileSync(oldCli, "synthetic source-only CLI copy\n");
+  const logs: string[] = [];
+  const modelSource = workingTreeReader(repo);
+  const modelSelectionGit = { head: () => base, at: () => modelSource, workingTree: () => modelSource, assertClean() {} };
+  const { backupRoot } = install({ ...installOptions, modelSelectionGit, log: line => logs.push(line) });
+  for (const [name, bytes] of oldBytes) {
+    if (name === edited) {
+      assert.deepEqual(fs.readFileSync(path.join(directory, name)), bytes);
+      assert.ok(logs.some(line => line.startsWith("retire: KEEP project/tools/" + name)));
+      assert.equal(fs.existsSync(path.join(directory, "_deprecated", name)), false);
+    } else {
+      assert.equal(fs.existsSync(path.join(directory, name)), false);
+      assert.deepEqual(fs.readFileSync(path.join(directory, "_deprecated", name)), bytes);
+      assert.deepEqual(fs.readFileSync(path.join(backupRoot, "workspace", "tools", name)), bytes);
+    }
+    const current = name.replace("confluence-luna-", "confluence-codex-");
+    assert.deepEqual(fs.readFileSync(path.join(directory, current)), fs.readFileSync(path.join(sourceDir, current)));
+  }
+  assert.equal(fs.readFileSync(oldCli, "utf8"), "synthetic source-only CLI copy\n");
+  assert.equal(fs.existsSync(path.join(directory, "confluence-codex-cli.mts")), false);
 });
 
 test("refuses a workspace entry without hashes before anything moves", (t) => {
