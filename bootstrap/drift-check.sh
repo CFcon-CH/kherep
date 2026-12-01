@@ -475,7 +475,7 @@ check_advisor_capacity() {
   codex_home="$(kherep_shell_path "${CODEX_HOME:-$HOME/.codex}")"
   parity_receipt="$codex_home/orchestra/parity-receipt.json"
   [[ -e "$parity_receipt" || -L "$parity_receipt" ]] || return 0
-  if result="$(node "$HERE/../codex/scripts/check-advisor-capacity.mts" "$codex_home" 2>/dev/null)"; then
+  if result="$(CODEX_HOME="$codex_home" node "$HERE/../codex/scripts/check-advisor-capacity.mts" 2>/dev/null)"; then
     printf 'ok            codex/advisor-capacity %s\n' "$result"
   else
     if [[ -z "$result" ]]; then result='{"status":"drift","reason":"check-unavailable"}'; fi
