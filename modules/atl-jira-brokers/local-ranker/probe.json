@@ -1,20 +1,130 @@
 {
-  "about": "Synthetic, public probe pairs for the local ranker (issue #1028). `verify` checks the JS tokenizer against Rust token ids and every device against PyTorch FP32 reference logits. The reference is computed once by the lead (docs: modules/atl-jira-brokers/README.md, section local backend) and committed here; until then it is null and no device can pass.",
+  "about": "Synthetic, public probe pairs for the local ranker (issue #1028). `verify` checks the JS tokenizer against Rust token ids and every device against PyTorch FP32 reference logits. The reference is computed once by the lead (docs: modules/atl-jira-brokers/README.md, section local backend) and committed here; without it no device can pass.",
   "pairs": [
-    { "query": "what is panda?", "passage": "hi" },
-    { "query": "what is panda?", "passage": "The giant panda (Ailuropoda melanoleuca), sometimes called a panda bear or simply panda, is a bear species endemic to China." },
-    { "query": "How do I rotate the service account credential?", "passage": "Rotating the service account credential\nCreate a new secret, store it in the vault, then revoke the old one." },
-    { "query": "How do I rotate the service account credential?", "passage": "Printer setup on the third floor" },
-    { "query": "Wie erneuere ich das Zertifikat für den Proxy?", "passage": "Zertifikat des Proxys erneuern\nDas neue Zertifikat wird im Schlüsselspeicher hinterlegt und der Dienst neu gestartet." },
-    { "query": "Wie erneuere ich das Zertifikat für den Proxy?", "passage": "Renewing the proxy certificate\nPut the new certificate in the key store and restart the service." },
-    { "query": "Warum schlägt der nächtliche Export fehl?", "passage": "Nightly export fails after the database upgrade" },
-    { "query": "Warum schlägt der nächtliche Export fehl?", "passage": "Weekly report layout for the sales dashboard" },
-    { "query": "Straßenbahn „Linie 7“ fährt um 23:45 Uhr – gilt das Ticket noch?", "passage": "Fahrkarten gelten bis Betriebsschluss, also auch für die letzte Straßenbahn der Linie 7." },
-    { "query": "ÄÖÜ äöü ß ẞ 1234 MixedCase", "passage": "Umlaute und Eszett: Größe, Maße, Öl, Übung, Ärger; 5678 MiXeD cAsE." },
-    { "query": "node.js upgrade notes", "passage": "node.js upgrade notes for vite-plugin" },
-    { "query": "node.js upgrade notes", "passage": "Node.js upgrade notes for the vite plugin" },
-    { "query": "Wie lange dauert die Freigabe einer Bestellung?", "passage": { "repeat": "Eine Freigabe einer Bestellung dauert in der Regel zwei Werktage, bei Sonderfällen länger. ", "times": 120 } },
-    { "query": "long synthetic passage truncation", "passage": { "repeat": "This synthetic sentence exists only to exceed the position limit of the model. ", "times": 200 } }
+    {
+      "query": "what is panda?",
+      "passage": "hi"
+    },
+    {
+      "query": "what is panda?",
+      "passage": "The giant panda (Ailuropoda melanoleuca), sometimes called a panda bear or simply panda, is a bear species endemic to China."
+    },
+    {
+      "query": "How do I rotate the service account credential?",
+      "passage": "Rotating the service account credential\nCreate a new secret, store it in the vault, then revoke the old one."
+    },
+    {
+      "query": "How do I rotate the service account credential?",
+      "passage": "Printer setup on the third floor"
+    },
+    {
+      "query": "Wie erneuere ich das Zertifikat für den Proxy?",
+      "passage": "Zertifikat des Proxys erneuern\nDas neue Zertifikat wird im Schlüsselspeicher hinterlegt und der Dienst neu gestartet."
+    },
+    {
+      "query": "Wie erneuere ich das Zertifikat für den Proxy?",
+      "passage": "Renewing the proxy certificate\nPut the new certificate in the key store and restart the service."
+    },
+    {
+      "query": "Warum schlägt der nächtliche Export fehl?",
+      "passage": "Nightly export fails after the database upgrade"
+    },
+    {
+      "query": "Warum schlägt der nächtliche Export fehl?",
+      "passage": "Weekly report layout for the sales dashboard"
+    },
+    {
+      "query": "Straßenbahn „Linie 7“ fährt um 23:45 Uhr – gilt das Ticket noch?",
+      "passage": "Fahrkarten gelten bis Betriebsschluss, also auch für die letzte Straßenbahn der Linie 7."
+    },
+    {
+      "query": "ÄÖÜ äöü ß ẞ 1234 MixedCase",
+      "passage": "Umlaute und Eszett: Größe, Maße, Öl, Übung, Ärger; 5678 MiXeD cAsE."
+    },
+    {
+      "query": "node.js upgrade notes",
+      "passage": "node.js upgrade notes for vite-plugin"
+    },
+    {
+      "query": "node.js upgrade notes",
+      "passage": "Node.js upgrade notes for the vite plugin"
+    },
+    {
+      "query": "Wie lange dauert die Freigabe einer Bestellung?",
+      "passage": {
+        "repeat": "Eine Freigabe einer Bestellung dauert in der Regel zwei Werktage, bei Sonderfällen länger. ",
+        "times": 120
+      }
+    },
+    {
+      "query": "long synthetic passage truncation",
+      "passage": {
+        "repeat": "This synthetic sentence exists only to exceed the position limit of the model. ",
+        "times": 200
+      }
+    }
   ],
-  "reference": null
+  "reference": {
+    "tokenizers": "0.23.3",
+    "torch": "2.15.0+cpu",
+    "weights": "BAAI/bge-reranker-v2-m3@953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+    "pairs": [
+      {
+        "ids_sha256": "e32063f4ece65b392db0804d30c5d28171b2b160e3648a946ca96919580f153f",
+        "logit": -8.183813095092773
+      },
+      {
+        "ids_sha256": "9699803abeced71eb6161b5bac0d14a43ddd736ddf29573b81dbda2fe4c8f6ec",
+        "logit": 5.265048027038574
+      },
+      {
+        "ids_sha256": "173759432b145c830d75eccdab55f6bfe86406782239c97b19735993e85bf987",
+        "logit": -1.3243839740753174
+      },
+      {
+        "ids_sha256": "b30a93af93d4a89a3e0ce4e122e35eedf1395df7fe076456f44bf9e495fc3adb",
+        "logit": -11.038448333740234
+      },
+      {
+        "ids_sha256": "1755918726a391b35bfdd1c89f098d228fa5c8f6156a160f08ace91ee4973d0a",
+        "logit": 1.0783140659332275
+      },
+      {
+        "ids_sha256": "425f33e6b4106a6618b8411afc8b865f2a1d01f2c033e138f3b7f2f82ffd4e49",
+        "logit": 2.1297802925109863
+      },
+      {
+        "ids_sha256": "576ad10b8278a89401d6199176b0a2787fad987bd9e2a8150a43ddcd69f5f72d",
+        "logit": 3.6596031188964844
+      },
+      {
+        "ids_sha256": "9e0ddbe82978769d89bdc89ec5daba24905a3e57773547a470d70ffb58197e33",
+        "logit": -11.030208587646484
+      },
+      {
+        "ids_sha256": "3fac940d9c76bfd57a804d6b02e1a4f9f78d88aa3c2b8980ab1923f22db08ea8",
+        "logit": 3.419127941131592
+      },
+      {
+        "ids_sha256": "0e7b6b004ac3958f632bf43211226670eb67cc3dc8e990a29978d266b90f10cf",
+        "logit": -5.117712497711182
+      },
+      {
+        "ids_sha256": "8457a6b316c9db7e4c97ab1a4d98aca4cca434822d6c50b1b5ad92204d752727",
+        "logit": 2.328756809234619
+      },
+      {
+        "ids_sha256": "9f7c8bc9d920cfbde5f57147b2815c3e4e8f8eb1ae283d52d57912a32cb83aa4",
+        "logit": 2.1991333961486816
+      },
+      {
+        "ids_sha256": "be497c29fdcc02e6b247fdabbe27eb7cfafaaeb13021fb9ce4a14d38c42a9720",
+        "logit": 6.407773971557617
+      },
+      {
+        "ids_sha256": "4013f92e157b2036bc4c0e01b45380256ca530b9cfc3da405d9317edf98860a4",
+        "logit": -4.4530205726623535
+      }
+    ]
+  }
 }
