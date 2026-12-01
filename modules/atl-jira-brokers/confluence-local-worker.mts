@@ -214,6 +214,16 @@ async function main([mode, home, device]: string[]): Promise<void> {
   await startWorker({ home, device, idleMs: Number.isInteger(idle) && idle > 0 ? idle : IDLE_MS });
 }
 
-if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+// Only on a direct call. A script path that does not exist (an import from
+// `node -e` with extra arguments) must leave the module a library, not throw.
+function isMainModule(): boolean {
+  try {
+    return Boolean(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1]!)).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main(process.argv.slice(2)).catch(() => process.exit(1));
 }
