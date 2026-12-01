@@ -4,11 +4,13 @@
 // a squatting server receives no query or passage, and a real detached worker
 // process. Fake scorer, fake model files, synthetic text.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { connectWorker, rankOnWorker } from "./confluence-local-client.mts";
 import { call, Lines, newChannel, newSecret, parse, prepareRunDir, readRecord, runDir, UNTRUSTED, writeRecord } from "./confluence-local-channel.mts";
@@ -195,4 +197,14 @@ test("a real detached worker process serves its channel, reports a file that fai
     if (!gone) await pause(100);
   }
   assert.equal(gone, true, "a worker whose model cannot load exits after its linger time");
+});
+
+test("imported with a script path that does not exist, the worker module stays a library", () => {
+  // A broker imported from `node -e` with extra arguments loads this module too.
+  const url = pathToFileURL(path.join(import.meta.dirname, "confluence-local-worker.mts")).href;
+  for (const argv of [[], [path.join(os.tmpdir(), `kherep-absent-${process.pid}`, "entry.mts")]]) {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)});`, ...argv], { encoding: "utf8", timeout: 20_000 });
+    assert.equal(proc.status, 0);
+    assert.equal(proc.stdout, "");
+  }
 });
