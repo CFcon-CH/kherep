@@ -1,5 +1,5 @@
 // Tests for the gates before a model child starts (issue #1020): the Claude
-// CLI minimum, the Codex feature-name check and the anchored Luna selection.
+// CLI minimum, the Codex feature-name check and the anchored diagnostic model selection.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { claudeGate, codexGate, codexHome, lunaSelection, MIN_CLAUDE_CLI, versionAtLeast } from "./confluence-model-gates.mts";
+import { claudeGate, codexGate, codexHome, readDiagnosticModelSelection, MIN_CLAUDE_CLI, versionAtLeast } from "./confluence-model-gates.mts";
 import { fakeGate } from "./semantic-model.fixture.mts";
 
 test("Claude gate: 2.1.289 fails naming both versions; 2.1.293 and 2.2.0 pass; unreadable fails", async () => {
@@ -46,23 +46,23 @@ function codexHomeWith(receipt: unknown, options: { sha?: string; target?: strin
 
 const RECEIPT = { resolution: { roles: { broker: { effective: { model: "gpt-6-luna", effort: "medium" } } } } };
 
-test("Luna selection: a matching anchor yields model and effort; four failures have four reasons", () => {
-  assert.deepEqual(lunaSelection(codexHomeWith(RECEIPT)), { model: "gpt-6-luna", effort: "medium" });
+test("Diagnostic model selection: a matching anchor yields model and effort; four failures have four reasons", () => {
+  assert.deepEqual(readDiagnosticModelSelection(codexHomeWith(RECEIPT)), { model: "gpt-6-luna", effort: "medium" });
   const empty = mkdtempSync(path.join(tmpdir(), "kherep-anchor-"));
   const missingReceipt = codexHomeWith(RECEIPT, { target: "orchestra/absent.json" });
   const reasons = [
-    lunaSelection(empty),
-    lunaSelection(missingReceipt),
-    lunaSelection(codexHomeWith(RECEIPT, { sha: "0".repeat(64) })),
-    lunaSelection(codexHomeWith({ resolution: { roles: { broker: { effective: { model: "gpt-6-sol", effort: "medium" } } } } })),
+    readDiagnosticModelSelection(empty),
+    readDiagnosticModelSelection(missingReceipt),
+    readDiagnosticModelSelection(codexHomeWith(RECEIPT, { sha: "0".repeat(64) })),
+    readDiagnosticModelSelection(codexHomeWith({ resolution: { roles: { broker: { effective: { model: "gpt-6-sol", effort: "medium" } } } } })),
   ].map((r) => (r as { error: string }).error);
   assert.deepEqual(reasons, [
     "the Codex model-selection anchor is missing or unreadable",
     "the Codex model-selection receipt is missing or unreadable",
     "the Codex model-selection receipt does not match its anchor hash",
-    "the Codex model-selection receipt names no Luna model for the broker role",
+    "the Codex model-selection receipt names no supported model for the broker diagnostic",
   ]);
-  assert.match((lunaSelection(codexHomeWith(RECEIPT, { target: "../escape.json" })) as { error: string }).error, /anchor/);
+  assert.match((readDiagnosticModelSelection(codexHomeWith(RECEIPT, { target: "../escape.json" })) as { error: string }).error, /anchor/);
 });
 
 test("codexHome is the one resolver the observation adapter uses as well", () => {

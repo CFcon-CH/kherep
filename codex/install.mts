@@ -13,8 +13,8 @@ import { resolveTarget as resolveCredentialTarget } from "../bootstrap/atl-crede
 import { ATLASSIAN_MCP_SERVER, resolveTokenBinding, tokenBindingProblem } from "../lib/atlassian-mcp-binding.mts";
 import { mergeLocalInferenceConfig } from "../bootstrap/render-profile.mts";
 import { intercomValues, renderIntercom } from "../bootstrap/render-intercom.mts";
-import { CODEX_CONSENT_COMMAND } from "../modules/atl-jira-brokers/confluence-luna-auth.mts";
-import { windowsLunaGrantPresence } from "../modules/atl-jira-brokers/confluence-luna-windows.mts";
+import { CODEX_CONSENT_COMMAND } from "../modules/atl-jira-brokers/confluence-codex-auth.mts";
+import { windowsCodexGrantPresence } from "../modules/atl-jira-brokers/confluence-codex-windows.mts";
 import { selectSemanticBackend } from "../modules/atl-jira-brokers/confluence-semantic.mts";
 import * as registryBridgeModule from "../modules/mcp-auth-bridge/registry-http-wrapper.mts";
 import { setPluginEnabled } from "./lib/plugin-config.mts";
@@ -169,7 +169,7 @@ export type ModelCatalogReader = (options: { codexHome: string }) => Promise<unk
 export async function installFromCli(
   options: InstallOptions,
   readCatalog: ModelCatalogReader = readAvailableModels,
-  readWindowsGrant = windowsLunaGrantPresence,
+  readWindowsGrant = windowsCodexGrantPresence,
 ) {
   const codexHome = resolvedCodexHome(options);
   const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -318,15 +318,15 @@ export function install(options: InstallOptions = {}) {
     confluenceModelRunner: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-model-runner.mts"),
     confluenceSemanticPool: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-semantic-pool.mts"),
     confluenceSemanticModel: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-semantic-model.mts"),
-    confluenceLunaHttp: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-http.mts"),
-    confluenceLunaResponses: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-responses.mts"),
-    confluenceLunaMetadata: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-metadata.mts"),
-    confluenceLunaAuth: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-auth.mts"),
-    confluenceLunaWindows: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-windows.mts"),
-    confluenceLunaPlatform: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-platform.mts"),
-    confluenceLunaMacos: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos.mts"),
-    confluenceLunaMacosNative: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos-native.mts"),
-    confluenceLunaMacosPipe: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-luna-macos-pipe.mts"),
+    confluenceCodexHttp: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-http.mts"),
+    confluenceCodexResponses: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-responses.mts"),
+    confluenceCodexMetadata: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-metadata.mts"),
+    confluenceCodexAuth: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-auth.mts"),
+    confluenceCodexWindows: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-windows.mts"),
+    confluenceCodexPlatform: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-platform.mts"),
+    confluenceCodexMacos: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-macos.mts"),
+    confluenceCodexMacosNative: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-macos-native.mts"),
+    confluenceCodexMacosPipe: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-codex-macos-pipe.mts"),
     confluenceSemanticTwg: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-semantic-twg.mts"),
     confluencePageCli: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-page-cli.mts"),
     confluenceSpaceIndex: path.join(repoRoot, "modules", "atl-jira-brokers", "confluence-space-index.mts"),
@@ -392,15 +392,15 @@ export function install(options: InstallOptions = {}) {
     confluenceModelRunner: path.join(workspace, "tools", "confluence-model-runner.mts"),
     confluenceSemanticPool: path.join(workspace, "tools", "confluence-semantic-pool.mts"),
     confluenceSemanticModel: path.join(workspace, "tools", "confluence-semantic-model.mts"),
-    confluenceLunaHttp: path.join(workspace, "tools", "confluence-luna-http.mts"),
-    confluenceLunaResponses: path.join(workspace, "tools", "confluence-luna-responses.mts"),
-    confluenceLunaMetadata: path.join(workspace, "tools", "confluence-luna-metadata.mts"),
-    confluenceLunaAuth: path.join(workspace, "tools", "confluence-luna-auth.mts"),
-    confluenceLunaWindows: path.join(workspace, "tools", "confluence-luna-windows.mts"),
-    confluenceLunaPlatform: path.join(workspace, "tools", "confluence-luna-platform.mts"),
-    confluenceLunaMacos: path.join(workspace, "tools", "confluence-luna-macos.mts"),
-    confluenceLunaMacosNative: path.join(workspace, "tools", "confluence-luna-macos-native.mts"),
-    confluenceLunaMacosPipe: path.join(workspace, "tools", "confluence-luna-macos-pipe.mts"),
+    confluenceCodexHttp: path.join(workspace, "tools", "confluence-codex-http.mts"),
+    confluenceCodexResponses: path.join(workspace, "tools", "confluence-codex-responses.mts"),
+    confluenceCodexMetadata: path.join(workspace, "tools", "confluence-codex-metadata.mts"),
+    confluenceCodexAuth: path.join(workspace, "tools", "confluence-codex-auth.mts"),
+    confluenceCodexWindows: path.join(workspace, "tools", "confluence-codex-windows.mts"),
+    confluenceCodexPlatform: path.join(workspace, "tools", "confluence-codex-platform.mts"),
+    confluenceCodexMacos: path.join(workspace, "tools", "confluence-codex-macos.mts"),
+    confluenceCodexMacosNative: path.join(workspace, "tools", "confluence-codex-macos-native.mts"),
+    confluenceCodexMacosPipe: path.join(workspace, "tools", "confluence-codex-macos-pipe.mts"),
     confluenceSemanticTwg: path.join(workspace, "tools", "confluence-semantic-twg.mts"),
     confluencePageCli: path.join(workspace, "tools", "confluence-page-cli.mts"),
     confluenceSpaceIndex: path.join(workspace, "tools", "confluence-space-index.mts"),
@@ -573,15 +573,15 @@ export function install(options: InstallOptions = {}) {
       [sources.confluenceModelRunner, targets.confluenceModelRunner],
       [sources.confluenceSemanticPool, targets.confluenceSemanticPool],
       [sources.confluenceSemanticModel, targets.confluenceSemanticModel],
-      [sources.confluenceLunaHttp, targets.confluenceLunaHttp],
-      [sources.confluenceLunaResponses, targets.confluenceLunaResponses],
-      [sources.confluenceLunaMetadata, targets.confluenceLunaMetadata],
-      [sources.confluenceLunaAuth, targets.confluenceLunaAuth],
-      [sources.confluenceLunaWindows, targets.confluenceLunaWindows],
-      [sources.confluenceLunaPlatform, targets.confluenceLunaPlatform],
-      [sources.confluenceLunaMacos, targets.confluenceLunaMacos],
-      [sources.confluenceLunaMacosNative, targets.confluenceLunaMacosNative],
-      [sources.confluenceLunaMacosPipe, targets.confluenceLunaMacosPipe],
+      [sources.confluenceCodexHttp, targets.confluenceCodexHttp],
+      [sources.confluenceCodexResponses, targets.confluenceCodexResponses],
+      [sources.confluenceCodexMetadata, targets.confluenceCodexMetadata],
+      [sources.confluenceCodexAuth, targets.confluenceCodexAuth],
+      [sources.confluenceCodexWindows, targets.confluenceCodexWindows],
+      [sources.confluenceCodexPlatform, targets.confluenceCodexPlatform],
+      [sources.confluenceCodexMacos, targets.confluenceCodexMacos],
+      [sources.confluenceCodexMacosNative, targets.confluenceCodexMacosNative],
+      [sources.confluenceCodexMacosPipe, targets.confluenceCodexMacosPipe],
       [sources.confluenceSemanticTwg, targets.confluenceSemanticTwg],
       [sources.confluencePageCli, targets.confluencePageCli],
       [sources.confluenceSpaceIndex, targets.confluenceSpaceIndex],

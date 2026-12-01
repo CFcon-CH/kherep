@@ -1,0 +1,9 @@
+{
+  "revision": "9db06bb4e5da766a598bd8defda994c47f55301b",
+  "sha256": {
+    "modules/atl-jira-brokers/confluence-model-gates.mts": "0b96abbc958e4a29a13899a28bcc4fa8f5ba5751b0bebf7295bf77482d8a7233",
+    "modules/atl-jira-brokers/confluence-model-runner.mts": "5ca734b5f93672f14f3a2c211d4e7de96d251b61fbc7eae07e2b6d3e5872ae6b",
+    "modules/atl-jira-brokers/confluence-semantic-model.mts": "d48c7805c706be732d882f395e6eeb07b0dcd759bc801d84f3d2c94dd6ec7203",
+    "modules/atl-jira-brokers/confluence-semantic.mts": "6a1c9c829149ddf0f8fe2bafdd39e6aff9127d98c7207d7785b02ba725e22e87"
+  }
+}

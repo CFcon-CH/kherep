@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -247,7 +248,7 @@ const confluenceBrokers = [
   { name: "atl-confluence-ccoder.mts", ownEnv: "KHEREP_ATL_CRED_FILE_CLAUDE", foreignEnv: "KHEREP_ATL_CRED_FILE_CODEX" },
 ];
 
-const SOURCE_ONLY_CONSENT = "confluence-luna-cli.mts";
+const SOURCE_ONLY_CONSENT = "confluence-codex-cli.mts";
 const SHARED_CONFLUENCE_MODULES = fs.readdirSync(sourceRoot)
   .filter((name) => name.startsWith("confluence-") && name.endsWith(".mts") && !name.endsWith(".test.mts")
     && name !== SOURCE_ONLY_CONSENT)
@@ -389,6 +390,16 @@ test("every Confluence module and broker is covered by every projection site", (
       assert.ok(source.includes(module), `${path.basename(site)} must project ${module}`);
     }
   }
+});
+
+test("the source Codex transport CLI exposes only consent and the fixed probe", () => {
+  const command = path.join(sourceRoot, "confluence-codex-cli.mts");
+  const usage = "Usage: node modules/atl-jira-brokers/confluence-codex-cli.mts consent | probe [--model gpt-6-luna|gpt-6.1-terra]";
+  const run = (...args: string[]) => spawnSync(process.execPath, [command, ...args], { encoding: "utf8" });
+  const help = run("--help");
+  assert.deepEqual([help.status, help.stdout.trim(), help.stderr], [0, usage, ""]);
+  const refused = run("probe", "--model", "synthetic-unknown");
+  assert.deepEqual([refused.status, refused.stdout, refused.stderr.trim()], [2, "", usage]);
 });
 
 test("both Confluence brokers import only shared modules that exist beside them", () => {

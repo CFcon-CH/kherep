@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { indexOf } from "./semantic-model.fixture.mts";
-import { probeLuna } from "./confluence-luna-cli.mts";
-import { binding, body, completed, delta, message, query, setup, sse, stream } from "./luna-responses.fixture.mts";
+import { probeCodexTransport } from "./confluence-codex-cli.mts";
+import { binding, body, completed, delta, message, query, setup, sse, stream } from "./codex-responses.fixture.mts";
 
 test("the Codex broker binding sends one scoped direct Responses request and maps only candidate numbers", async () => {
   const f = setup(() => stream(delta("fragmented café") + completed([message('{"ranked":[1]}')])));
@@ -23,7 +23,7 @@ test("the Codex broker binding sends one scoped direct Responses request and map
 test("the probe sends the fixed sentinel input once and reports only its safe measurement", async () => {
   const f = setup(() => stream(completed([message("OK-1020")])));
   let elapsed = 10;
-  const measurement = await probeLuna(f.deps.luna, () => elapsed++);
+  const measurement = await probeCodexTransport(f.deps.codexTransport, () => elapsed++);
   const expected = '{"model":"gpt-6.1-terra","input":[{"role":"user","content":"Reply with exactly OK-1020."}],"store":false,"stream":true}';
   assert.equal(f.calls.length, 2);
   assert.equal(f.calls[1].init.body, expected);
@@ -32,7 +32,7 @@ test("the probe sends the fixed sentinel input once and reports only its safe me
     tools: 0, input_tokens: 100, output_tokens: 20, wall_ms: 1, content_type: "event-stream", reasoning_parts: 0,
   });
   const whitespace = setup(() => stream(completed([message("OK-1020\n")])));
-  assert.equal((await probeLuna(whitespace.deps.luna)).status, "unexpected-sentinel");
+  assert.equal((await probeCodexTransport(whitespace.deps.codexTransport)).status, "unexpected-sentinel");
 });
 
 test("[] is a valid ruling and malformed or unknown candidate numbers are unavailable", async () => {
@@ -66,9 +66,16 @@ test("Codex validates the entire ranking before trimming a valid result", async 
 });
 
 test("premature, unsafe or rejected responses drop partial output and send no retry", async () => {
+  const headers = { "content-type": "text/event-stream" };
   const partial = delta('{"ranked":[1]}');
   for (const [response, error] of [
     [() => stream(partial), /stream ended before completion/],
+    [() => new Response(Uint8Array.of(0xc0), { headers }), /malformed stream encoding/],
+    [() => new Response(new ReadableStream({ start(controller) { controller.error(new Error("SECRET stream error")); } }),
+      { headers }), /stream interrupted/],
+    [() => Object.defineProperty(new Response("SECRET"), "redirected", { value: true }), /unexpected redirect/],
+    [() => Object.defineProperty(new Response(null), "url", { value: "https://example.invalid/SECRET" }), /unexpected redirect/],
+    [() => new Response(null, { status: 400 }), /HTTP 400/],
     [() => stream(partial + sse({ type: "response.failed", response: { error: { message: "SECRET" } } })), /response.failed/],
     [() => stream(partial + sse({ type: "response.incomplete" })), /response.incomplete/],
     [() => stream(partial + completed([{ type: "function_call" }])), /unsupported output/],
@@ -94,6 +101,7 @@ test("catalog rejects an API project shape and a plan without Terra before infer
   for (const [listing, reason] of [
     [{ data: [{ id: "gpt-6.1-terra" }] }, /invalid model catalog/],
     [{ models: [{ slug: "another-model", visibility: "list" }] }, /model is unavailable/],
+    [{ models: [{ slug: "", visibility: "list" }] }, /invalid model catalog/],
   ] as const) {
     const f = setup(() => assert.fail("POST ran"), () => Response.json(listing));
     assert.match((await binding(query, 3, f.deps)).error ?? "", reason);
@@ -120,7 +128,7 @@ test("2xx non-stream responses report only safe status, MIME category and body p
 
 test("a missing content type permits only a fully validated event stream", async () => {
   const good = setup(() => stream(completed([message("OK-1020")]), false));
-  const probe = await probeLuna(good.deps.luna);
+  const probe = await probeCodexTransport(good.deps.codexTransport);
   assert.equal(probe.status, "pass");
   assert.equal(probe.content_type, "headerless-event-stream");
   assert.equal(good.calls.length, 2);
@@ -166,7 +174,7 @@ test("documented reasoning parts are ignored and cannot replace a completed assi
   const reasoning = sse({ type: "response.content_part.added", part: { type: "reasoning_text", text: "" } })
     + sse({ type: "response.content_part.done", part: { type: "reasoning_text", text: "SECRET-REASONING" } });
   const good = setup(() => stream(reasoning + completed([message("OK-1020")]), false));
-  const measurement = await probeLuna(good.deps.luna);
+  const measurement = await probeCodexTransport(good.deps.codexTransport);
   assert.equal(measurement.status, "pass");
   assert.equal(measurement.reasoning_parts, 2);
   assert.doesNotMatch(JSON.stringify(measurement), /SECRET-REASONING/);
@@ -192,7 +200,7 @@ test("lifecycle snapshots allow empty output but refuse a tool even before valid
 
 test("a stream that never closes hits the same deadline and does not produce a proposal", async () => {
   const f = setup(() => new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } }));
-  const result = await binding(query, 3, { ...f.deps, luna: { ...f.deps.luna, timeoutMs: 25 } });
+  const result = await binding(query, 3, { ...f.deps, codexTransport: { ...f.deps.codexTransport, timeoutMs: 25 } });
   assert.match(result.error ?? "", /timed out/);
   assert.equal(f.calls.length, 2);
 });

@@ -1,5 +1,5 @@
 // Starts the small model of the calling runtime through its signed-in CLI
-// (issue #1020): Haiku via `claude -p`, Luna via `codex exec`. The child gets an
+// (issue #1020): Haiku via `claude -p`, the Codex diagnostic via `codex exec`. The child gets an
 // exact environment allowlist, a fixed empty working directory outside the
 // workspace, the prompt on stdin, a 45 s limit and a process-tree kill.
 import { execFile, spawn } from "node:child_process";

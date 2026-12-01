@@ -242,6 +242,8 @@ increments the minor version; every other release increments the patch version.
   one agent type get one block each, matched by the order their dispatch hooks
   started, since SubagentStart input carries no brief and no tool call id. The
   `updatedInput` path remains behind the source constant `DISPATCH_DELIVERY`.
+- The Codex Confluence transport and source consent/probe CLI use names independent
+  of the ranking model (#1042). Existing app grants remain usable.
 - `research-stop` on Claude counts a recall that `research-first` delivered
   into the turn (hits or a verified empty, read from the transcript) as the
   knowledge-space lookup. With the recall on, the opt-out
