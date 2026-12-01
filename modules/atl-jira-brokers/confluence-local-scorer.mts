@@ -98,7 +98,7 @@ export async function createScorerWith(rt: Runtime, models: string, device: Devi
   } catch (error) {
     throw failureOf(error, device, "load");
   }
-  if ([...session.inputNames].sort().join(",") !== "attention_mask,input_ids" || !session.outputNames.includes("logits")) {
+  if ([...session.inputNames].sort((a, b) => a.localeCompare(b, "en")).join(",") !== "attention_mask,input_ids" || !session.outputNames.includes("logits")) {
     await session.release().catch(() => {});
     throw new ScorerError("inputs", "the local model does not have the expected inputs");
   }
