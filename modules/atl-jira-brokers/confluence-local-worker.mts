@@ -217,8 +217,10 @@ async function main([mode, home, device]: string[]): Promise<void> {
 // Only on a direct call. A script path that does not exist (an import from
 // `node -e` with extra arguments) must leave the module a library, not throw.
 function isMainModule(): boolean {
+  const entry = process.argv[1] || "";
   try {
-    return Boolean(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1]!)).href === import.meta.url;
+    return import.meta.url === pathToFileURL(path.resolve(entry)).href
+      || import.meta.url === pathToFileURL(realpathSync(entry)).href;
   } catch {
     return false;
   }
