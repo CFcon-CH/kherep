@@ -42,7 +42,7 @@ export function shape(value: unknown): string[] {
     }
   };
   walk(value, "$", 0);
-  return [...seen].map(([path, s]) => [path, [...s.types].sort().join("|"), `seen=${s.count}`,
+  return [...seen].map(([path, s]) => [path, [...s.types].sort((a, b) => a.localeCompare(b, "en")).join("|"), `seen=${s.count}`,
     ...(s.min !== undefined ? [`length=${s.min}..${s.max}`] : []), ...(s.keys !== undefined ? [`keys<=${s.keys}`] : [])].join("\t"));
 }
 

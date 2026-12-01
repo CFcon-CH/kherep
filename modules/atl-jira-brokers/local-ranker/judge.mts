@@ -89,7 +89,7 @@ export async function judge(args: JudgeArgs, deps: JudgeDeps = {}) {
   const env = deps.env ?? process.env;
   const platform = deps.platform ?? process.platform;
   const arch = deps.arch ?? process.arch;
-  const aliases = Object.keys(args.files).sort();
+  const aliases = Object.keys(args.files).sort((a, b) => a.localeCompare(b, "en"));
   const bytes = aliases.map((alias) => readFileSync(args.files[alias]!));
   const files = Object.fromEntries(aliases.map((alias, i) => [alias, JSON.parse(bytes[i]!.toString("utf8"))]));
   const queries = adapt(files, JSON.parse(readFileSync(args.map, "utf8")) as JudgeMap);
