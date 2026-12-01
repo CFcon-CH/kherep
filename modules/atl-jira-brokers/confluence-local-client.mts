@@ -91,7 +91,10 @@ export async function stopWorker(home: string): Promise<boolean> {
   if (!record) return false;
   const answer = await call(record, { op: "stop" }, PING_MS);
   if (answer === "untrusted" || answer?.ok !== true) return false;
-  for (let i = 0; i < 100 && await call(record, { op: "ping" }, 200); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  // The worker stops answering when its server closes, before the model is
+  // released; its record goes only after the release, so wait for that.
+  const released = async () => (await readRecord(home))?.channel !== record.channel;
+  for (let i = 0; i < 100 && !(await released()); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   return true;
 }
 
