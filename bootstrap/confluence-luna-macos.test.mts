@@ -7,11 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 
-import { lunaAccessToken } from "../modules/atl-jira-brokers/confluence-luna-auth.mts";
-import { MACOS_LUNA_CLANG_ARGS, macosLunaStore } from "../modules/atl-jira-brokers/confluence-luna-macos.mts";
-import { MACOS_LUNA_NATIVE } from "../modules/atl-jira-brokers/confluence-luna-macos-native.mts";
-import { macosLunaPipe, MACOS_LUNA_ENV } from "../modules/atl-jira-brokers/confluence-luna-macos-pipe.mts";
-import { LunaError } from "../modules/atl-jira-brokers/confluence-luna-http.mts";
+import { codexAccessToken } from "../modules/atl-jira-brokers/confluence-codex-auth.mts";
+import { MACOS_CODEX_CLANG_ARGS, macosCodexStore } from "../modules/atl-jira-brokers/confluence-codex-macos.mts";
+import { MACOS_CODEX_NATIVE } from "../modules/atl-jira-brokers/confluence-codex-macos-native.mts";
+import { macosCodexPipe, MACOS_CODEX_ENV } from "../modules/atl-jira-brokers/confluence-codex-macos-pipe.mts";
+import { CodexTransportError } from "../modules/atl-jira-brokers/confluence-codex-http.mts";
 import { nativeFixture } from "./confluence-luna-macos.fixture.mts";
 
 const copiedState = () => ({
@@ -22,12 +22,12 @@ const copiedState = () => ({
     scope: "chatgpt.tokens.use.direct", expiresAt: 0,
   },
 });
-const fixedError = () => new LunaError("synthetic native macOS Keychain fixture failed");
+const fixedError = () => new CodexTransportError("synthetic native macOS Keychain fixture failed");
 
 function compileFixture(file: string, source: string) {
   const cwd = path.dirname(file);
-  const result = spawnSync("/usr/bin/clang", [...MACOS_LUNA_CLANG_ARGS, file], {
-    cwd, env: { ...MACOS_LUNA_ENV, TMPDIR: cwd }, input: source,
+  const result = spawnSync("/usr/bin/clang", [...MACOS_CODEX_CLANG_ARGS, file], {
+    cwd, env: { ...MACOS_CODEX_ENV, TMPDIR: cwd }, input: source,
     stdio: ["pipe", "ignore", "ignore"], timeout: 30_000,
   });
   assert.equal(result.status, 0, "compile synthetic helper with the production Clang flags");
@@ -41,10 +41,10 @@ test("macOS Terra uses one isolated Keychain and serializes rotation across help
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = path.join(directory, "kherep-terra-keychain-v1");
   const update = "status = SecKeychainItemModifyAttributesAndData";
-  assert.equal(MACOS_LUNA_NATIVE.split(update).length, 2, "test barrier precedes the one native update");
-  const instrumented = MACOS_LUNA_NATIVE.replace(update, "if (!before_save()) return send_frame('E', NULL, 0);\n    " + update);
+  assert.equal(MACOS_CODEX_NATIVE.split(update).length, 2, "test barrier precedes the one native update");
+  const instrumented = MACOS_CODEX_NATIVE.replace(update, "if (!before_save()) return send_frame('E', NULL, 0);\n    " + update);
   compileFixture(file, "static int before_save(void);\n#define main production_main\n" + instrumented + "\n#undef main\n" + nativeFixture);
-  const fixture = macosLunaPipe(file, ["fixture-v1", directory], fixedError);
+  const fixture = macosCodexPipe(file, ["fixture-v1", directory], fixedError);
   let initialized = false;
   try {
     assert.equal((await fixture.ready()).status, "K");
@@ -56,7 +56,7 @@ test("macOS Terra uses one isolated Keychain and serializes rotation across help
     }
     initialized = true;
     assert.equal(deployment.status, "O", "create the explicitly targeted scratch Keychain");
-    const store = macosLunaStore({ file, args: ["scratch-v1", directory] });
+    const store = macosCodexStore({ file, args: ["scratch-v1", directory] });
     assert.equal(await store.transaction(tx => tx.load()), undefined);
     await store.transaction(tx => tx.save(copiedState()));
     assert.deepEqual(await store.transaction(tx => tx.load()), copiedState(), "same enrolled helper after relaunch");
@@ -68,7 +68,7 @@ test("macOS Terra uses one isolated Keychain and serializes rotation across help
     let refreshing!: () => void;
     const refreshStarted = new Promise<void>(resolve => { refreshing = resolve; });
     const caller = new AbortController();
-    const rotation = lunaAccessToken({ store, now: () => 1000, fetch: async (_url, request) => {
+    const rotation = codexAccessToken({ store, now: () => 1000, fetch: async (_url, request) => {
       assert.equal(new URLSearchParams(String(request?.body)).get("refresh_token"), "synthetic-refresh");
       refreshing();
       await pause;
@@ -91,7 +91,7 @@ test("macOS Terra uses one isolated Keychain and serializes rotation across help
       if (!completed) await rotation.catch(() => {});
     }
     assert.equal(await rotation, "rotated-access");
-    assert.equal(await lunaAccessToken({ store, now: () => 1000, fetch: async () => assert.fail("cached rotation lost") }), "rotated-access");
+    assert.equal(await codexAccessToken({ store, now: () => 1000, fetch: async () => assert.fail("cached rotation lost") }), "rotated-access");
     const rotated = await store.transaction(tx => tx.load()) as ReturnType<typeof copiedState>;
     assert.equal(rotated.credential.refreshToken, "rotated-refresh");
 
@@ -123,9 +123,9 @@ test("macOS Terra uses one isolated Keychain and serializes rotation across help
     assert.equal(saved.credential.refreshToken, "after-parent-crash", "orphan completed refresh save before releasing the lock");
 
     const foreign = path.join(directory, "foreign-synthetic-helper");
-    compileFixture(foreign, "#define main production_main\n" + MACOS_LUNA_NATIVE + "\n#undef main\n"
+    compileFixture(foreign, "#define main production_main\n" + MACOS_CODEX_NATIVE + "\n#undef main\n"
       + nativeFixture.replace("static int before_save(void)", "static int __attribute__((unused)) before_save(void)"));
-    const untrusted = macosLunaStore({ file: foreign, args: ["scratch-v1", directory] });
+    const untrusted = macosCodexStore({ file: foreign, args: ["scratch-v1", directory] });
     await assert.rejects(untrusted.transaction(tx => tx.load()), /protected macOS storage is unavailable/);
     await assert.rejects(untrusted.transaction(tx => tx.save(copiedState())), /protected macOS storage is unavailable/);
     assert.deepEqual(await store.transaction(tx => tx.load()), saved, "denied foreign helper cannot replace the grant by this adapter");

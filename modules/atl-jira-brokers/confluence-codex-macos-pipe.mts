@@ -1,15 +1,15 @@
 import { spawn } from "node:child_process";
 
-import { LunaError } from "./confluence-luna-http.mts";
+import { CodexTransportError } from "./confluence-codex-http.mts";
 
-export const MACOS_LUNA_MAX = 96 * 1024;
-export const MACOS_LUNA_ENV = { PATH: "/usr/bin:/bin", LC_ALL: "C" };
+export const MACOS_CODEX_MAX = 96 * 1024;
+export const MACOS_CODEX_ENV = { PATH: "/usr/bin:/bin", LC_ALL: "C" };
 const PIPE_TIMEOUT_MS = 8_000;
 const FRAME_HEADER = 5;
 type Frame = { status: string; bytes: Buffer };
 
-export function macosLunaPipe(file: string, args: string[], error: () => LunaError) {
-  const child = spawn(file, args, { env: MACOS_LUNA_ENV, stdio: ["pipe", "pipe", "ignore"], cwd: "/" });
+export function macosCodexPipe(file: string, args: string[], error: () => CodexTransportError) {
+  const child = spawn(file, args, { env: MACOS_CODEX_ENV, stdio: ["pipe", "pipe", "ignore"], cwd: "/" });
   let received: Buffer = Buffer.alloc(0);
   let stop: ((error: unknown) => void) | undefined;
   let flush: (() => void) | undefined;
@@ -26,7 +26,7 @@ export function macosLunaPipe(file: string, args: string[], error: () => LunaErr
   child.stdout.on("error", fail);
   child.once("close", fail);
   child.stdout.on("data", (part: Buffer) => {
-    if (!flush || received.length + part.length > MACOS_LUNA_MAX + FRAME_HEADER) {
+    if (!flush || received.length + part.length > MACOS_CODEX_MAX + FRAME_HEADER) {
       fail();
       return;
     }
@@ -54,7 +54,7 @@ export function macosLunaPipe(file: string, args: string[], error: () => LunaErr
       flush = () => {
         if (received.length < FRAME_HEADER) return;
         const size = received.readUInt32BE(1) + FRAME_HEADER;
-        if (size > MACOS_LUNA_MAX + FRAME_HEADER || received.length > size) return fail();
+        if (size > MACOS_CODEX_MAX + FRAME_HEADER || received.length > size) return fail();
         if (received.length !== size) return;
         const response = { status: String.fromCharCode(received[0]), bytes: received.subarray(FRAME_HEADER) };
         clear();
@@ -69,7 +69,7 @@ export function macosLunaPipe(file: string, args: string[], error: () => LunaErr
     ready: (signal?: AbortSignal) => receive(undefined, signal),
     exchange(op: string, bytes?: Buffer): Promise<Frame> {
       const size = bytes?.length ?? 0;
-      if (size > MACOS_LUNA_MAX) return Promise.reject(error());
+      if (size > MACOS_CODEX_MAX) return Promise.reject(error());
       const request = Buffer.alloc(FRAME_HEADER + size);
       request.write(op, 0, 1, "ascii");
       request.writeUInt32BE(size, 1);
