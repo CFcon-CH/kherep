@@ -24,7 +24,9 @@
       { "name": "resolveWorkspace keeps a POSIX workspace on a POSIX host", "reason": null },
       { "name": "the ba8cf9b9 predecessor is byte-exact and covers every closure file changed since", "reason": "no git history" },
       { "name": "the exact public predecessor upgrades to Terra without touching config or allowing broker drift", "reason": "no git history" },
-      { "name": "the exact Windows Terra closure upgrades to macOS with rollback and drift refusal", "reason": "no predecessor history" }
+      { "name": "the exact Windows Terra closure upgrades to macOS with rollback and drift refusal", "reason": "no predecessor history" },
+      { "name": "the exact public closure upgrades to the renamed transport with drift refusal and rollback", "reason": "no predecessor history" },
+      { "name": "full install retires the previous Codex transport and keeps operator-edited files", "reason": "no predecessor history" }
     ],
     "linux": [
       { "name": "codex execpolicy loads the Windows launcher rule and allows only msg subcommands", "reason": "codex is not on PATH" },
@@ -39,6 +41,8 @@
       { "name": "the ba8cf9b9 predecessor is byte-exact and covers every closure file changed since", "reason": "no git history" },
       { "name": "the exact public predecessor upgrades to Terra without touching config or allowing broker drift", "reason": "no git history" },
       { "name": "the exact Windows Terra closure upgrades to macOS with rollback and drift refusal", "reason": "no predecessor history" },
+      { "name": "the exact public closure upgrades to the renamed transport with drift refusal and rollback", "reason": "no predecessor history" },
+      { "name": "full install retires the previous Codex transport and keeps operator-edited files", "reason": "no predecessor history" },
       { "name": "native Windows Codex projection warns once for an absent or unusable app session", "reason": null }
     ]
   }
