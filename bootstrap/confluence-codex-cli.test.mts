@@ -82,7 +82,8 @@ test("the Codex browser callback rejects missing state, opener failure and cance
 
 test("the consent CLI refuses headless use before accessing any account", () => {
   const entry = new URL("../modules/atl-jira-brokers/confluence-codex-cli.mts", import.meta.url);
-  const result = spawnSync(process.execPath, [fileURLToPath(entry), "consent"], { encoding: "utf8" });
+  const result = spawnSync(process.execPath,
+    ["--disable-warning=ExperimentalWarning", fileURLToPath(entry), "consent"], { encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, process.platform === "win32" || process.platform === "darwin"
