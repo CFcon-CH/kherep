@@ -90,7 +90,9 @@ test("approve fetches, installs from the lockfile with --ignore-scripts and writ
 test("verify without a committed reference records it, and the broker then names that reason", async (t) => {
   const cache = fakeCache({ devices: false });
   t.after(cache.remove);
-  const run = tool(cache, { manifest: cache.manifest });
+  const probeFile = path.join(cache.home, "probe-unreferenced.json");
+  fs.writeFileSync(probeFile, JSON.stringify({ pairs: [{ query: "q", passage: "p" }], reference: null }));
+  const run = tool(cache, { manifest: cache.manifest, probeFile });
   assert.equal(await verify(run.deps), 1);
   assert.match(run.lines.join("\n"), /reference token ids and logits are not committed/);
   const ready = await readiness({ env: {}, platform: "win32", arch: "x64", home: cache.home, manifest: cache.manifest });
@@ -130,7 +132,12 @@ test("the probe set covers German, near-ties, the card pairs and truncation; the
   const probe = loadProbe();
   assert.equal(probe.pairs.length, 14);
   assert.ok(probe.pairs.some((p) => /ß/.test(p.query)) && probe.pairs.some((p) => p.passage.length > 10_000));
-  assert.equal(probe.reference, null, "set once by the lead; a test change is expected then");
+  assert.equal(probe.reference?.pairs.length, probe.pairs.length, "the lead's reference covers every pair");
+  assert.ok(probe.reference!.pairs.every((p) => /^[0-9a-f]{64}$/.test(p.ids_sha256) && Number.isFinite(p.logit)));
+  const ref = JSON.parse(readFileSync(path.join(import.meta.dirname, "local-ranker", "probe.json"), "utf8")).reference;
+  assert.equal(ref.weights, "BAAI/bge-reranker-v2-m3@953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e");
+  // BAAI's model card pairs: "hi" scores far below the panda passage.
+  assert.ok(ref.pairs[0].logit < -8 && ref.pairs[1].logit > 5);
   assert.equal(idsDigest([0, 1, 2]), sha("[0,1,2]"), "the digest of the compact JSON id array, as Python's json.dumps(ids, separators=(',', ':'))");
   const pool = syntheticPool();
   assert.equal(pool.length, 65);
