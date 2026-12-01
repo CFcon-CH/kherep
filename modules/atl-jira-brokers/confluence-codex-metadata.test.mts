@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { probeLuna } from "./confluence-luna-cli.mts";
-import { binding, completed, delta, message, query, setup, sse, stream } from "./luna-responses.fixture.mts";
+import { probeCodexTransport } from "./confluence-codex-cli.mts";
+import { binding, completed, delta, message, query, setup, sse, stream } from "./codex-responses.fixture.mts";
 
 const modelHeader = sse({ type: "response.metadata", headers: { "openai-model": "gpt-6.1-terra" } });
 
 test("model-only metadata for Terra is accepted before a validated completion", async () => {
   const f = setup(() => stream(delta("OK-1020").repeat(8) + modelHeader + completed([message("OK-1020")])));
-  assert.equal((await probeLuna(f.deps.luna)).status, "pass");
+  assert.equal((await probeCodexTransport(f.deps.codexTransport)).status, "pass");
   assert.equal(f.calls.length, 2);
 });
 
-const responseId = "resp_synthetic_luna";
+const responseId = "resp_synthetic_codex";
 const lifecycle = (id = responseId, type = "response.created") => sse({ type, response: { id } });
 const vendorEvent = (metadata: unknown, fields: Record<string, unknown> = {}) => sse({
   type: "response.metadata", metadata, response_id: responseId, sequence_number: 1, ...fields,
@@ -78,7 +78,7 @@ for (const [label, metadata, sequence] of [
     const events = modelHeader + lifecycle() + vendorEvent(metadata, { sequence_number: sequence });
     const output = [{ ...message("OK-1020"), id: "msg_synthetic" }, { type: "reasoning", id: "rs_synthetic" }];
     const f = setup(() => stream(events + completed(output, undefined, responseId)));
-    assert.equal((await probeLuna(f.deps.luna)).status, "pass");
+    assert.equal((await probeCodexTransport(f.deps.codexTransport)).status, "pass");
     assert.equal(f.calls.length, 2);
   });
 }
@@ -243,6 +243,6 @@ for (const [label, eventFor] of [
     const events = [undefined, [], [{ type: "output_text", text: "" }], normal.content]
       .map((content) => sse(eventFor({ ...normal, status: "in_progress", content }))).join("");
     const f = setup(() => stream(events + completed([normal])));
-    assert.equal((await probeLuna(f.deps.luna)).status, "pass");
+    assert.equal((await probeCodexTransport(f.deps.codexTransport)).status, "pass");
   });
 }

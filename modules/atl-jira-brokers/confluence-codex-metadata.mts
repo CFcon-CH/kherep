@@ -1,9 +1,9 @@
-import { LunaError, record } from "./confluence-luna-http.mts";
+import { CodexTransportError, record } from "./confluence-codex-http.mts";
 
 // A null lifecycle ID records conflicting or malformed identity evidence.
-export type LunaStreamIdentity = { lifecycleId?: string | null; metadataBound?: boolean };
+export type CodexStreamIdentity = { lifecycleId?: string | null; metadataBound?: boolean };
 
-export function observeLifecycleId(identity: LunaStreamIdentity, id: unknown): void {
+export function observeLifecycleId(identity: CodexStreamIdentity, id: unknown): void {
   if (identity.metadataBound) {
     requireBoundResponseId(identity, id);
     return;
@@ -16,9 +16,9 @@ export function observeLifecycleId(identity: LunaStreamIdentity, id: unknown): v
   }
 }
 
-export function requireBoundResponseId(identity: LunaStreamIdentity, id: unknown): void {
+export function requireBoundResponseId(identity: CodexStreamIdentity, id: unknown): void {
   if (identity.metadataBound && id !== identity.lifecycleId) {
-    throw new LunaError("Luna inference: response ID mismatch");
+    throw new CodexTransportError("Codex inference: response ID mismatch");
   }
 }
 
@@ -62,7 +62,7 @@ function hasSafetySignal(advisory: object): boolean {
   return false;
 }
 
-export function acceptLunaMetadata(event: Record<string, unknown>, model: string, identity: LunaStreamIdentity): boolean {
+export function acceptCodexMetadata(event: Record<string, unknown>, model: string, identity: CodexStreamIdentity): boolean {
   if (Object.keys(event).length === 2 && Object.hasOwn(event, "headers")) {
     const headers = record(event.headers);
     return Object.keys(headers).length === 1 && Object.hasOwn(headers, "openai-model")

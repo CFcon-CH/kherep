@@ -1,6 +1,6 @@
 // Fixed native bridge compiled from stdin at explicit consent. One process
 // owns the lock and synchronous Keychain operations for the entire transaction.
-export const MACOS_LUNA_NATIVE = String.raw`
+export const MACOS_CODEX_NATIVE = String.raw`
 #include <CoreServices/CoreServices.h>
 #include <Security/Security.h>
 #include <arpa/inet.h>

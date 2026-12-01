@@ -5,7 +5,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { runCli } from "./atl-confluence.mts";
-import { completed, message, stream } from "./luna-responses.fixture.mts";
+import { completed, message, stream } from "./codex-responses.fixture.mts";
 import { observationBroker } from "./observation-broker.mts";
 import { semanticFor } from "./confluence-semantic.mts";
 import { createSession, type ConfluenceContext } from "./confluence-session.mts";
@@ -67,7 +67,7 @@ function harness(t: TestContext, options: {
     exec: async (_file: string, args: string[]) => { calls.push("twg"); twgArgs.push(args); return { stdout: "", stderr: "" }; },
     read: async () => JSON.stringify({ results: [PAGE] }),
     remove: async () => {},
-    luna: {
+    codexTransport: {
       accessToken: async () => {
         calls.push("app-auth");
         if (options.auth === false) throw new Error("sensitive-marker");

@@ -50,7 +50,7 @@ export function setup(serve: () => Response | Promise<Response>, list = catalog)
     gateExec: async () => assert.fail("model path ran an agent gate"),
     exec: async () => assert.fail("model path tried twg"),
     trace: (line: string) => traces.push(line),
-    luna: {
+    codexTransport: {
       accessToken: async () => { authorized++; return "synthetic-token"; },
       fetch: async (input: string | URL | Request, init: RequestInit = {}) => {
         const url = String(input);
