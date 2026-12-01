@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import childProcess, { spawn, spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 
 test("the documented CLI has offline help and refuses arbitrary probe inputs", () => {
-  const entry = path.join(import.meta.dirname, "confluence-luna-cli.mts");
+  const entry = path.join(import.meta.dirname, "confluence-codex-cli.mts");
   const help = spawnSync(process.execPath, [entry, "--help"], { encoding: "utf8" });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /consent \| probe/);
@@ -20,11 +21,11 @@ test("the documented CLI has offline help and refuses arbitrary probe inputs", (
 test("Windows storage protects bytes at rest, locks across independent stores, and survives failed updates", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const { windowsLunaGrantPresence, windowsLunaStore } = await import("./confluence-luna-windows.mts");
-  const dir = await mkdtemp(path.join(tmpdir(), "kherep-luna-test-"));
+  const { windowsCodexGrantPresence, windowsCodexStore } = await import("./confluence-codex-windows.mts");
+  const dir = await mkdtemp(path.join(tmpdir(), "kherep-codex-store-test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const first = windowsLunaStore(dir);
-  const second = windowsLunaStore(dir);
+  const first = windowsCodexStore(dir);
+  const second = windowsCodexStore(dir);
   const value = { token: "synthetic-protected-value" };
   await first.transaction(async (tx) => assert.equal(await tx.load(), undefined));
   await first.transaction(async (tx) => tx.save(value));
@@ -50,7 +51,7 @@ test("Windows storage protects bytes at rest, locks across independent stores, a
   await t.test("lock close failure preserves the action rejection and sanitizes cleanup-only failure", async (t) => {
     const directory = await realpath(await mkdtemp(path.join(tmpdir(), "kherep-lock-close-")));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    const failingClose = windowsLunaStore(directory, async (handle) => {
+    const failingClose = windowsCodexStore(directory, async (handle) => {
       await handle.close();
       throw new Error("synthetic native close details");
     });
@@ -66,9 +67,9 @@ test("Windows storage protects bytes at rest, locks across independent stores, a
     }, controller.signal), (observed) => observed === controller.signal.reason);
 
     await assert.rejects(failingClose.transaction(async () => "synthetic success"), {
-      message: "Luna authorization: protected Windows storage is unavailable",
+      message: "Codex authorization: protected Windows storage is unavailable",
     });
-    assert.equal(await windowsLunaStore(directory).transaction(async () => "synthetic success"), "synthetic success");
+    assert.equal(await windowsCodexStore(directory).transaction(async () => "synthetic success"), "synthetic success");
   });
 
   await t.test("grant presence distinguishes missing, granted and unreadable snapshots without changing them", async (t) => {
@@ -76,13 +77,13 @@ test("Windows storage protects bytes at rest, locks across independent stores, a
     t.after(() => rm(home, { recursive: true, force: true }));
     const directory = path.join(home, ".kherep", "semantic-luna");
     const file = path.join(directory, "connection.dpapi");
-    assert.equal(await windowsLunaGrantPresence(home), "missing");
+    assert.equal(await windowsCodexGrantPresence(home), "missing");
     assert.deepEqual(await readdir(home), [], "a presence check must never create the store");
 
     async function expectVerdict(text: "missing" | "present" | "unknown") {
       const bytes = await readFile(file);
       const entries = (await readdir(directory)).sort();
-      assert.equal(await windowsLunaGrantPresence(home), text);
+      assert.equal(await windowsCodexGrantPresence(home), text);
       assert.deepEqual(await readFile(file), bytes);
       assert.deepEqual((await readdir(directory)).sort(), entries);
     }
@@ -91,7 +92,7 @@ test("Windows storage protects bytes at rest, locks across independent stores, a
     await writeFile(file, "");
     await expectVerdict("missing");
 
-    const store = windowsLunaStore(directory);
+    const store = windowsCodexStore(directory);
     const seed = { hostId: "urn:uuid:00000000-0000-4000-8000-000000000001" };
     await store.transaction(tx => tx.save(seed));
     await expectVerdict("missing");
@@ -121,8 +122,8 @@ const childSource = `
     await hold();
     await owner.close();
   } else {
-    const { windowsLunaStore } = await import(module);
-    await windowsLunaStore(directory).transaction(hold);
+    const { windowsCodexStore } = await import(module);
+    await windowsCodexStore(directory).transaction(hold);
   }
 `;
 
@@ -130,9 +131,9 @@ for (const mode of ["kernel", "legacy"]) {
   test("Windows store excludes a live " + mode + " process and recovers its marker after exit", {
     skip: process.platform !== "win32",
   }, async t => {
-    const { windowsLunaStore } = await import("./confluence-luna-windows.mts");
+    const { windowsCodexStore } = await import("./confluence-codex-windows.mts");
     const directory = await mkdtemp(path.join(tmpdir(), "terra-kernel-lock-"));
-    const module = pathToFileURL(path.join(import.meta.dirname, "confluence-luna-windows.mts")).href;
+    const module = pathToFileURL(path.join(import.meta.dirname, "confluence-codex-windows.mts")).href;
     const child = spawn(process.execPath, ["--input-type=module", "-e", childSource, module, directory, mode], {
       windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
@@ -144,7 +145,7 @@ for (const mode of ["kernel", "legacy"]) {
     });
     const ready = await once(child, "message", { signal: AbortSignal.timeout(8_000) });
     assert.equal(ready[0], "ready");
-    const store = windowsLunaStore(directory);
+    const store = windowsCodexStore(directory);
     const aborted = AbortSignal.timeout(100);
     await assert.rejects(store.transaction(async () => assert.fail("contender admitted"), aborted));
     assert.equal(aborted.aborted, true, "contention waited for cancellation");
@@ -162,11 +163,11 @@ for (const mode of ["kernel", "legacy"]) {
 test("Windows store preserves an unexpected nonempty marker and a directory marker", {
   skip: process.platform !== "win32",
 }, async t => {
-  const { windowsLunaStore } = await import("./confluence-luna-windows.mts");
+  const { windowsCodexStore } = await import("./confluence-codex-windows.mts");
   const directory = await mkdtemp(path.join(tmpdir(), "terra-foreign-marker-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const marker = path.join(directory, "connection.lock");
-  const store = windowsLunaStore(directory);
+  const store = windowsCodexStore(directory);
   await writeFile(marker, "synthetic marker");
   await assert.rejects(store.transaction(async () => assert.fail("unexpected marker admitted")), /storage is unavailable/);
   assert.equal(await readFile(marker, "utf8"), "synthetic marker");
@@ -174,4 +175,44 @@ test("Windows store preserves an unexpected nonempty marker and a directory mark
   await mkdir(marker);
   await assert.rejects(store.transaction(async () => assert.fail("directory marker admitted")), /storage is unavailable/);
   assert.deepEqual(await readdir(marker), []);
+});
+
+test("Windows browser validation precedes a bounded synthetic PowerShell launch", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const { openWindowsCodexBrowser, windowsCodexGrantPresence, windowsCodexStore } = await import("./confluence-codex-windows.mts");
+  const run = childProcess.spawn;
+  let refuse = false;
+  const launch = t.mock.method(childProcess, "spawn", ((file: string, args: string[], options: childProcess.SpawnOptions) => {
+    assert.equal(path.basename(file).toLowerCase(), "powershell.exe");
+    assert.deepEqual(args.slice(0, -1), ["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+    assert.match(Buffer.from(args.at(-1)!, "base64").toString("utf16le"), /UseShellExecute = \$true/);
+    assert.deepEqual(Object.keys(options.env ?? {}).sort(), ["SystemRoot", "WINDIR"]);
+    assert.equal(options.windowsHide, true);
+    return run(process.execPath, ["--input-type=commonjs", "-e",
+      "process.stdin.resume(); process.stdin.on('end', () => { process.exitCode = " + (refuse ? "3" : "0") + "; });"],
+    { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  }) as typeof childProcess.spawn);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  for (const url of ["https://example.invalid/api/accounts/authorize", "https://auth.openai.com/other",
+    "https://synthetic@auth.openai.com/api/accounts/authorize", "https://:synthetic@auth.openai.com/api/accounts/authorize",
+    "https://auth.openai.com/api/accounts/authorize#synthetic",
+    "https://auth.openai.com/api/accounts/authorize?id_token_hint=synthetic"]) {
+    await assert.rejects(openWindowsCodexBrowser(url), /could not open the Windows browser/);
+  }
+  assert.equal(launch.mock.callCount(), 0);
+  const allowed = "https://auth.openai.com/api/accounts/authorize?state=synthetic";
+  await openWindowsCodexBrowser(allowed);
+  refuse = true;
+  await assert.rejects(openWindowsCodexBrowser(allowed), /could not open the Windows browser/);
+  assert.equal(launch.mock.callCount(), 2);
+
+  assert.equal(await windowsCodexGrantPresence("relative-synthetic"), "unknown");
+  await assert.rejects(windowsCodexStore("relative-synthetic").transaction(async () => assert.fail("relative store admitted")),
+    /protected Windows storage is unavailable/);
 });

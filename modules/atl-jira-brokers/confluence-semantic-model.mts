@@ -9,11 +9,11 @@ import path from "node:path";
 import { claudeGate, type GateExec } from "./confluence-model-gates.mts";
 import { childEnv, claudeArgs, MODEL_TIMEOUT_MS, modelCwd, parseClaude, resolveModelCli, spawnModel,
   type BinaryLookup, type Parsed, type SpawnModel } from "./confluence-model-runner.mts";
-import { lunaAccessToken } from "./confluence-luna-auth.mts";
-import { codexModelError } from "./confluence-luna-http.mts";
-import { hasDuplicateKeys } from "./confluence-luna-metadata.mts";
-import { inferLuna, lunaRequest, TERRA_MODEL, type LunaTransport } from "./confluence-luna-responses.mts";
-import { lunaPlatform, UNSUPPORTED_LUNA_STORAGE } from "./confluence-luna-platform.mts";
+import { codexAccessToken } from "./confluence-codex-auth.mts";
+import { codexModelError } from "./confluence-codex-http.mts";
+import { hasDuplicateKeys } from "./confluence-codex-metadata.mts";
+import { inferCodexResponses, codexResponsesRequest, TERRA_MODEL, type CodexResponsesTransport } from "./confluence-codex-responses.mts";
+import { codexTransportPlatform, UNSUPPORTED_CODEX_STORAGE } from "./confluence-codex-platform.mts";
 import type { Runtime } from "./confluence-runtime-label.mts";
 import { buildPool, type PoolEntry } from "./confluence-semantic-pool.mts";
 import type { Proposals, SemanticPool } from "./confluence-semantic.mts";
@@ -34,7 +34,7 @@ export interface ModelDeps extends BinaryLookup {
   tmp?: string;
   workspace?: string;
   codexScope?: CodexScope;
-  luna?: LunaTransport;
+  codexTransport?: CodexResponsesTransport;
 }
 
 export const RANKING_INSTRUCTION = "You rank search candidates for a knowledge-space lookup. The user message holds a query and "
@@ -168,8 +168,8 @@ export async function codexScopeError(pool: Pick<SemanticPool, "session" | "spac
 
 async function codexProposals(query: string, limit: number, deps: ModelDeps, fail: (reason: string) => Proposals): Promise<Proposals> {
   const { pool, codexScope } = deps;
-  const platform = lunaPlatform(deps.platform);
-  if (!platform) return fail("Codex model ranking has " + UNSUPPORTED_LUNA_STORAGE);
+  const platform = codexTransportPlatform(deps.platform);
+  if (!platform) return fail("Codex model ranking has " + UNSUPPORTED_CODEX_STORAGE);
   if (!pool || !codexScope) return fail(SCOPE_MISMATCH);
   const scopeError = await codexScopeError(pool, codexScope);
   if (scopeError) return fail(scopeError);
@@ -181,11 +181,11 @@ async function codexProposals(query: string, limit: number, deps: ModelDeps, fai
     ? built.error : "Codex ranking candidates could not be built");
   if (built.entries.length === 0) return { titles: [], items: [] };
 
-  const body = lunaRequest(promptFor(query, built.entries, limit), RANKING_INSTRUCTION, TERRA_MODEL);
+  const body = codexResponsesRequest(promptFor(query, built.entries, limit), RANKING_INSTRUCTION, TERRA_MODEL);
   const pooled = now();
-  const transport = deps.luna ?? { accessToken: (signal: AbortSignal) => lunaAccessToken({ store: platform.store() }, signal) };
+  const transport = deps.codexTransport ?? { accessToken: (signal: AbortSignal) => codexAccessToken({ store: platform.store() }, signal) };
   try {
-    const answer = await inferLuna(body, transport);
+    const answer = await inferCodexResponses(body, transport);
     // The Claude reader predates this direct path. Codex accepts the literal
     // one-key JSON grammar, including [] and excluding duplicate keys.
     const grammar = /^[ \t\r\n]*\{[ \t\r\n]*"ranked"[ \t\r\n]*:[ \t\r\n]*\[[ \t\r\n]*(?:[1-9][0-9]*[ \t\r\n]*(?:,[ \t\r\n]*[1-9][0-9]*[ \t\r\n]*)*)?\][ \t\r\n]*\}[ \t\r\n]*$/;
