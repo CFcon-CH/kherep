@@ -107,6 +107,11 @@ test("default all-scope drift checks a selected Codex receipt and leaves project
   const lower = run();
   assert.equal(lower.status, 1, lower.stderr);
   assert.match(lower.stdout, /^DRIFT +codex\/advisor-capacity .*"reason":"limits-mismatch"/m);
+  // The script reads the home only from CODEX_HOME; a command-line path is refused.
+  const script = path.join(import.meta.dirname, "..", "codex", "scripts", "check-advisor-capacity.mts");
+  const withArgument = spawnSync(process.execPath, [script, home], { env: { ...process.env, CODEX_HOME: home }, encoding: "utf8" });
+  assert.equal(withArgument.status, 1, withArgument.stderr);
+  assert.match(withArgument.stdout, /"reason":"target-unreadable"/);
   fs.writeFileSync(receipt, "{ synthetic-canary");
   const unreadable = run();
   assert.equal(unreadable.status, 1, unreadable.stderr);
