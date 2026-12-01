@@ -77,7 +77,9 @@ describe("node client against the Worker", () => {
       sessions, handlers: { "node.status": async () => ({}), "runtime.list": async () => [], "session.list": sessions },
     });
     const mine = async () => (await registry().listSessions()).filter((s) => s.nodeId === nodeId);
-    expect(await mine()).toEqual([expect.objectContaining({ ...known, nodeId })]);
+    // connectClient waits for the register frame, not for the first snapshot.
+    await vi.waitFor(async () => expect(await mine()).toEqual([expect.objectContaining({ ...known, nodeId })]),
+      { timeout: 5_000, interval: 50 });
 
     fail = true;
     snapshot();
