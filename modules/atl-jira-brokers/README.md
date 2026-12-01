@@ -114,7 +114,7 @@ semantic-trace	backend=local	model=bge-reranker-v2-m3	model_sha256=<12 hex>	engi
 
 `worker=started` means this search started the worker, and `load_ms` then counts the start, the file hash and the model load. `worker=reused` with a warm model has `load_ms=0`. `worker=none` appears only for an empty pool, where no worker is contacted. The Claude recall shows `KB RECALL unavailable: semantic search did not run: <reason>`. The Codex recall prints only `KB RECALL unavailable: search could not run`.
 
-The reference in `local-ranker/probe.json` is computed once, outside Kherep code: token ids come from the Rust `tokenizers`, and logits from PyTorch FP32 on BAAI's `model.safetensors` (sha256 `d9e3e081…`), with no ONNX involved. The download of the safetensors weights for this step is separate from the approved cache download. Run from the repository root, then update the probe test, which pins `reference: null`:
+The reference in `local-ranker/probe.json` is computed once, outside Kherep code: token ids come from the Rust `tokenizers`, and logits from PyTorch FP32 on BAAI's `model.safetensors` (sha256 `d9e3e081…`), with no ONNX involved. The download of the safetensors weights for this step is separate from the approved cache download. Run from the repository root, then update the probe test, which checks the committed reference:
 
 ```sh
 python - <<'PY'
