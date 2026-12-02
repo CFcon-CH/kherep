@@ -282,6 +282,29 @@ test("obs-handback-gate is wired under PreToolUse SubagentHandback and refuses a
   }
 });
 
+// Issue #1083. Not a PRETOOL_GUARDS item either: the guard keys on agent_type, agent_id and
+// scratchpad_dir. It runs in the existing "Bash" group, its own "Write" group and at SubagentStart.
+test("obs-scratch-guard is wired under Bash, Write and SubagentStart claude-obs and keeps claude-obs files in obs-<agent_id>", () => {
+  const scratchpad = path.join(TMP, "scratchpad").replace(/\\/g, "/");
+  const dir = `${scratchpad}/obs-wired-a`;
+  const obs = (tool: string, tool_input: Record<string, unknown>, agent_type = "claude-obs") =>
+    ({ tool_name: tool, tool_input, agent_type, agent_id: "wired-a", scratchpad_dir: scratchpad });
+  for (const [tool, input, ok] of [["Write", { file_path: `${dir}/body.html` }, true], ["Write", { file_path: `${scratchpad}/body.html` }, false],
+    ["Bash", { command: `node /x/atl-confluence-ccoder.mts validate --body-file "${dir}/body.html"` }, true],
+    ["Bash", { command: `node /x/atl-confluence-ccoder.mts validate --body-file "${scratchpad}/body.html"` }, false]] as [string, Record<string, unknown>, boolean][]) {
+    const wired = wiredCommand("obs-scratch-guard.mts", tool);
+    assert.deepEqual([wired.event, wired.matcher], ["PreToolUse", tool]);
+    const run = runWired(wired, obs(tool, input), claudeSource, NEUTRAL_ENV);
+    assert.ok(run.status === 0 && (ok ? run.permission === null : run.permission === "deny" && String(run.reason).includes(`${dir}/`)), JSON.stringify(run));
+    const other = runWired(wired, obs(tool, input, "general-purpose"), claudeSource, NEUTRAL_ENV);
+    assert.ok(other.status === 0 && other.permission === null, JSON.stringify(other));
+  }
+  const start = wiredCommand("obs-scratch-guard.mts", "claude-obs");
+  assert.deepEqual([start.event, start.matcher], ["SubagentStart", "claude-obs"]);
+  const run = runWired(start, { agent_type: "claude-obs", agent_id: "wired-a", scratchpad_dir: scratchpad }, claudeSource, NEUTRAL_ENV);
+  assert.ok(String(run.context).startsWith(`Observation scratch directory: ${dir}/ - `), JSON.stringify(run));
+});
+
 // Issue #507. A 0-byte or missing guard used to exit without a decision (fail-open).
 // Through the dispatcher it denies every call, benign included, naming the file.
 test("a 0-byte or missing PreToolUse guard denies every call and names its file", () => {

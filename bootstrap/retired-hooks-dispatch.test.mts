@@ -86,11 +86,12 @@ test("a command through the runtime entry counts by its main", () => {
 // "PowerShell" group yet (issue #808 added it).
 function directTemplate(): Settings {
   const template = JSON.parse(fs.readFileSync(path.join(repo, "claude", "settings.user.json"), "utf8")) as Settings;
-  template.hooks!.PreToolUse = template.hooks!.PreToolUse!.filter((group: HookEntry) => group.matcher !== "PowerShell").map((group: HookEntry) => ({
+  // obs-scratch-guard (issue #1083) and its "Write" group came after the dispatcher and never had a direct entry.
+  template.hooks!.PreToolUse = template.hooks!.PreToolUse!.filter((group: HookEntry) => group.matcher !== "PowerShell" && group.matcher !== "Write").map((group: HookEntry) => ({
     ...group,
     // node, the runtime entry and its mode, the dispatcher: the guards follow.
     hooks: (group.hooks ?? []).flatMap((hook) => String(hook.command).split(/ (?=")/).slice(3)
-      .map((guard) => run(`node ${guard}`))),
+      .filter((guard) => !guard.includes("/hooks/obs-scratch-guard.mts")).map((guard) => run(`node ${guard}`))),
   }));
   return template;
 }
@@ -129,8 +130,10 @@ test("an upgrade from direct guard entries leaves each guard in one dispatcher e
       `${guard} runs through the runtime and the dispatcher`);
   }
   // Issue #1031: the Agent|Task group also runs the reader kb-recall-dispatch, no guard and no dispatcher.
+  // Issue #1083 added the "Write" group; obs-scratch-guard also runs in the "Bash" one.
   const dispatchers = commands.filter((command) => / pretool "/.test(command));
-  assert.equal(dispatchers.length, 7, `one dispatcher entry per group: ${JSON.stringify(dispatchers)}`);
+  assert.equal(dispatchers.length, 8, `one dispatcher entry per group: ${JSON.stringify(dispatchers)}`);
+  assert.equal(dispatchers.filter((command) => command.includes("/hooks/obs-scratch-guard.mts")).length, 2);
   assert.deepEqual(commands.filter((command) => !dispatchers.includes(command)).map((command) => command.replace(/^.* reader "[^"]*\/hooks\//, "")),
     ['kb-recall-dispatch.mts"']);
   const unwired = lines.filter((line) => line.startsWith("hooks: unwire PreToolUse "));
