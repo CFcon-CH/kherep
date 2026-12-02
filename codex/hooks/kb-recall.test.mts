@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -196,6 +197,26 @@ const alive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
 
+// The POSIX process state of pid, or "gone" once ps no longer lists it.
+function psState(pid: number): string {
+  const run = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  if (run.error) throw run.error;
+  return run.status === 0 ? run.stdout.trim() : "gone";
+}
+
+// On Windows the child must be gone when the result arrives. On POSIX the group
+// SIGKILL is delivered before the result, but the kernel may still need a moment
+// to end the child, so it is polled until it is gone or a zombie.
+async function assertEnded(pid: number, detail = ""): Promise<void> {
+  if (process.platform === "win32") return assert.equal(alive(pid), false, "the broker's child outlived the result" + detail);
+  let state = psState(pid);
+  for (let waited = 0; state !== "gone" && !state.startsWith("Z") && waited < 2000; waited += 50) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    state = psState(pid);
+  }
+  assert.ok(state === "gone" || state.startsWith("Z"), "the broker's child still runs after the deadline: ps stat=" + state + detail);
+}
+
 // A broker whose child records its pid and stays alive. On Windows the child is
 // detached, so it is outside the broker's kill-on-close job object and only the
 // tree kill can end it; on POSIX it stays in the broker's process group.
@@ -224,7 +245,7 @@ test("hard deadline cancels a broker's child before it can continue the search",
   const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
     env: { ...f.env, SystemRoot: process.env.SystemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950 });
   assert.equal(result.timedOut, true);
-  assert.equal(alive(await childPid()), false, "the broker's child outlived the result");
+  await assertEnded(await childPid());
 });
 
 test("a late tree kill still ends the broker's child before the result", async (t) => {
@@ -233,13 +254,18 @@ test("a late tree kill still ends the broker's child before the result", async (
   const systemRoot = process.env.SystemRoot ?? "";
   const taskkill = path.join(systemRoot, "System32", "taskkill.exe");
   const lateKill = path.join(f.workspace, "late-taskkill.mts");
-  writeFileSync(lateKill, 'import { spawnSync } from "node:child_process";'
-    + 'setTimeout(() => { const run = spawnSync(' + JSON.stringify(taskkill) + ', process.argv.slice(2),'
-    + ' { stdio: "ignore", windowsHide: true, env: { ...process.env, SystemRoot: ' + JSON.stringify(systemRoot) + ' } });'
+  const report = path.join(f.workspace, "late-kill.json");
+  // The late kill records when it started and how its taskkill run ended.
+  writeFileSync(lateKill, 'import { spawnSync } from "node:child_process"; import { writeFileSync } from "node:fs";'
+    + 'const startedAt = Date.now(); const save = (r) => writeFileSync(' + JSON.stringify(report) + ', JSON.stringify({ startedAt, ...r }));'
+    + 'save({}); setTimeout(() => { const begun = Date.now(); const run = spawnSync(' + JSON.stringify(taskkill) + ', process.argv.slice(2),'
+    + ' { stdio: "pipe", encoding: "utf8", windowsHide: true, env: { ...process.env, SystemRoot: ' + JSON.stringify(systemRoot) + ' } });'
+    + ' save({ status: run.status, error: run.error?.message, elapsedMs: Date.now() - begun, output: (run.stdout ?? "") + (run.stderr ?? "") });'
     + ' process.exit(run.status ?? 1); }, 400);');
   // Without SystemRoot no default taskkill can run, so only the injected late tree kill can end the child.
   delete process.env.SystemRoot;
   let result: BrokerResult;
+  const before = Date.now();
   try {
     result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
       env: { ...f.env, SystemRoot: systemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950,
@@ -248,5 +274,14 @@ test("a late tree kill still ends the broker's child before the result", async (
     if (systemRoot) process.env.SystemRoot = systemRoot;
   }
   assert.equal(result.timedOut, true);
-  assert.equal(alive(await childPid()), false, "the broker's child outlived the result");
+  const pid = await childPid();
+  // POSIX ends the group without the tree kill, so only Windows expects a report.
+  let detail = process.platform === "win32" ? " (the late kill never started)" : "";
+  if (existsSync(report)) {
+    const run = JSON.parse(readFileSync(report, "utf8"));
+    detail = " (late kill started +" + (run.startedAt - before) + " ms, " + ("elapsedMs" in run
+      ? "taskkill status " + (run.error ?? run.status) + " after " + run.elapsedMs + " ms: " + String(run.output).trim().slice(0, 300)
+      : "taskkill had not finished") + ")";
+  }
+  await assertEnded(pid, detail);
 });
