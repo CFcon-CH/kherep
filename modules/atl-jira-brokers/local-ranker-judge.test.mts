@@ -10,7 +10,7 @@ import test from "node:test";
 
 import { shape } from "./local-ranker/fixture-shape.mts";
 import { adapt, criteria, MapError, score, type JudgeMap } from "./local-ranker/judge-data.mts";
-import { judge, parseArgs, RUBRIC } from "./local-ranker/judge.mts";
+import { judge, parseArgs, RUBRIC, runnerJudge } from "./local-ranker/judge.mts";
 import { fakeCache, inProcessWorkers } from "./local-ranker.fixture.mts";
 
 const SECRET = "synthetic secret query text";
@@ -105,4 +105,62 @@ test("judge refuses a host that is not ready, and the CLI prints an error class 
   await assert.rejects(judge({ map: path.join(dir, "map.json"), runner: "r", backend: "win", work: path.join(dir, "w"), repeat: 1,
     files: { fixture: path.join(dir, "fixture.json"), pools: path.join(dir, "pools.json"), baseline: path.join(dir, "baseline.json") } },
   { env: { KHEREP_LOCAL_RANKER_HOME: cache.home }, manifest: cache.manifest, platform: "win32", arch: "x64" }), { name: "RankerNotReady" });
+});
+
+test("a query the ranker fails counts as a ranker error with an empty ranking; a GPU that is not verified ranks on CPU", async (t) => {
+  const cache = fakeCache({ devices: { devices: { dml: { ok: false, reason: "no-ep" }, cpu: { ok: true } } } });
+  t.after(cache.remove);
+  const dir = mkdtempSync(path.join(tmpdir(), "kherep-judge-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const files: Record<string, string> = {};
+  for (const [alias, value] of Object.entries(FILES)) writeFileSync(files[alias] = path.join(dir, `${alias}.json`), JSON.stringify(value));
+  writeFileSync(path.join(dir, "map.json"), JSON.stringify(MAP));
+  const loads: string[] = [];
+  const result = await judge({ map: path.join(dir, "map.json"), files, runner: "unused", backend: "win", work: path.join(dir, "work"), repeat: 1 }, {
+    env: { KHEREP_LOCAL_RANKER_HOME: cache.home }, manifest: cache.manifest, platform: "win32", arch: "x64",
+    worker: { launch: inProcessWorkers(cache.manifest, async ({ device }) => {
+      loads.push(device);
+      return { score: async (_q, passage) => {
+        if (passage === "off topic page") throw new Error("synthetic score failure");
+        return passage.includes("relevant") ? 2 : 0;
+      }, release: async () => {} };
+    }).launch },
+    runJudge: async (input) => ({ verdict: readFileSync(input, "utf8").includes("relevant"), model: "synthetic-judge" }),
+  });
+  assert.deepEqual(loads, ["cpu"]);
+  assert.equal(result.device, "cpu");
+  assert.equal(result.ranker_errors, 1);
+  assert.equal(result.device_top5_diff_queries, 0);
+  assert.equal(result.pass.zero_errors, false);
+  assert.equal(result.pass_all, false);
+});
+
+test("the runner judge reads the verdict from the runner's private artifact, never from its stdout", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "kherep-judge-runner-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The backend argument picks the fake runner's behaviour.
+  const runner = path.join(dir, "runner.mjs");
+  writeFileSync(runner, `import { writeFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+const at = (flag) => argv[argv.indexOf(flag) + 1];
+const mode = at("--backend"), out = at("--output");
+writeFileSync(out + ".argv", JSON.stringify(argv));
+if (mode === "garbage") process.stdout.write("not json");
+else {
+  writeFileSync(out, JSON.stringify({ response: JSON.stringify({ on_topic: mode !== "off" }) }));
+  process.stdout.write(JSON.stringify({ schema_valid: mode !== "invalid", artifact: out, model: "fake-judge" }));
+}\n`);
+  const input = path.join(dir, "input.txt");
+  writeFileSync(input, "Query: q\nTitle: t\nExcerpt: e\n");
+  const run = (backend: string, script = runner) =>
+    runnerJudge({ map: "m", files: {}, runner: script, backend, work: dir, repeat: 1 }, "schema.json")(input, path.join(dir, `${backend}.json`));
+  assert.deepEqual(await run("on"), { verdict: true, model: "fake-judge" });
+  const argv = JSON.parse(readFileSync(path.join(dir, "on.json.argv"), "utf8")) as string[];
+  assert.ok(argv.includes("--private"));
+  assert.deepEqual([argv[argv.indexOf("--task") + 1], argv[argv.indexOf("--input-file") + 1], argv[argv.indexOf("--json-schema") + 1]],
+    [RUBRIC, input, "schema.json"]);
+  assert.deepEqual(await run("off"), { verdict: false, model: "fake-judge" });
+  assert.deepEqual(await run("invalid"), { verdict: null, model: "fake-judge" }, "a schema-invalid answer is no verdict");
+  assert.deepEqual(await run("garbage"), { verdict: null, model: "" });
+  assert.deepEqual(await run("on", path.join(dir, "absent.mjs")), { verdict: null, model: "" });
 });

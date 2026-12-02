@@ -44,6 +44,19 @@ test("approve refuses without an interactive terminal and downloads nothing", as
   assert.deepEqual(run.fetched, []);
 });
 
+test("approve refuses a platform without a runtime build and a lockfile that is not the pinned one", async (t) => {
+  const cache = fakeCache({ approval: false });
+  t.after(cache.remove);
+  const unbuilt = tool(cache, { platform: "sunos" });
+  assert.equal(await approve(unbuilt.deps), 2);
+  assert.match(unbuilt.lines.join("\n"), /sunos\/x64/);
+  // The fixture manifest pins a fake lock hash, never the committed lockfile's.
+  const unpinned = tool(cache, { manifest: cache.manifest });
+  assert.equal(await approve(unpinned.deps), 2);
+  assert.deepEqual([...unbuilt.fetched, ...unpinned.fetched], []);
+  assert.equal(existsSync(path.join(cache.home, "approval.json")), false);
+});
+
 test("approve without the typed word downloads nothing; the plan names every URL, size and sha256", async (t) => {
   const cache = fakeCache({ approval: false });
   t.after(cache.remove);
