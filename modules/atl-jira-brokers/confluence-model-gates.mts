@@ -36,7 +36,7 @@ async function versionOf(exec: GateExec, bin: string, cli: string): Promise<Gate
   } catch (error) {
     return { error: `${cli} CLI version is unreadable: ${message(error)}` };
   }
-  const found = /\d+\.\d+\.\d+/.exec(stdout)?.[0];
+  const found = /\d{1,9}\.\d{1,9}\.\d{1,9}/.exec(stdout)?.[0];
   return found ? { version: found } : { error: `${cli} CLI version is unreadable` };
 }
 
