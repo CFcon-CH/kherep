@@ -159,7 +159,9 @@ test("Windows: the deadline stops the wrapper, codex and codex's children", win3
   };
   assert.ok(await all(false), "all running");
   node.tick(2 * 3_600_000);
-  await watchCodexTasks(deps());
+  // The watch round logs why a deadline stop failed; the assertion carries it.
+  const lines: string[] = [];
+  await watchCodexTasks(deps(), (line) => lines.push(line));
   await waitFor(() => all(true), "the whole tree", 20_000);
-  assert.equal(readTask(node.paths, taskId(3))?.state, "stopped");
+  assert.equal(readTask(node.paths, taskId(3))?.state, "stopped", lines.join("\n"));
 });
