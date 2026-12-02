@@ -36,4 +36,5 @@ export const TOOL_EVENT_CONTRACT = {
   "dispatch-contract-guard": { shared: { tools: ["Agent", "Task"], inputKeys: ["prompt"] } },
   "atlassian-destructive-guard": { shared: { tools: [], toolPatterns: ["^mcp__.+__executeDestructive$"], inputKeys: null } },
   "obs-handback-gate": { shared: { tools: ["SubagentHandback"], inputKeys: ["message"] } },
+  "obs-scratch-guard": { shared: { tools: ["Write", "Bash"], inputKeys: ["file_path", "command"] } },
 } as const satisfies Record<string, ToolEventContractRow>;

@@ -434,6 +434,14 @@ increments the minor version; every other release increments the patch version.
 
 ### Fixed
 
+- Each `claude-obs` run keeps its scratch files in its own directory (#1083). Parallel
+  observation runs shared one session scratchpad and could invent the same file name, so
+  one run could file another run's body. The new guard `obs-scratch-guard.mts` (PreToolUse
+  `Bash` and a new `Write` group, SubagentStart `claude-obs`) names the directory
+  `<scratchpad_dir>/obs-<agent_id>/` at the start of the run and denies a Write path or a
+  broker file flag outside it, and any Bash command of that agent that is not literal
+  words. `claude-obs.md` states the directory, keeps `create` on one line and allows one
+  corrected retry after an `[obs-scratch]` refusal. Other agent types are unaffected.
 - The Worker loop brake no longer holds a productive session pair with
   `segment-limit` after 256 admissions in one segment (#1016). Two sessions
   working together through a night never reached the 6 hour idle reset, so

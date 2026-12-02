@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" pretool \"__KHEREP_CLAUDE_HOME__/hooks/guard-dispatch.mts\" \"__KHEREP_CLAUDE_HOME__/hooks/commit-guard.mts\" \"__KHEREP_CLAUDE_HOME__/hooks/deploy-guard.mts\"",
+            "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" pretool \"__KHEREP_CLAUDE_HOME__/hooks/guard-dispatch.mts\" \"__KHEREP_CLAUDE_HOME__/hooks/commit-guard.mts\" \"__KHEREP_CLAUDE_HOME__/hooks/deploy-guard.mts\" \"__KHEREP_CLAUDE_HOME__/hooks/obs-scratch-guard.mts\"",
             "timeout": 30
           }
         ]
@@ -86,6 +86,16 @@
           {
             "type": "command",
             "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" pretool \"__KHEREP_CLAUDE_HOME__/hooks/guard-dispatch.mts\" \"__KHEREP_CLAUDE_HOME__/hooks/obs-handback-gate.mts\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" pretool \"__KHEREP_CLAUDE_HOME__/hooks/guard-dispatch.mts\" \"__KHEREP_CLAUDE_HOME__/hooks/obs-scratch-guard.mts\"",
             "timeout": 30
           }
         ]
@@ -264,6 +274,16 @@
           {
             "type": "command",
             "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" reader \"__KHEREP_CLAUDE_HOME__/hooks/kb-recall-subagent.mts\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "claude-obs",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts\" reader \"__KHEREP_CLAUDE_HOME__/hooks/obs-scratch-guard.mts\"",
             "timeout": 10
           }
         ]

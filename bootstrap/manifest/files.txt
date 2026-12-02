@@ -59,6 +59,8 @@ hooks/obs-handback-record.mts
 hooks/obs-handback-record.test.mts
 hooks/obs-handback-gate.mts
 hooks/obs-handback-gate.test.mts
+hooks/obs-scratch-guard.mts
+hooks/obs-scratch-guard.test.mts
 hooks/research-first.mts
 hooks/research-first.test.mts
 hooks/usage-record.mts
@@ -94,6 +96,7 @@ hooks/lib/obs-handback-state.test.mts
 hooks/lib/obs-promotion-policy.mts
 hooks/lib/obs-promotion-policy.test.mts
 hooks/lib/obs-promotion-state.test.mts
+hooks/lib/obs-scratch-policy.mts
 hooks/lib/git-commit-match.mts
 hooks/lib/git-push-match.mts
 hooks/lib/git-push-match.test.mts
