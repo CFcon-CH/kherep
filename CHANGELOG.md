@@ -434,6 +434,19 @@ increments the minor version; every other release increments the patch version.
 
 ### Fixed
 
+- A Codex stop whose start-time read hit its 10 second limit after the tree
+  was captured no longer fails when the tree has ended (#1066). On Windows a
+  deadline stop could time out on a read right after `taskkill /T /F` ended
+  the tree; the stop failed, the run stayed `started`, and the next watch round
+  settled it `failed` with codex's exit code instead of `stopped` with
+  `max runtime reached`. After the existing issue #221 step, the stop now reads
+  every captured identity again for up to the grace period and resolves only
+  when all of them ended. A captured process that still runs, or a re-read that
+  fails as well, keeps the stop failed; the error names the failed re-read. A
+  stop confirmed this way leaves no trace of the timeout. A timeout during the
+  capture is unchanged. The Windows deadline test now treats a timed-out read
+  while it waits for the tree to end as "not yet". No protocol, Node or
+  capability change.
 - The Worker loop brake no longer holds a productive session pair with
   `segment-limit` after 256 admissions in one segment (#1016). Two sessions
   working together through a night never reached the 6 hour idle reset, so

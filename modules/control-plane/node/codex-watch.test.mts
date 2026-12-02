@@ -48,15 +48,33 @@ function pastDeadline(node: Node, extra: Partial<TaskRecord> = {}): TaskRecord {
     updatedAt: new Date(T0 - 3_600_000).toISOString(), sessionId: THREAD, pid: ROOT, pidStart: "root-start", ...extra });
 }
 
-function table(starts: Map<number, string>, relations: ProcessRelation[]) {
+// Issue #1066: timesOut makes one start read hit its time limit, the first
+// after the first signal ("after signal") or, on a Windows-style table where
+// only the group SIGKILL (taskkill /T /F) ends the tree, the first after it.
+function table(starts: Map<number, string>, relations: ProcessRelation[], timesOut?: "after signal" | "windows") {
   const signals: Sent[] = [];
   const reads: number[] = [];
   let listed = 0;
+  let armed = false;
+  let thrown = false;
   const codex: CodexDeps = {
     graceMs: 1,
-    processStart: (pid) => { reads.push(pid); return starts.get(pid) ?? null; },
+    processStart: (pid) => {
+      reads.push(pid);
+      if (armed && !thrown) {
+        thrown = true;
+        throw Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+      }
+      return starts.get(pid) ?? null;
+    },
     processRelations: () => { listed += 1; return relations; },
-    signal: (pid, signal, scope) => { signals.push([pid, signal, scope]); starts.delete(pid); },
+    signal: (pid, signal, scope) => {
+      signals.push([pid, signal, scope]);
+      const groupKill = signal === "SIGKILL" && scope === "group";
+      if (timesOut !== "windows") starts.delete(pid);
+      else if (groupKill) starts.clear();
+      if (timesOut === "after signal" || (timesOut === "windows" && groupKill)) armed = true;
+    },
   };
   return { signals, reads, codex, listed: () => listed };
 }
@@ -134,4 +152,33 @@ test("a held root whose start read drifted is not recorded stopped past its dead
   assert.deepEqual(proc.signals, []);
   assert.equal(lines.length, 1);
   assert.match(lines[0], /could not stop task .*root process identity changed during capture/);
+});
+
+// Issue #1066: a start read of the stop that hit its time limit after the tree
+// ended (Windows: taskkill /T /F ended it) left the run started, logged as a
+// failed stop; the next round settled it failed, never as a max-runtime stop.
+test("T4 a deadline stop whose read timed out after the tree ended is recorded stopped with max runtime reached (issue #1066)", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"] });
+  const proc = table(new Map([[ROOT, "root-start"], [CHILD, "child-start"]]), [{ pid: CHILD, ppid: ROOT }], "windows");
+  pastDeadline(node);
+  const lines: string[] = [];
+  await watchCodexTasks({ ...node.deps(), codex: proc.codex }, (line) => lines.push(line));
+  const record = readTask(node.paths, taskId(1))!;
+  assert.deepEqual([record.state, record.reason], ["stopped", "max runtime reached"]);
+  assert.deepEqual(node.reports(), [{ taskId: taskId(1), state: "stopped", reason: "max runtime reached", sessionId: THREAD }]);
+  assert.deepEqual(proc.signals, [[ROOT, "SIGTERM", "group"], [CHILD, "SIGTERM", "process"], [ROOT, "SIGKILL", "group"]]);
+  assert.deepEqual(lines, []);
+});
+
+test("T5 a deadline stop whose read timed out while a captured child still runs stays a failed stop (issue #1066)", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"] });
+  const proc = table(new Map([[ROOT, "root-start"], [CHILD, "child-start"]]), [{ pid: CHILD, ppid: ROOT }], "after signal");
+  pastDeadline(node);
+  const lines: string[] = [];
+  await watchCodexTasks({ ...node.deps(), codex: proc.codex }, (line) => lines.push(line));
+  assert.equal(readTask(node.paths, taskId(1))?.state, "started");
+  assert.deepEqual(node.reports(), []);
+  assert.deepEqual(proc.signals, [[ROOT, "SIGTERM", "group"]]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /could not stop task .*ETIMEDOUT; the root is no longer the recorded process, so nothing was forced$/);
 });
