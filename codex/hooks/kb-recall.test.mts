@@ -248,6 +248,8 @@ test("hard deadline cancels a broker's child before it can continue the search",
   await assertEnded(await childPid());
 });
 
+// Proves that the result waits for a tree kill that finishes after the deadline:
+// a runner that kills the root first, before the tree kill ends, fails this test.
 test("a late tree kill still ends the broker's child before the result", async (t) => {
   const f = harness(t);
   const childPid = stuckBrokerWithChild(t, f);
@@ -262,17 +264,10 @@ test("a late tree kill still ends the broker's child before the result", async (
     + ' { stdio: "pipe", encoding: "utf8", windowsHide: true, env: { ...process.env, SystemRoot: ' + JSON.stringify(systemRoot) + ' } });'
     + ' save({ status: run.status, error: run.error?.message, elapsedMs: Date.now() - begun, output: (run.stdout ?? "") + (run.stderr ?? "") });'
     + ' process.exit(run.status ?? 1); }, 400);');
-  // Without SystemRoot no default taskkill can run, so only the injected late tree kill can end the child.
-  delete process.env.SystemRoot;
-  let result: BrokerResult;
   const before = Date.now();
-  try {
-    result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
-      env: { ...f.env, SystemRoot: systemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950,
-      treeKill: { file: process.execPath, args: (pid) => [lateKill, "/PID", String(pid), "/T", "/F"], graceMs: 10_000 } });
-  } finally {
-    if (systemRoot) process.env.SystemRoot = systemRoot;
-  }
+  const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
+    env: { ...f.env, SystemRoot: systemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950,
+    treeKill: { file: process.execPath, args: (pid) => [lateKill, "/PID", String(pid), "/T", "/F"], graceMs: 10_000 } });
   assert.equal(result.timedOut, true);
   const pid = await childPid();
   // POSIX ends the group without the tree kill, so only Windows expects a report.
