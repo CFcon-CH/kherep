@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -962,11 +962,42 @@ function isMainModule(): boolean {
   }
 }
 
-if (isMainModule()) {
+// The result fields the CLI boundary reads (issue #1072).
+interface MainInstallResult {
+  codexHome: string;
+  backupRoot: string;
+  targets: { receipt: string };
+  receipt: { atlassianMcp: { status: string } };
+  atlassianMcpProblem?: string;
+}
+
+// Everything the CLI boundary reaches outside itself; tests replace each one.
+export interface MainDeps {
+  installFromCli: (options: CliOptions) => Promise<MainInstallResult>;
+  spawnSync: (command: string, args: string[], options: SpawnSyncOptions) => { status: number | null };
+  stdout: { write(text: string): unknown };
+  stderr: { write(text: string): unknown };
+  env: Record<string, string | undefined>;
+}
+
+// Declared before the guard: main() reads it as a default parameter while the
+// module is still evaluating.
+const DEFAULT_DEPS: MainDeps = {
+  installFromCli,
+  spawnSync,
+  stdout: { write: (text) => process.stdout.write(text) },
+  stderr: { write: (text) => process.stderr.write(text) },
+  env: process.env,
+};
+
+if (isMainModule()) process.exitCode = await main(process.argv.slice(2));
+
+export async function main(argv: string[], deps: MainDeps = DEFAULT_DEPS): Promise<number> {
+  let exitCode = 0;
   try {
-    const cliOptions = parseArgs(process.argv.slice(2));
-    const result = await installFromCli(cliOptions);
-    process.stdout.write([
+    const cliOptions = parseArgs(argv);
+    const result = await deps.installFromCli(cliOptions);
+    deps.stdout.write([
       "Kherep Codex Maestro parity installed.",
       `Codex home: ${result.codexHome}`,
       `Backup: ${result.backupRoot}`,
@@ -975,29 +1006,29 @@ if (isMainModule()) {
       "",
     ].join("\n"));
     if (result.atlassianMcpProblem) {
-      process.stderr.write(`install: WARNING no Atlassian MCP server for Codex: ${result.atlassianMcpProblem}.`
+      deps.stderr.write(`install: WARNING no Atlassian MCP server for Codex: ${result.atlassianMcpProblem}.`
         + " Nothing falls back to a personal login. The parity installation above stands.\n");
-      process.exitCode = 1;
+      exitCode = 1;
     } else if (result.receipt.atlassianMcp.status === "removed") {
-      process.stderr.write("install: NOTE KHEREP_INSTALL_ATLASSIAN_TOOLS opts out, so the managed"
+      deps.stderr.write("install: NOTE KHEREP_INSTALL_ATLASSIAN_TOOLS opts out, so the managed"
         + " mcp_servers.atlassian table and its key file binding were removed.\n");
     } else if (result.receipt.atlassianMcp.status === "preserved-existing") {
-      process.stderr.write("install: NOTE mcp_servers.atlassian outside the Kherep block is the operator's own"
+      deps.stderr.write("install: NOTE mcp_servers.atlassian outside the Kherep block is the operator's own"
         + " and stays as it is; the Codex service-account server is not rendered.\n");
     }
     // Both per-host setup steps stay outside install(), which tests call without
     // a terminal. Resolve the Codex credential before reading the space and
     // placement nodes with that same service-account identity.
     const credentialOut = path.join(result.codexHome, "kherep", "atl-credential-codex.txt");
-    const credential = spawnSync(process.execPath, [
+    const credential = deps.spawnSync(process.execPath, [
       path.join(import.meta.dirname, "..", "bootstrap", "atl-credential.mts"),
       "--runtime", "codex",
       "--out", credentialOut,
     ], { stdio: "inherit" });
     if (credential.status !== 0) {
-      process.stderr.write("install: WARNING no verified Atlassian service-account credential"
+      deps.stderr.write("install: WARNING no verified Atlassian service-account credential"
         + " - the Codex broker will not authenticate. The parity installation above stands.\n");
-      process.exitCode = 1;
+      exitCode = 1;
     }
     const spaceArgs = [
       path.join(import.meta.dirname, "..", "bootstrap", "confluence-space.mts"),
@@ -1007,19 +1038,20 @@ if (isMainModule()) {
     ];
     if (cliOptions.authorizeObservationPublishing) spaceArgs.push("--authorize-observation-publishing");
     const credentialFile = resolveCredentialTarget(
-      process.env, "KHEREP_ATL_CRED_FILE_CODEX", credentialOut,
+      deps.env, "KHEREP_ATL_CRED_FILE_CODEX", credentialOut,
     ).target;
-    const space = spawnSync(process.execPath, spaceArgs, {
+    const space = deps.spawnSync(process.execPath, spaceArgs, {
       stdio: "inherit",
-      env: { ...process.env, KHEREP_ATL_CRED_FILE_CODEX: credentialFile },
+      env: { ...deps.env, KHEREP_ATL_CRED_FILE_CODEX: credentialFile },
     });
     if (space.status !== 0) {
-      process.stderr.write("install: WARNING no Confluence knowledge space configured"
+      deps.stderr.write("install: WARNING no Confluence knowledge space configured"
         + " - codex-obs will not write. The parity installation above stands.\n");
-      process.exitCode = 1;
+      exitCode = 1;
     }
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
+    deps.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
   }
+  return exitCode;
 }
