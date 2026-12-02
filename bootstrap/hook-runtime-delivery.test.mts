@@ -58,6 +58,6 @@ test("the template runs every managed hook through the entry, with its mode, tim
     }
   }
   // Issue #808 added the "PowerShell" dispatcher entry; issue #1031 the kb-recall-dispatch reader; issue #1039 the
-  // SubagentStart reader kb-recall-subagent.
-  assert.equal(managed, 30);
+  // SubagentStart reader kb-recall-subagent; issue #1083 the "Write" dispatcher entry and the SubagentStart reader obs-scratch-guard.
+  assert.equal(managed, 32);
 });

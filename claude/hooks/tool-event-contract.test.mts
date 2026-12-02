@@ -65,6 +65,8 @@ const shell = (command: string, cwd = mainCheckout) => ({ tool_name: "Bash", cwd
 let handback = 0;
 const obs = (message: string) => ({ tool_name: "SubagentHandback", agent_type: "claude-obs", agent_id: `synthetic-agent-${++handback}`,
   tool_use_id: `synthetic-use-${handback}`, tool_input: { message } });
+const scratch = (file_path: string) => ({ tool_name: "Write", agent_type: "claude-obs", agent_id: "synthetic-a",
+  scratchpad_dir: "/synthetic/scratchpad", tool_input: { file_path } });
 // Per guard: a known-bad event, the tool_input key the guard reads (none: it reads no key for
 // its decision) and a recognized event that must stay silent.
 interface Case { bad: () => Record<string, unknown>; key?: string; good: () => Record<string, unknown> }
@@ -83,6 +85,8 @@ const CASES: Record<string, Case> = {
   "atlassian-destructive-guard": { bad: () => ({ tool_name: "mcp__synthetic__executeDestructive", tool_input: { name: "deletePage" } }),
     good: () => ({ tool_name: "mcp__synthetic__executeRead", tool_input: { name: "getPage" } }) },
   "obs-handback-gate": { bad: () => obs("synthetic malformed report"), key: "message", good: () => obs("OBS-RESULT: empty nothing durable in this synthetic turn") },
+  // Issue #1083: a claude-obs Write outside its own obs-<agent_id> directory.
+  "obs-scratch-guard": { bad: () => scratch("/synthetic/scratchpad/obs1-body.html"), key: "file_path", good: () => scratch("/synthetic/scratchpad/obs-synthetic-a/body.html") },
 };
 
 const hookOf = (guard: string): string => guard === "obs-handback-gate" ? path.join(obsHooks, `${guard}.mts`) : path.join(HERE, `${guard}.mts`);
@@ -125,7 +129,7 @@ function mutations(guard: string): [string, unknown][] {
 test("every wired Claude PreToolUse guard has a contract row and a case here", async () => {
   const { TOOL_EVENT_CONTRACT } = await import("./lib/tool-event-contract.mts");
   const wired = wiredGuards();
-  assert.equal(wired.length, 10, `wired guards: ${wired.join(", ")}`);
+  assert.equal(wired.length, 11, `wired guards: ${wired.join(", ")}`);
   assert.deepEqual(wired.filter((guard) => !Object.hasOwn(TOOL_EVENT_CONTRACT, guard)), []);
   assert.deepEqual(Object.keys(CASES).sort(), wired);
 });

@@ -122,7 +122,7 @@ test("main-checkout-guard.mts covers Bash and PowerShell in a group of its own",
   const bash = template.hooks.PreToolUse!.filter((group) => group.matcher === "Bash");
   assert.equal(bash.length, 1);
   assert.deepEqual(bash[0]!.hooks!.flatMap((entry) => hookFiles(entry.command)),
-    ["guard-dispatch.mts", "commit-guard.mts", "deploy-guard.mts"]);
+    ["guard-dispatch.mts", "commit-guard.mts", "deploy-guard.mts", "obs-scratch-guard.mts"]);
 });
 
 // Issue #833. A further command of the shell tools; the group of #325 fits it, so
@@ -142,8 +142,13 @@ test("commit-guard.mts and deploy-guard.mts run for PowerShell in a group of its
   const groups = (matcher: string) => template.hooks.PreToolUse!.filter((group) => group.matcher === matcher);
   const files = (group: Group) => group.hooks!.flatMap((entry) => hookFiles(entry.command));
   assert.equal(groups("PowerShell").length, 1);
-  assert.deepEqual(files(groups("PowerShell")[0]!), files(groups("Bash")[0]!));
-  assert.deepEqual(groups("PowerShell")[0]!.hooks, groups("Bash")[0]!.hooks);
+  // Issue #1083: the Bash group alone also runs obs-scratch-guard. That holds only while claude-obs has no
+  // PowerShell tool, which observation-agent-contract.test.mts pins as `tools: Bash, Read, Write`.
+  const scratch = ' "__KHEREP_CLAUDE_HOME__/hooks/obs-scratch-guard.mts"';
+  const bash = groups("Bash")[0]!.hooks!.map((entry) => ({ ...entry, command: entry.command.replace(scratch, "") }));
+  assert.ok(groups("Bash")[0]!.hooks!.every((entry) => entry.command.endsWith(scratch)));
+  assert.deepEqual(files(groups("PowerShell")[0]!), bash.flatMap((entry) => hookFiles(entry.command)));
+  assert.deepEqual(groups("PowerShell")[0]!.hooks, bash);
 });
 
 // Each shell tool runs each PreToolUse guard exactly once, commit-guard and deploy-guard included.

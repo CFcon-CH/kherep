@@ -103,7 +103,7 @@ test("T2 the Bash dispatcher's timeout changes: one entry with the guards unchan
     const hooks = group(r.hooks, "PreToolUse", "Bash").hooks;
     assert.equal(hooks.length, 1, p);
     assert.equal(hooks[0]!.timeout, 45, p);
-    assert.match(hooks[0]!.command!, /guard-dispatch\.mts" ".*commit-guard\.mts" ".*deploy-guard\.mts"$/, p);
+    assert.match(hooks[0]!.command!, /guard-dispatch\.mts" ".*commit-guard\.mts" ".*deploy-guard\.mts" ".*obs-scratch-guard\.mts"$/, p);
     assert.deepEqual(r.replaced, ["hooks: replace PreToolUse [Bash] hooks/guard-dispatch.mts"], p);
   });
 });
@@ -120,7 +120,7 @@ test("T4 and J2 a guard is added to or removed from the Bash dispatcher: one ent
   const deploy = ' "__KHEREP_CLAUDE_HOME__/hooks/deploy-guard.mts"';
   for (const [name, mutate, present, absent] of [
     ["added", (h: Hooks) => { bash(h).command += ` ${extra}`; }, /extra-guard\.mts"$/, undefined],
-    ["removed", (h: Hooks) => { bash(h).command = bash(h).command!.replace(deploy, ""); }, /commit-guard\.mts"$/, /deploy-guard/],
+    ["removed", (h: Hooks) => { bash(h).command = bash(h).command!.replace(deploy, ""); }, /commit-guard\.mts" ".*obs-scratch-guard\.mts"$/, /deploy-guard/],
   ] as const) {
     check(upgrade(TEMPLATE, variant(mutate)), (r, p) => {
       const hooks = group(r.hooks, "PreToolUse", "Bash").hooks;
@@ -216,7 +216,8 @@ test("T9 the added PowerShell group is a purely additive upgrade", () => {
   check(upgrade(before, TEMPLATE), (r, p) => {
     const shell = wired(r.hooks, "guard-dispatch.mts").filter((w) => /^PreToolUse\[(Bash|PowerShell|Bash\|PowerShell)\]/.test(w));
     assert.deepEqual(shell, ["PreToolUse[Bash] t=30", "PreToolUse[PowerShell] t=30", "PreToolUse[Bash|PowerShell] t=30"], p);
-    assert.equal(group(r.hooks, "PreToolUse", "PowerShell").hooks[0]!.command, bash(r.hooks).command, p);
+    // Issue #1083: the Bash group alone also runs obs-scratch-guard (claude-obs has no PowerShell tool).
+    assert.equal(group(r.hooks, "PreToolUse", "PowerShell").hooks[0]!.command, bash(r.hooks).command!.replace(/ "[^"]*\/hooks\/obs-scratch-guard\.mts"$/, ""), p);
     assert.deepEqual(r.replaced, [], p);
   });
 });
