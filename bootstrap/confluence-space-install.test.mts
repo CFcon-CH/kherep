@@ -17,6 +17,17 @@ import { test } from "node:test";
 const REPO = path.join(import.meta.dirname, "..");
 const read = (...parts: string[]): string => fs.readFileSync(path.join(REPO, ...parts), "utf8");
 
+// The body of a top-level function: from its signature to the first closing
+// brace at column 0. A cut-short slice would make "not inside install()" pass
+// on nothing, so the caller checks a late anchor of each body.
+function functionBody(source: string, signature: string): string {
+  const start = source.indexOf(signature);
+  assert.notEqual(start, -1, `codex/install.mts has no ${signature}`);
+  const end = source.slice(start).search(/\n\}\r?\n/);
+  assert.notEqual(end, -1, `${signature} has no closing brace at column 0`);
+  return source.slice(start, start + end + 2);
+}
+
 // Comments may name a retired path to say that it is retired - install.ps1
 // does exactly that. Only what the file would execute is judged.
 function withoutComments(file: string, source: string): string {
@@ -68,16 +79,20 @@ test("the Codex installer resolves the space into the Codex home, at its CLI bou
   // is what the agent definition reads, not orchestra/ - and taken from the
   // installer's own result rather than from a second guess at that path.
   assert.match(source, /"--out", path\.join\(result\.codexHome, "kherep", "confluence\.json"\)/);
-  // Same boundary as the credential step: install() is called directly by the
-  // Codex test suite against throwaway homes, and a prompt inside it would hang
-  // instead of failing.
-  const main = source.indexOf("if (isMainModule())");
-  assert.notEqual(main, -1, "codex/install.mts has no CLI block");
-  assert.ok(at > main, "the step would run inside install()");
+  // Same boundary as the credential step: main(), which only the isMainModule()
+  // guard calls. install() is called directly by the Codex test suite against
+  // throwaway homes, and a prompt inside it would hang instead of failing.
+  assert.ok(source.includes("if (isMainModule()) process.exitCode = await main(process.argv.slice(2));"),
+    "codex/install.mts has no CLI block that runs main()");
+  const main = functionBody(source, "export async function main(");
+  const install = functionBody(source, "export function install(");
+  assert.match(install, /install-rollback-ownership-conflict/, "the install() body was cut short");
+  assert.ok(main.includes('"confluence-space.mts"'), "the step is not in main()");
+  assert.ok(!install.includes('"confluence-space.mts"'), "the step would run inside install()");
   // Non-fatal in the same sense: a parity installation that already landed
   // stays landed, and the gap is named rather than swallowed.
   assert.match(source,
-    /if \(space\.status !== 0\) \{\s*process\.stderr\.write\("install: WARNING no Confluence knowledge space configured/);
+    /if \(space\.status !== 0\) \{\s*deps\.stderr\.write\("install: WARNING no Confluence knowledge space configured/);
 });
 
 test("the space file has exactly one writer per Codex entry path", () => {
