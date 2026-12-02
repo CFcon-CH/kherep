@@ -44,7 +44,9 @@ export interface BrokerResult {
   timedOut?: boolean;
 }
 
-interface BrokerOptions { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; query?: string }
+// How Windows ends the broker's process tree; tests inject a slower killer.
+export interface TreeKill { file: string; args: (pid: number) => string[]; graceMs?: number }
+export interface BrokerOptions { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; query?: string; treeKill?: TreeKill }
 interface RecallOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
@@ -138,18 +140,35 @@ function configuredSpace(env: NodeJS.ProcessEnv): string {
   } catch { return ""; }
 }
 
+function defaultTreeKill(): TreeKill | undefined {
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot || !path.isAbsolute(systemRoot)) return;
+  return { file: path.join(systemRoot, "System32", "taskkill.exe"), args: (pid) => ["/PID", String(pid), "/T", "/F"] };
+}
+
 export function runRecallBroker(file: string, args: string[], options: BrokerOptions): Promise<BrokerResult> {
   return new Promise((resolve) => {
     const grouped = process.platform !== "win32";
+    // Windows can leave twg running after terminating the broker: taskkill /T
+    // misses descendants once the root has exited, so the tree kill must finish
+    // before the root is killed and before the result is returned.
+    const tree = !grouped && options.env.KHEREP_SEMANTIC_BACKEND?.trim() === "twg";
     const child = spawn(file, args, {
       cwd: options.cwd, env: options.env, detached: grouped, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout: Buffer[] = [];
     let stderr: Buffer[] = [];
     let bytes = 0;
-    const stop = (timedOut: boolean): void => {
+    let settled = false;
+    let stopping = false;
+    const finish = (result: BrokerResult): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       clearTimeout(treeTimer);
+      resolve(result);
+    };
+    const release = (timedOut: boolean): void => {
       const pid = ownedPid();
       if (pid) {
         try {
@@ -163,28 +182,40 @@ export function runRecallBroker(file: string, args: string[], options: BrokerOpt
       child.unref();
       stdout = [];
       stderr = [];
-      resolve({ exit: null, stdout: "", stderr: "", timedOut });
+      finish({ exit: null, stdout: "", stderr: "", timedOut });
+    };
+    const stop = (timedOut: boolean): void => {
+      if (stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      clearTimeout(treeTimer);
+      // The root kill stays as the fallback once the tree kill has settled.
+      if (timedOut && tree) void killTree().then(() => release(true));
+      else release(timedOut);
     };
     const timeout = Math.max(1, Math.min(DEADLINE_MS, options.timeoutMs));
     let cancellingTree = false;
     function ownedPid(): number | undefined {
       return child.exitCode === null && child.signalCode === null ? child.pid : undefined;
     }
-    // Windows can leave twg running after terminating the broker. Attempt
-    // tree cleanup while we still own the root, ahead of the hard deadline.
-    const treeTimer = !grouped && options.env.KHEREP_SEMANTIC_BACKEND?.trim() === "twg"
-      ? setTimeout(() => {
-        const pid = ownedPid();
-        const systemRoot = process.env.SystemRoot;
-        if (!pid || !systemRoot || !path.isAbsolute(systemRoot)) return;
-        cancellingTree = true;
-        try {
-          const taskkill = spawn(path.join(systemRoot, "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"],
-            { windowsHide: true, stdio: "ignore" });
-          taskkill.on("error", () => { /* The hard deadline still kills the owned broker. */ });
-          taskkill.unref();
-        } catch { /* The deadline fallback remains active. */ }
-      }, Math.max(1, timeout - 250)) : undefined;
+    // Starts the tree kill once, while the root is still owned. Settles when the
+    // killer exits or fails, or after its grace period, whichever comes first.
+    let treeKilled: Promise<void> | undefined;
+    const killTree = (): Promise<void> => treeKilled ??= new Promise<void>((done) => {
+      const pid = ownedPid();
+      const killer = options.treeKill ?? defaultTreeKill();
+      if (!pid || !killer) return done();
+      cancellingTree = true;
+      const grace = setTimeout(done, killer.graceMs ?? 1000);
+      const settle = (): void => { clearTimeout(grace); done(); };
+      try {
+        const run = spawn(killer.file, killer.args(pid), { windowsHide: true, stdio: "ignore" });
+        run.once("exit", settle);
+        run.once("error", settle);
+        run.unref();
+      } catch { settle(); }
+    });
+    const treeTimer = tree ? setTimeout(() => void killTree(), Math.max(1, timeout - 250)) : undefined;
     const timer = setTimeout(() => stop(true), timeout);
     const collect = (buffer: Buffer[], chunk: Buffer): void => {
       bytes += chunk.byteLength;
@@ -199,11 +230,14 @@ export function runRecallBroker(file: string, args: string[], options: BrokerOpt
     child.once("close", (exit, signal) => {
       clearTimeout(timer);
       clearTimeout(treeTimer);
-      if (cancellingTree) return resolve({ exit: null, stdout: "", stderr: "", timedOut: true });
+      if (cancellingTree) {
+        void killTree().then(() => finish({ exit: null, stdout: "", stderr: "", timedOut: true }));
+        return;
+      }
       try {
         const decode = new TextDecoder("utf-8", { fatal: true });
-        resolve({ exit: signal ? null : exit, stdout: decode.decode(Buffer.concat(stdout)), stderr: decode.decode(Buffer.concat(stderr)) });
-      } catch { resolve({ exit: null, stdout: "", stderr: "" }); }
+        finish({ exit: signal ? null : exit, stdout: decode.decode(Buffer.concat(stdout)), stderr: decode.decode(Buffer.concat(stderr)) });
+      } catch { finish({ exit: null, stdout: "", stderr: "" }); }
     });
   });
 }

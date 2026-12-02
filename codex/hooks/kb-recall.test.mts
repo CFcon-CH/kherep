@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -192,20 +192,61 @@ test("short references and a recognized envelope can reach recall, while explici
   assert.equal(f.queries.length, 4);
 });
 
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
+// A broker whose child records its pid and stays alive. On Windows the child is
+// detached, so it is outside the broker's kill-on-close job object and only the
+// tree kill can end it; on POSIX it stays in the broker's process group.
+function stuckBrokerWithChild(t: TestContext, f: ReturnType<typeof harness>): () => Promise<number> {
+  const descendant = path.join(f.workspace, "synthetic-twg.mts");
+  const pidFile = path.join(f.workspace, "child.pid");
+  writeFileSync(descendant, 'import fs from "node:fs"; fs.writeFileSync(' + JSON.stringify(pidFile)
+    + ', String(process.pid)); setTimeout(() => {}, 30_000);');
+  writeFileSync(f.broker, 'import { spawn } from "node:child_process";'
+    + 'spawn(process.execPath,[' + JSON.stringify(descendant) + '],{stdio:"ignore",windowsHide:true,detached:'
+    + String(process.platform === "win32") + '});'
+    + 'setInterval(() => {}, 60_000);');
+  let pid = 0;
+  t.after(() => { if (pid && alive(pid)) process.kill(pid, "SIGKILL"); });
+  return async () => {
+    for (let waited = 0; !existsSync(pidFile) && waited < 3000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+    pid = Number(readFileSync(pidFile, "utf8"));
+    assert.ok(pid > 0, "the broker's child recorded its pid");
+    return pid;
+  };
+}
+
 test("hard deadline cancels a broker's child before it can continue the search", async (t) => {
   const f = harness(t);
-  const descendant = path.join(f.workspace, "synthetic-twg.mts");
-  const marker = path.join(f.workspace, "completed.log");
-  const ready = path.join(f.workspace, "ready.log");
-  writeFileSync(descendant, 'import fs from "node:fs"; fs.writeFileSync(' + JSON.stringify(ready)
-    + ', "child ready");setTimeout(() => fs.writeFileSync(' + JSON.stringify(marker) + ', "alive"), 1450);');
-  writeFileSync(f.broker, 'import { spawn } from "node:child_process"; import fs from "node:fs";'
-    + 'spawn(process.execPath,[' + JSON.stringify(descendant) + '],{stdio:"ignore",windowsHide:true});'
-    + 'setInterval(() => {}, 60_000);');
+  const childPid = stuckBrokerWithChild(t, f);
   const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
     env: { ...f.env, SystemRoot: process.env.SystemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950 });
   assert.equal(result.timedOut, true);
-  assert.equal(existsSync(ready), true);
-  await new Promise(resolve => setTimeout(resolve, 1000));
-  assert.equal(existsSync(marker), false);
+  assert.equal(alive(await childPid()), false, "the broker's child outlived the result");
+});
+
+test("a late tree kill still ends the broker's child before the result", async (t) => {
+  const f = harness(t);
+  const childPid = stuckBrokerWithChild(t, f);
+  const systemRoot = process.env.SystemRoot ?? "";
+  const taskkill = path.join(systemRoot, "System32", "taskkill.exe");
+  const lateKill = path.join(f.workspace, "late-taskkill.mts");
+  writeFileSync(lateKill, 'import { spawnSync } from "node:child_process";'
+    + 'setTimeout(() => { const run = spawnSync(' + JSON.stringify(taskkill) + ', process.argv.slice(2),'
+    + ' { stdio: "ignore", windowsHide: true, env: { ...process.env, SystemRoot: ' + JSON.stringify(systemRoot) + ' } });'
+    + ' process.exit(run.status ?? 1); }, 400);');
+  // Without SystemRoot no default taskkill can run, so only the injected late tree kill can end the child.
+  delete process.env.SystemRoot;
+  let result: BrokerResult;
+  try {
+    result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
+      env: { ...f.env, SystemRoot: systemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950,
+      treeKill: { file: process.execPath, args: (pid) => [lateKill, "/PID", String(pid), "/T", "/F"], graceMs: 10_000 } });
+  } finally {
+    if (systemRoot) process.env.SystemRoot = systemRoot;
+  }
+  assert.equal(result.timedOut, true);
+  assert.equal(alive(await childPid()), false, "the broker's child outlived the result");
 });
