@@ -26,7 +26,7 @@ function packageQuery(record: InboxRecord, scope: PackageOwner, nodes: string[])
   const values = lines.map((line, i) => line.startsWith(FIELDS[i] + ": ") ? line.slice(FIELDS[i].length + 2).trim() : "");
   if (!values.every(Boolean)) return;
   const [header, address, goal, , deadline, authority] = values;
-  const label = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(.+)$/.exec(header);
+  const label = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(\S.*)$/.exec(header);
   if (!label || !nodes.some(node => scope.refs.some(ref => address === node + "/" + ref))
     || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Za-z0-9_+:/-]+$/.test(deadline)
     || !/^may: .+ \| must ask operator: .+$/.test(authority)) return;
