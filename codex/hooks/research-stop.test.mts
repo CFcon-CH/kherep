@@ -99,7 +99,7 @@ test("the executable hook writes only its fixed continuation JSON", () => {
   const file = transcript(started, call("exec_command", { cmd: "npm test" }), message("assistant", "private payload"));
   const hook = path.join(import.meta.dirname, "research-stop.mts");
   const result = spawnSync(process.execPath, [hook], {
-    input: JSON.stringify(payload(file)), encoding: "utf8", env: { ...process.env, ...env },
+    input: JSON.stringify(payload(file)), encoding: "utf8", env: { ...process.env, ...env, CODEX_HOME: tmp },
   });
   assert.equal(result.status, 0);
   const output = JSON.parse(result.stdout) as { decision: string; reason: string };

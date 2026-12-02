@@ -59,7 +59,7 @@ test("invalid configuration never echoes its space value", () => {
 
 test("the executable hook emits context in scope and stays silent on malformed input", () => {
   const hook = path.join(import.meta.dirname, "research-first.mts");
-  const env = { ...process.env, KHEREP_WORKSPACE: "D:/Work" };
+  const env = { ...process.env, CODEX_HOME: tmp, KHEREP_WORKSPACE: "D:/Work" };
   const run = (input: string) => spawnSync(process.execPath, [hook], { input, encoding: "utf8", env });
   const inside = run(JSON.stringify({ cwd: "D:/Work/repo" }));
   assert.equal(inside.status, 0);
