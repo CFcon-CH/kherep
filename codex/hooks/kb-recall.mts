@@ -140,10 +140,25 @@ function configuredSpace(env: NodeJS.ProcessEnv): string {
   } catch { return ""; }
 }
 
-function defaultTreeKill(): TreeKill | undefined {
-  const systemRoot = process.env.SystemRoot;
+export function defaultTreeKill(env: NodeJS.ProcessEnv = process.env): TreeKill | undefined {
+  const systemRoot = env.SystemRoot;
   if (!systemRoot || !path.isAbsolute(systemRoot)) return;
   return { file: path.join(systemRoot, "System32", "taskkill.exe"), args: (pid) => ["/PID", String(pid), "/T", "/F"] };
+}
+
+// Settles when the killer exits or fails, or after its grace period, whichever comes first.
+export function startTreeKill(pid: number | undefined, killer: TreeKill | undefined): Promise<void> {
+  return new Promise<void>((done) => {
+    if (!pid || !killer) return done();
+    const grace = setTimeout(done, killer.graceMs ?? 1000);
+    const settle = (): void => { clearTimeout(grace); done(); };
+    try {
+      const run = spawn(killer.file, killer.args(pid), { windowsHide: true, stdio: "ignore" });
+      run.once("exit", settle);
+      run.once("error", settle);
+      run.unref();
+    } catch { settle(); }
+  });
 }
 
 export function runRecallBroker(file: string, args: string[], options: BrokerOptions): Promise<BrokerResult> {
@@ -198,23 +213,14 @@ export function runRecallBroker(file: string, args: string[], options: BrokerOpt
     function ownedPid(): number | undefined {
       return child.exitCode === null && child.signalCode === null ? child.pid : undefined;
     }
-    // Starts the tree kill once, while the root is still owned. Settles when the
-    // killer exits or fails, or after its grace period, whichever comes first.
+    // Starts the tree kill once, while the root is still owned.
     let treeKilled: Promise<void> | undefined;
-    const killTree = (): Promise<void> => treeKilled ??= new Promise<void>((done) => {
+    const killTree = (): Promise<void> => treeKilled ??= (() => {
       const pid = ownedPid();
       const killer = options.treeKill ?? defaultTreeKill();
-      if (!pid || !killer) return done();
-      cancellingTree = true;
-      const grace = setTimeout(done, killer.graceMs ?? 1000);
-      const settle = (): void => { clearTimeout(grace); done(); };
-      try {
-        const run = spawn(killer.file, killer.args(pid), { windowsHide: true, stdio: "ignore" });
-        run.once("exit", settle);
-        run.once("error", settle);
-        run.unref();
-      } catch { settle(); }
-    });
+      if (pid && killer) cancellingTree = true;
+      return startTreeKill(pid, killer);
+    })();
     const treeTimer = tree ? setTimeout(() => void killTree(), Math.max(1, timeout - 250)) : undefined;
     const timer = setTimeout(() => stop(true), timeout);
     const collect = (buffer: Buffer[], chunk: Buffer): void => {
