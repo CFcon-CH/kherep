@@ -135,13 +135,20 @@ export async function stopIdentities(deps: CodexDeps, root: ProcessIdentity | nu
 // the tree running. If the root is still the recorded process, its tree is
 // forced (SIGKILL; taskkill /T /F on Windows), and the stop still fails, since
 // no captured identity was confirmed ended; a later watch round settles the run.
+// Issue #1066: a timeout after the capture (a start read of a stop phase or its
+// wait) leaves the captured identities; after the step above they are read again
+// for up to graceMs, and when every one ended the stop is confirmed and resolves.
+// It then leaves no trace of the timeout, since terminate logs nothing. A
+// captured process that still runs, or a re-read that fails (named in the
+// error), keeps the stop failed. A timeout during the capture captured nothing.
 // Issue #473: a root held at entry is signalled or forced only while that same
 // child is still held after the awaited read; one that ended, or a new child
 // holding its pid, meanwhile is not. Without a start time only a held root is stopped.
 export async function terminate(deps: CodexDeps, pid: number, pidStart: string | undefined): Promise<void> {
   const child = held.get(pid);
+  const captured: { identities?: ProcessIdentity[] } = {};
   try {
-    await terminateTree(deps, pid, pidStart, child);
+    await terminateTree(deps, pid, pidStart, child, captured);
   } catch (error) {
     if (!timedOut(error)) throw error;
     let outcome: string;
@@ -156,12 +163,19 @@ export async function terminate(deps: CodexDeps, pid: number, pidStart: string |
     } catch (forceError) {
       outcome = "forcing its process tree failed: " + String((forceError as Error).message ?? forceError);
     }
+    if (captured.identities) {
+      try {
+        if (await waitStopped(deps, captured.identities, deps.graceMs ?? 5_000)) return;
+      } catch (confirmError) {
+        outcome += "; confirming the stop failed: " + String((confirmError as Error).message ?? confirmError);
+      }
+    }
     throw new Error(String((error as Error).message ?? error) + "; " + outcome, { cause: error });
   }
 }
 
 async function terminateTree(deps: CodexDeps, pid: number, pidStart: string | undefined,
-  child: ChildProcess | undefined): Promise<void> {
+  child: ChildProcess | undefined, captured: { identities?: ProcessIdentity[] }): Promise<void> {
   if (pidStart === undefined && !child) throw new Error("process identity unknown");
   // Issue #544: a root this daemon holds is the run's process whatever its start
   // reads (process-start.mts); only an unheld root is compared with its recorded
@@ -177,5 +191,6 @@ async function terminateTree(deps: CodexDeps, pid: number, pidStart: string | un
     if (await allStopped(deps, identities)) return;
     throw new Error("root process identity changed during capture while captured processes still run");
   }
+  captured.identities = identities;
   await stopIdentities(deps, root, identities, child);
 }

@@ -9,6 +9,7 @@ import { fakeCodexBin, LAST_MESSAGE, THREAD, waitFor } from "./codex-fixture.mts
 import { readExit } from "./codex-output.mts";
 import { codexFiles, launchCommand, processStart, startArgs, WINDOWLESS, type CodexDeps } from "./codex-process.mts";
 import { spawnRun } from "./codex-runner.mts";
+import { timedOut } from "./process-relations.mts";
 import { watchCodexTasks } from "./codex-watch.mts";
 import { T0, taskId, taskNode } from "./task-fixture.mts";
 import { readTask, type TaskRecord } from "./task-records.mts";
@@ -153,8 +154,20 @@ test("Windows: the deadline stops the wrapper, codex and codex's children", win3
   await waitFor(() => codex.child() !== null, "the child of the run", 15_000);
   const tree = [saved.pid!, codex.runs()[0].pid, codex.child()!];
   // As every() did: in order, stopping at the first pid that does not match.
+  // Issue #1066: while waiting for the end, a start read that hit its time
+  // limit means "not yet"; any other failure, and every failure while
+  // checking that all run, still throws.
   const all = async (ended: boolean): Promise<boolean> => {
-    for (const pid of tree) if ((await processStart(pid) === null) !== ended) return false;
+    for (const pid of tree) {
+      let start: string | null;
+      try {
+        start = await processStart(pid);
+      } catch (error) {
+        if (ended && timedOut(error)) return false;
+        throw error;
+      }
+      if ((start === null) !== ended) return false;
+    }
     return true;
   };
   assert.ok(await all(false), "all running");
