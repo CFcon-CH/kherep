@@ -16,6 +16,17 @@ import { test } from "node:test";
 
 const REPO = path.join(import.meta.dirname, "..");
 
+// The body of a top-level function: from its signature to the first closing
+// brace at column 0. A cut-short slice would make "not inside install()" pass
+// on nothing, so the caller checks a late anchor of each body.
+function functionBody(source: string, signature: string): string {
+  const start = source.indexOf(signature);
+  assert.notEqual(start, -1, `codex/install.mts has no ${signature}`);
+  const end = source.slice(start).search(/\n\}\r?\n/);
+  assert.notEqual(end, -1, `${signature} has no closing brace at column 0`);
+  return source.slice(start, start + end + 2);
+}
+
 test("install.sh runs the step for the claude runtime", () => {
   const installSh = fs.readFileSync(path.join(REPO, "bootstrap", "install.sh"), "utf8");
   const line = installSh.split(/\r?\n/).find((row) => row.includes("bootstrap/atl-credential.mts"));
@@ -46,9 +57,16 @@ test("the Codex installer runs the step for the codex runtime, at its CLI bounda
   // Beside the other per-host Kherep files in the Codex home, and taken from
   // the installer's own result rather than from a second guess at that path.
   assert.match(source, /result\.codexHome, "kherep", "atl-credential-codex\.txt"/);
-  // It has to sit in the CLI block. install() is called directly by the Codex
-  // test suite against throwaway homes, and a prompt inside it would hang.
-  assert.ok(at > source.indexOf("if (isMainModule())"), "the step would run inside install()");
+  // It has to sit in main(), the CLI block, which only the isMainModule() guard
+  // calls. install() is called directly by the Codex test suite against
+  // throwaway homes, and a prompt inside it would hang.
+  assert.ok(source.includes("if (isMainModule()) process.exitCode = await main(process.argv.slice(2));"),
+    "codex/install.mts has no CLI block that runs main()");
+  const main = functionBody(source, "export async function main(");
+  const install = functionBody(source, "export function install(");
+  assert.match(install, /install-rollback-ownership-conflict/, "the install() body was cut short");
+  assert.ok(main.includes("atl-credential.mts"), "the step is not in main()");
+  assert.ok(!install.includes("atl-credential.mts"), "the step would run inside install()");
   // Non-fatal in the same sense as C3 beside it: a parity installation that
   // already landed stays landed, and the gap is named.
   assert.match(source, /WARNING no verified Atlassian service-account credential/);
