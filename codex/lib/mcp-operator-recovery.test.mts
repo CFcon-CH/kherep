@@ -26,6 +26,7 @@ type Fixture = ReturnType<typeof fixture>;
 // A later table ends the recovered table's range; a table that is the last one before the end
 // marker is #1120.
 const managed = (table: string, before = "") => `${before}${markers.start}\n${table}\n\n[mcp_servers.after]\nenabled = true\n${markers.end}\n`;
+const last = (table: string) => `${markers.start}\n${table}\n${markers.end}`;
 const render = (target: Fixture, binding: Record<string, unknown> = {}) => renderMcpServer(projectOperatorBinding("n8n",
   { authentication: "secret-file-bearer", authFile: target.authFile, endpoint: ENDPOINT, ...binding }, target),
 { mcpServers: [], node: target.node, registry: "", registryBridge: "" });
@@ -51,6 +52,56 @@ test("recovers each exact operator binding form rendered inside the managed bloc
     const expected = projectOperatorBinding("n8n", { authentication: "secret-file-bearer", authFile: target.authFile, endpoint: ENDPOINT, ...binding }, target);
     assert.deepEqual(recoverManagedOperatorBinding("n8n", managed(render(target, binding)), target, markers), expected);
     assert.deepEqual(recoverManagedMcpProjection("n8n", managed(render(target, binding)), target, markers), expected);
+  }
+});
+
+test("recovers a final n8n binding immediately before the managed end marker", (t) => {
+  const target = fixture(t);
+  const binding = { authentication: "secret-file-bearer", authFile: target.authFile, endpoint: ENDPOINT, caFile: target.caFile };
+  const expected = projectOperatorBinding("n8n", binding, target);
+  const config = last(render(target, { caFile: target.caFile }));
+  assert.deepEqual(recoverManagedOperatorBinding("n8n", config, target, markers), expected);
+  assert.deepEqual(recoverManagedMcpProjection("n8n", config, target, markers), expected);
+});
+
+test("recovers a final registry MCP table before a separately headed operator section", (t) => {
+  const target = fixture(t);
+  const table = renderRegistryMcpServer("web", "web-source", "KHEREP_", { mcpServers: [], ...target });
+  const config = `\uFEFF${last(table)}\n# operator note\n[profiles.operator]\nsetting = true\n`.replaceAll("\n", "\r\n");
+  assert.deepEqual(recoverManagedMcpProjection("web", config, target, markers),
+    { name: "web", transport: "http", authentication: "registry-bearer", sourceName: "web-source" });
+});
+
+test("recovers a final native HTTP MCP table and leaves post-marker comments outside it", (t) => {
+  const target = fixture(t);
+  const projection = { name: "web", transport: "http", authentication: "native", url: "https://mcp.example.test/mcp" } as const;
+  const table = renderMcpServer(projection, { mcpServers: [], ...target });
+  assert.deepEqual(recoverManagedMcpProjection("web", `${last(table)}\n# operator note\n`, target, markers), projection);
+  assert.equal(recoverManagedMcpProjection("web", `${last(table)}\nextra = true\n`, target, markers), undefined);
+});
+
+test("recovery of a dotted MCP name ignores marker and header text in a multiline value", (t) => {
+  const target = fixture(t);
+  const name = "fixture.web";
+  const projection = { name, transport: "http", authentication: "native", url: "https://mcp.example.test/mcp" } as const;
+  const table = renderMcpServer(projection, { mcpServers: [], ...target });
+  const note = `note = """\n[mcp_servers.${name}]\n${markers.end}\n"""\n`;
+  assert.deepEqual(recoverManagedMcpProjection(name, note + last(table), target, markers), projection);
+});
+
+test("refuses misleading managed markers, earlier unmanaged tables and post-marker assignments", (t) => {
+  const target = fixture(t);
+  const table = render(target);
+  const misplaced = [
+    `description = """\n${markers.start}\n"""\n${table}\n${markers.end}\n`,
+    `${markers.start}\n${last(table)}\n`,
+    `${last(table)} suffix\n[profiles.operator]\nsetting = true\n`,
+    `[mcp_servers.n8n]\nenabled = false\n${last(table)}\n`,
+    `${last(table)}\n# this key is still part of n8n\nextra = true\n[profiles.operator]\nsetting = true\n`,
+  ];
+  for (const config of misplaced) {
+    assert.equal(recoverManagedOperatorBinding("n8n", config, target, markers), undefined);
+    assert.equal(recoverManagedMcpProjection("n8n", config, target, markers), undefined);
   }
 });
 
