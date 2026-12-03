@@ -1,13 +1,15 @@
 // Shared fakes for the `local` backend tests (issue #1028): a cache home with
 // small fake model files, a manifest that pins exactly those bytes, the three
-// host records, a fake runtime directory and a fake scorer. Synthetic text only;
-// no model, no network.
-import { createHash } from "node:crypto";
+// host records, a fake runtime directory, a fake scorer and a scripted worker
+// on a real local channel. Synthetic text only; no model, no network.
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { BenchRecord, DevicesRecord } from "./confluence-local-cache.mts";
+import { Lines, newChannel, newSecret, parse, prepareRunDir, proof, writeRecord, type WorkerRecord } from "./confluence-local-channel.mts";
 import { LOCAL_PIN, manifestId, short, type Device, type LocalManifest } from "./confluence-local-manifest.mts";
 import type { CreateScorer } from "./confluence-local-scorer.mts";
 import { startWorker, type Worker } from "./confluence-local-worker.mts";
@@ -97,4 +99,30 @@ export function inProcessWorkers(manifest: LocalManifest, create: CreateScorer, 
       idleMs: options.idleMs ?? 60_000, onExit: () => { exits++; } }));
   };
   return { launch, workers, launches, exits: () => exits, closeAll: () => Promise.all(workers.map((worker) => worker.close())) };
+}
+
+// A scripted worker on a real channel: it completes the handshake with its own
+// secret (or, when untrusted, with a different one) and answers each request
+// through the handler; a null answer closes the connection without a reply.
+export type WorkerAnswer = Record<string, unknown> | null;
+export async function scriptedWorker(home: string, handler: (request: Record<string, unknown>) => WorkerAnswer | Promise<WorkerAnswer>,
+  options: { untrusted?: boolean } = {}) {
+  await prepareRunDir(home);
+  const record: WorkerRecord = { pid: process.pid, channel: newChannel(home), secret: newSecret(), startedAt: Date.now(), beat: Date.now() };
+  const server = net.createServer((socket) => {
+    socket.on("error", () => {});
+    const lines = new Lines(socket);
+    void (async () => {
+      const hello = parse(await lines.next());
+      const nonce = randomBytes(32).toString("hex");
+      const key = options.untrusted ? newSecret() : record.secret;
+      socket.write(JSON.stringify({ nonce, proof: proof(key, "worker", String(hello?.hello), nonce) }) + "\n");
+      const message = parse(await lines.next());
+      const answer = message ? await handler(message.request as Record<string, unknown>) : null;
+      if (answer === null) socket.destroy();
+      else socket.end(JSON.stringify(answer) + "\n");
+    })();
+  });
+  await new Promise<void>((resolve) => server.listen(record.channel, resolve));
+  return { record, write: () => writeRecord(home, record), close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
 }
