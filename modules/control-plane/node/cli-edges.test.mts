@@ -60,7 +60,7 @@ test("importing the CLI beside a missing entry script neither runs nor reports a
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-node-cli-entry-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const cli = pathToFileURL(path.join(import.meta.dirname, "cli.mts")).href;
-  const result = spawnSync(process.execPath, ["--import", cli, "-e", "process.stdout.write('imported')", "missing-entry.mts"],
+  const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", cli, "-e", "process.stdout.write('imported')", "missing-entry.mts"],
     { cwd, encoding: "utf8", timeout: 20_000, windowsHide: true, env: { ...process.env, KHEREP_CONFIG_DIR: cwd } });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
