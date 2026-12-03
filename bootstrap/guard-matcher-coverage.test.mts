@@ -145,8 +145,8 @@ test("commit-guard.mts and deploy-guard.mts run for PowerShell in a group of its
   // Issue #1083: the Bash group alone also runs obs-scratch-guard. That holds only while claude-obs has no
   // PowerShell tool, which observation-agent-contract.test.mts pins as `tools: Bash, Read, Write`.
   const scratch = ' "__KHEREP_CLAUDE_HOME__/hooks/obs-scratch-guard.mts"';
-  const bash = groups("Bash")[0]!.hooks!.map((entry) => ({ ...entry, command: entry.command.replace(scratch, "") }));
-  assert.ok(groups("Bash")[0]!.hooks!.every((entry) => entry.command.endsWith(scratch)));
+  const bash = groups("Bash")[0]!.hooks!.map((entry) => ({ ...entry, command: String(entry.command).replace(scratch, "") }));
+  assert.ok(groups("Bash")[0]!.hooks!.every((entry) => typeof entry.command === "string" && entry.command.endsWith(scratch)));
   assert.deepEqual(files(groups("PowerShell")[0]!), bash.flatMap((entry) => hookFiles(entry.command)));
   assert.deepEqual(groups("PowerShell")[0]!.hooks, bash);
 });
