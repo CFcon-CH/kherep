@@ -60,6 +60,19 @@ for (const server of SERVERS.slice(0, 2)) {
   }
 }
 
+test("reinstall recovers a last native MCP table without a trailing plugin table", () => {
+  const server = SERVERS[1]!;
+  const options = { ...OPTIONS, pluginMcpServers: {} };
+  const config = prepareManagedConfig("", { ...options, registryProjections: [server] }).config;
+  const table = renderMcp({ ...options, mcpServers: [server] }).trim();
+  assert.ok(config.includes(`${table}\n${options.endMarker}`));
+  const fallback = { ...options, registryProjections: [{ name: server.name, transport: "legacy-registry-adapter" }] as McpProjection[] };
+  const first = prepareManagedConfig(config, fallback);
+  assert.equal(first.recoveredMcpServers.has(server.name), true);
+  assert.equal(first.config, config);
+  assert.equal(prepareManagedConfig(first.config, fallback).config, first.config);
+});
+
 test("the default change preserves an explicit unmanaged required server", () => {
   const custom = '[mcp_servers.operator-service]\nrequired = true\nurl = "https://operator.example.invalid/mcp"\n';
   const result = prepareManagedConfig(custom, { ...OPTIONS, registryProjections: [SERVERS[0]] });
