@@ -47,7 +47,9 @@ test("a tree kill settles after its grace period when the killer hangs, and its 
   const run = startTreeKill(42, node("setTimeout(() => {}, 1500)", 50));
   assert.equal(await run.end, "grace");
   assert.ok(Date.now() - started < 1_400, "settled by the grace period, not by the killer's exit");
-  await run.killerDone;
+  // The killer is unref'd so it never holds the hook open; the test holds the loop while it waits.
+  const keepAlive = setInterval(() => {}, 1_000);
+  try { await run.killerDone; } finally { clearInterval(keepAlive); }
   assert.ok(Date.now() - started >= 1_400, "killerDone waited for the killer's exit");
 });
 
