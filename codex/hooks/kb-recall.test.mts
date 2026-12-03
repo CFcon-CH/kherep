@@ -204,23 +204,29 @@ function psState(pid: number): string {
   return run.status === 0 ? run.stdout.trim() : "gone";
 }
 
-// On Windows the child must be gone when the result arrives. On POSIX the group
-// SIGKILL is delivered before the result, but the kernel may still need a moment
-// to end the child, so it is polled until it is gone or a zombie.
-async function assertEnded(pid: number, detail = ""): Promise<void> {
-  if (process.platform === "win32") return assert.equal(alive(pid), false, "the broker's child outlived the result" + detail);
-  let state = psState(pid);
-  for (let waited = 0; state !== "gone" && !state.startsWith("Z") && waited < 2000; waited += 50) {
+// The broker's child must end; it is polled until it is gone (on POSIX also a
+// zombie). On Windows a tree kill whose grace period passed (issue #1109) ends the
+// child after the result, and TerminateProcess itself is asynchronous; a child left
+// outside the tree kill stays for its 30 s and fails the poll.
+async function assertEnded(pid: number, detail: () => string = () => ""): Promise<void> {
+  const windows = process.platform === "win32";
+  const state = (): string => windows ? (alive(pid) ? "alive" : "gone") : psState(pid);
+  const limit = windows ? 5000 : 2000;
+  let current = state();
+  let waited = 0;
+  while (current !== "gone" && !current.startsWith("Z") && waited < limit) {
     await new Promise(resolve => setTimeout(resolve, 50));
-    state = psState(pid);
+    waited += 50;
+    current = state();
   }
-  assert.ok(state === "gone" || state.startsWith("Z"), "the broker's child still runs after the deadline: ps stat=" + state + detail);
+  assert.ok(current === "gone" || current.startsWith("Z"),
+    "the broker's child still runs " + waited + " ms after the result: " + current + detail());
 }
 
 // A broker whose child records its pid and stays alive. On Windows the child is
 // detached, so it is outside the broker's kill-on-close job object and only the
 // tree kill can end it; on POSIX it stays in the broker's process group.
-function stuckBrokerWithChild(t: TestContext, f: ReturnType<typeof harness>): () => Promise<number> {
+function stuckBrokerWithChild(t: TestContext, f: ReturnType<typeof harness>): { pid: () => Promise<number>; recorded: () => boolean } {
   const descendant = path.join(f.workspace, "synthetic-twg.mts");
   const pidFile = path.join(f.workspace, "child.pid");
   writeFileSync(descendant, 'import fs from "node:fs"; fs.writeFileSync(' + JSON.stringify(pidFile)
@@ -231,33 +237,39 @@ function stuckBrokerWithChild(t: TestContext, f: ReturnType<typeof harness>): ()
     + 'setInterval(() => {}, 60_000);');
   let pid = 0;
   t.after(() => { if (pid && alive(pid)) process.kill(pid, "SIGKILL"); });
-  return async () => {
-    for (let waited = 0; !existsSync(pidFile) && waited < 3000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
-    pid = Number(readFileSync(pidFile, "utf8"));
-    assert.ok(pid > 0, "the broker's child recorded its pid");
-    return pid;
+  return {
+    recorded: () => existsSync(pidFile),
+    pid: async () => {
+      for (let waited = 0; !existsSync(pidFile) && waited < 3000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+      pid = Number(readFileSync(pidFile, "utf8"));
+      assert.ok(pid > 0, "the broker's child recorded its pid");
+      return pid;
+    },
   };
 }
 
+// What a failure needs to tell the causes apart (issue #1109): how the wait for the
+// tree kill ended, and whether the child had started before the result.
+const evidence = (result: BrokerResult, recordedAtResult: boolean): string =>
+  " (tree kill " + (result.treeKill ?? "not used") + ", child pid recorded at result: " + recordedAtResult + ")";
+
 test("hard deadline cancels a broker's child before it can continue the search", async (t) => {
   const f = harness(t);
-  const childPid = stuckBrokerWithChild(t, f);
+  const child = stuckBrokerWithChild(t, f);
   const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
     env: { ...f.env, SystemRoot: process.env.SystemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950 });
+  const recorded = child.recorded();
   assert.equal(result.timedOut, true);
-  await assertEnded(await childPid());
+  await assertEnded(await child.pid(), () => evidence(result, recorded));
 });
 
-// Proves that the result waits for a tree kill that finishes after the deadline:
-// a runner that kills the root first, before the tree kill ends, fails this test.
-test("a late tree kill still ends the broker's child before the result", async (t) => {
-  const f = harness(t);
-  const childPid = stuckBrokerWithChild(t, f);
+// A tree kill that runs taskkill after a delay and records when it started and how
+// its taskkill run ended.
+function lateTreeKill(f: ReturnType<typeof harness>, graceMs: number) {
   const systemRoot = process.env.SystemRoot ?? "";
   const taskkill = path.join(systemRoot, "System32", "taskkill.exe");
   const lateKill = path.join(f.workspace, "late-taskkill.mts");
   const report = path.join(f.workspace, "late-kill.json");
-  // The late kill records when it started and how its taskkill run ended.
   writeFileSync(lateKill, 'import { spawnSync } from "node:child_process"; import { writeFileSync } from "node:fs";'
     + 'const startedAt = Date.now(); const save = (r) => writeFileSync(' + JSON.stringify(report) + ', JSON.stringify({ startedAt, ...r }));'
     + 'save({}); setTimeout(() => { const begun = Date.now(); const run = spawnSync(' + JSON.stringify(taskkill) + ', process.argv.slice(2),'
@@ -265,18 +277,43 @@ test("a late tree kill still ends the broker's child before the result", async (
     + ' save({ status: run.status, error: run.error?.message, elapsedMs: Date.now() - begun, output: (run.stdout ?? "") + (run.stderr ?? "") });'
     + ' process.exit(run.status ?? 1); }, 400);');
   const before = Date.now();
-  const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace,
-    env: { ...f.env, SystemRoot: systemRoot, KHEREP_SEMANTIC_BACKEND: "twg" }, timeoutMs: 950,
-    treeKill: { file: process.execPath, args: (pid) => [lateKill, "/PID", String(pid), "/T", "/F"], graceMs: 10_000 } });
+  return {
+    env: { ...f.env, SystemRoot: systemRoot, KHEREP_SEMANTIC_BACKEND: "twg" },
+    treeKill: { file: process.execPath, args: (pid: number) => [lateKill, "/PID", String(pid), "/T", "/F"], graceMs },
+    // POSIX ends the group without the tree kill, so only Windows expects a report.
+    detail(): string {
+      if (!existsSync(report)) return process.platform === "win32" ? " (the late kill never started)" : "";
+      const run = JSON.parse(readFileSync(report, "utf8"));
+      return " (late kill started +" + (run.startedAt - before) + " ms, " + ("elapsedMs" in run
+        ? "taskkill status " + (run.error ?? run.status) + " after " + run.elapsedMs + " ms: " + String(run.output).trim().slice(0, 300)
+        : "taskkill had not finished") + ")";
+    },
+  };
+}
+
+// Proves that the result waits for a tree kill that finishes after the deadline:
+// a runner that kills the root first, before the tree kill ends, fails this test.
+test("a late tree kill still ends the broker's child before the result", async (t) => {
+  const f = harness(t);
+  const child = stuckBrokerWithChild(t, f);
+  const late = lateTreeKill(f, 10_000);
+  const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace, env: late.env, timeoutMs: 950, treeKill: late.treeKill });
+  const recorded = child.recorded();
   assert.equal(result.timedOut, true);
-  const pid = await childPid();
-  // POSIX ends the group without the tree kill, so only Windows expects a report.
-  let detail = process.platform === "win32" ? " (the late kill never started)" : "";
-  if (existsSync(report)) {
-    const run = JSON.parse(readFileSync(report, "utf8"));
-    detail = " (late kill started +" + (run.startedAt - before) + " ms, " + ("elapsedMs" in run
-      ? "taskkill status " + (run.error ?? run.status) + " after " + run.elapsedMs + " ms: " + String(run.output).trim().slice(0, 300)
-      : "taskkill had not finished") + ")";
-  }
-  await assertEnded(pid, detail);
+  if (process.platform === "win32") assert.equal(result.treeKill, "exit");
+  await assertEnded(await child.pid(), () => late.detail() + evidence(result, recorded));
+});
+
+// Issue #1109: the result is released after the grace period, but the root stays
+// until the tree kill has ended; killing it first hides the child from taskkill /T
+// and leaves it running.
+test("a tree kill slower than its grace period still ends the broker's child", async (t) => {
+  const f = harness(t);
+  const child = stuckBrokerWithChild(t, f);
+  const late = lateTreeKill(f, 100);
+  const result = await runRecallBroker(process.execPath, [f.broker], { cwd: f.workspace, env: late.env, timeoutMs: 950, treeKill: late.treeKill });
+  const recorded = child.recorded();
+  assert.equal(result.timedOut, true);
+  if (process.platform === "win32") assert.equal(result.treeKill, "grace");
+  await assertEnded(await child.pid(), () => late.detail() + evidence(result, recorded));
 });

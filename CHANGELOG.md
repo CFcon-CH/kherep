@@ -434,6 +434,14 @@ increments the minor version; every other release increments the patch version.
 
 ### Fixed
 
+- A Windows recall whose tree kill outlasts its grace period no longer leaves
+  the broker's child running (#1109). After the grace period the result was
+  released and the broker root killed while `taskkill /T` still ran, so
+  taskkill no longer found the tree and the child kept searching. The result is
+  still released after the grace period, but the root is now killed only once
+  the tree kill has ended; if it never ends, the tree is left to it. The timed-out
+  result names how the wait ended (`treeKill`), and the deadline tests report it
+  with whether the child had started, polling for the child's end on Windows too.
 - A Codex stop whose start-time read hit its 10 second limit after the tree
   was captured no longer fails when the tree has ended (#1066). On Windows a
   deadline stop could time out on a read right after `taskkill /T /F` ended

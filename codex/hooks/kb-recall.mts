@@ -42,10 +42,15 @@ export interface BrokerResult {
   stderr: string;
   stdout: string;
   timedOut?: boolean;
+  // Windows tree path only: how the wait for the tree kill ended.
+  treeKill?: TreeKillEnd;
 }
 
 // How Windows ends the broker's process tree; tests inject a slower killer.
 export interface TreeKill { file: string; args: (pid: number) => string[]; graceMs?: number }
+// "none": nothing to kill; "exit"/"error": the killer ended; "grace": its grace period passed first.
+export type TreeKillEnd = "none" | "exit" | "error" | "grace";
+export interface TreeKillRun { end: Promise<TreeKillEnd>; killerDone: Promise<void> }
 export interface BrokerOptions { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; query?: string; treeKill?: TreeKill }
 interface RecallOptions {
   env?: NodeJS.ProcessEnv;
@@ -146,19 +151,32 @@ export function defaultTreeKill(env: NodeJS.ProcessEnv = process.env): TreeKill 
   return { file: path.join(systemRoot, "System32", "taskkill.exe"), args: (pid) => ["/PID", String(pid), "/T", "/F"] };
 }
 
-// Settles when the killer exits or fails, or after its grace period, whichever comes first.
-export function startTreeKill(pid: number | undefined, killer: TreeKill | undefined): Promise<void> {
-  return new Promise<void>((done) => {
-    if (!pid || !killer) return done();
-    const grace = setTimeout(done, killer.graceMs ?? 1000);
-    const settle = (): void => { clearTimeout(grace); done(); };
+// end settles when the killer exits or fails, or after its grace period, whichever
+// comes first; killerDone only when the killer itself exited or failed.
+export function startTreeKill(pid: number | undefined, killer: TreeKill | undefined): TreeKillRun {
+  if (!pid || !killer) return { end: Promise.resolve("none"), killerDone: Promise.resolve() };
+  let killerEnded = (): void => {};
+  const killerDone = new Promise<void>((resolve) => { killerEnded = resolve; });
+  const end = new Promise<TreeKillEnd>((done) => {
+    const grace = setTimeout(() => done("grace"), killer.graceMs ?? 1000);
+    const settle = (how: "exit" | "error") => (): void => { clearTimeout(grace); done(how); killerEnded(); };
     try {
       const run = spawn(killer.file, killer.args(pid), { windowsHide: true, stdio: "ignore" });
-      run.once("exit", settle);
-      run.once("error", settle);
+      run.once("exit", settle("exit"));
+      run.once("error", settle("error"));
       run.unref();
-    } catch { settle(); }
+    } catch { settle("error")(); }
   });
+  return { end, killerDone };
+}
+
+// Issue #1109: taskkill /T misses descendants once the root has exited, so a
+// root is not killed while its tree kill still runs. After the grace period the
+// result is released, and the root is killed only once the killer has ended; if
+// the killer never ends, the tree is left to it.
+export function killRootAfter(run: TreeKillRun, end: TreeKillEnd, killRoot: () => void): void {
+  if (end === "grace") void run.killerDone.then(killRoot);
+  else killRoot();
 }
 
 export function runRecallBroker(file: string, args: string[], options: BrokerOptions): Promise<BrokerResult> {
@@ -183,21 +201,24 @@ export function runRecallBroker(file: string, args: string[], options: BrokerOpt
       clearTimeout(treeTimer);
       resolve(result);
     };
-    const release = (timedOut: boolean): void => {
-      const pid = ownedPid();
-      if (pid) {
+    const release = (timedOut: boolean, treeKill?: { run: TreeKillRun; end: TreeKillEnd }): void => {
+      const killRoot = (): void => {
+        const pid = ownedPid();
+        if (!pid) return;
         try {
           if (grouped) process.kill(-pid, "SIGKILL");
           else child.kill("SIGKILL");
         } catch { /* The child may have exited since the last observation. */ }
-      }
+      };
+      if (treeKill) killRootAfter(treeKill.run, treeKill.end, killRoot);
+      else killRoot();
       child.stdin.destroy();
       child.stdout.destroy();
       child.stderr.destroy();
       child.unref();
       stdout = [];
       stderr = [];
-      finish({ exit: null, stdout: "", stderr: "", timedOut });
+      finish({ exit: null, stdout: "", stderr: "", timedOut, ...(treeKill ? { treeKill: treeKill.end } : {}) });
     };
     const stop = (timedOut: boolean): void => {
       if (stopping) return;
@@ -205,8 +226,10 @@ export function runRecallBroker(file: string, args: string[], options: BrokerOpt
       clearTimeout(timer);
       clearTimeout(treeTimer);
       // The root kill stays as the fallback once the tree kill has settled.
-      if (timedOut && tree) void killTree().then(() => release(true));
-      else release(timedOut);
+      if (timedOut && tree) {
+        const run = killTree();
+        void run.end.then((end) => release(true, { run, end }));
+      } else release(timedOut);
     };
     const timeout = Math.max(1, Math.min(DEADLINE_MS, options.timeoutMs));
     let cancellingTree = false;
@@ -214,8 +237,8 @@ export function runRecallBroker(file: string, args: string[], options: BrokerOpt
       return child.exitCode === null && child.signalCode === null ? child.pid : undefined;
     }
     // Starts the tree kill once, while the root is still owned.
-    let treeKilled: Promise<void> | undefined;
-    const killTree = (): Promise<void> => treeKilled ??= (() => {
+    let treeKilled: TreeKillRun | undefined;
+    const killTree = (): TreeKillRun => treeKilled ??= (() => {
       const pid = ownedPid();
       const killer = options.treeKill ?? defaultTreeKill();
       if (pid && killer) cancellingTree = true;
@@ -237,7 +260,7 @@ export function runRecallBroker(file: string, args: string[], options: BrokerOpt
       clearTimeout(timer);
       clearTimeout(treeTimer);
       if (cancellingTree) {
-        void killTree().then(() => finish({ exit: null, stdout: "", stderr: "", timedOut: true }));
+        void killTree().end.then((end) => finish({ exit: null, stdout: "", stderr: "", timedOut: true, treeKill: end }));
         return;
       }
       try {
