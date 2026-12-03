@@ -48,7 +48,10 @@ export function scratchTarget(agentId: unknown, scratchpadDir: unknown): Scratch
   if (!name) return "no-id";
   if (scratchpadDir === undefined || scratchpadDir === null) return { name, scratchpad: null, dir: null };
   if (typeof scratchpadDir !== "string") return "bad-scratchpad";
-  const trimmed = scratchpadDir.replace(/[\\/]+$/, "");
+  // Strip trailing separators with a loop: /[\\/]+$/ backtracks quadratically (Sonar S8786).
+  let end = scratchpadDir.length;
+  while (end > 0 && (scratchpadDir[end - 1] === "/" || scratchpadDir[end - 1] === "\\")) end--;
+  const trimmed = scratchpadDir.slice(0, end);
   const parts = trimmed.length <= 1024 ? segmentsOf(trimmed) : null;
   if (!parts) return "bad-scratchpad";
   const scratchpad = parts.join("/");
