@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+
+import { activateManagedService, readServiceReceipt } from "./service-transaction.mts";
+import { seedManaged, setup, source } from "./service-transaction-fixture.mts";
+
+type Harness = ReturnType<typeof setup>;
+const adopt = { adopt: true, explicitServiceName: true };
+const untouched = (h: Harness) => {
+  assert.equal(h.adapter.events.includes("stop"), false);
+  assert.equal(h.adapter.events.some(event => event.startsWith("write:")), false);
+};
+
+test("install and upgrade refuse the wrong receipt state and a foreign binding before any mutation", async t => {
+  const fresh = setup(t);
+  await assert.rejects(activateManagedService({ mode: "upgrade", binding: fresh.candidate }, fresh.deps), /receipt is missing/);
+  untouched(fresh);
+  const managed = setup(t);
+  seedManaged(managed);
+  await assert.rejects(activateManagedService({ mode: "install", binding: managed.candidate, ...adopt }, managed.deps), /already managed/);
+  await assert.rejects(activateManagedService({ mode: "upgrade", binding: { ...managed.candidate, serviceName: "OtherNode" } }, managed.deps),
+    /binding does not match the receipt/);
+  untouched(managed);
+});
+
+test("an unknown running state or a live daemon beside a stopped service refuses before any mutation", async t => {
+  const unknown = setup(t);
+  unknown.adapter.snapshot!.running = "unknown";
+  await assert.rejects(activateManagedService({ mode: "install", binding: unknown.candidate, ...adopt }, unknown.deps),
+    /running state is unknown/);
+  const stopped = setup(t);
+  stopped.adapter.snapshot!.running = false;
+  await assert.rejects(activateManagedService({ mode: "install", binding: stopped.candidate, ...adopt }, stopped.deps),
+    /live daemon remains outside the stopped selected service/);
+  untouched(unknown);
+  untouched(stopped);
+});
+
+test("a managed upgrade refuses a missing or drifted definition", async t => {
+  const missing = setup(t);
+  seedManaged(missing);
+  missing.adapter.snapshot = null;
+  missing.adapter.oldPidAlive = false;
+  await assert.rejects(activateManagedService({ mode: "upgrade", binding: missing.candidate }, missing.deps), /definition is missing/);
+  const drifted = setup(t);
+  seedManaged(drifted);
+  drifted.adapter.snapshot!.definition = Buffer.from("DRIFTED_XML");
+  await assert.rejects(activateManagedService({ mode: "upgrade", binding: drifted.candidate }, drifted.deps), /drifted from its receipt/);
+  untouched(missing);
+  untouched(drifted);
+});
+
+test("an existing unmanaged service needs both --adopt and an explicit service name", async t => {
+  const h = setup(t);
+  await assert.rejects(activateManagedService({ mode: "install", binding: h.candidate }, h.deps), /explicit --service-name and --adopt/);
+  await assert.rejects(activateManagedService({ mode: "install", binding: h.candidate, adopt: true }, h.deps),
+    /explicit --service-name and --adopt/);
+  untouched(h);
+});
+
+test("legacy Windows adoption needs the task's log path and a recorded source that matches the native one", async t => {
+  const noLog = setup(t);
+  noLog.adapter.adoptedLogFile = undefined;
+  await assert.rejects(activateManagedService({ mode: "install", binding: noLog.candidate, ...adopt }, noLog.deps),
+    /legacy log path is unavailable/);
+  const foreign = setup(t);
+  foreign.adapter.state = { ...foreign.adapter.state!, source: source(path.join(foreign.paths.dir, "other-pin"), "c") };
+  await assert.rejects(activateManagedService({ mode: "install", binding: foreign.candidate, ...adopt }, foreign.deps),
+    /legacy native source root does not match recorded daemon source/);
+  untouched(noLog);
+  untouched(foreign);
+});
+
+test("a running service must own a connected recorded daemon, or pass the stop preflight when the daemon is gone", async t => {
+  const unrecorded = setup(t);
+  unrecorded.adapter.state = null;
+  await assert.rejects(activateManagedService({ mode: "install", binding: unrecorded.candidate, ...adopt }, unrecorded.deps),
+    /does not own the recorded daemon/);
+  const disconnected = setup(t);
+  disconnected.adapter.state = { ...disconnected.adapter.state!, disconnectedAt: "2026-10-14T10:00:05.000Z" };
+  await assert.rejects(activateManagedService({ mode: "install", binding: disconnected.candidate, ...adopt }, disconnected.deps),
+    /does not own the recorded daemon/);
+  const gone = setup(t);
+  gone.adapter.oldPidAlive = false;
+  gone.adapter.descendants = 1;
+  await assert.rejects(activateManagedService({ mode: "install", binding: gone.candidate, ...adopt }, gone.deps),
+    /does not own the recorded daemon/);
+  assert.deepEqual(gone.adapter.events, ["preflight:41"]);
+  for (const h of [unrecorded, disconnected, gone]) untouched(h);
+});
+
+test("a fresh service whose definition vanishes after the write is removed and reported at the verify stage", async t => {
+  const h = setup(t);
+  h.adapter.snapshot = null;
+  h.adapter.oldPidAlive = false;
+  h.adapter.write = async () => { h.adapter.events.push("write:vanished"); h.adapter.snapshot = null; };
+  await assert.rejects(activateManagedService({ mode: "install", binding: h.candidate }, h.deps),
+    (error: Error & { code?: string; stage?: string; recovery?: string }) =>
+      error.code === "SERVICE_ACTIVATION_FAILED" && error.stage === "verify" && error.recovery === "restored");
+  assert.equal(readServiceReceipt(h.paths), null);
+  assert.equal(h.adapter.events.includes("start:null"), false);
+});
