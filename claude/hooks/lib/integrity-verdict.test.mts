@@ -127,3 +127,64 @@ test("journal: appends one JSON line per entry", () => {
   const lines = fs.readFileSync(`${home}/.cache/hook-integrity/incidents.jsonl`, "utf8").trim().split("\n");
   assert.deepEqual(lines.map((line) => JSON.parse(line).file), ["a.mts", "b.mts"]);
 });
+
+// Issue #1116: the steps that fail with an error code, or with an error that carries none.
+const fault = (code?: string) => Object.assign(new Error("edge fault"), code ? { code } : {});
+
+test("journal: a cache path that cannot be created loses the entry, never the session", () => {
+  const { home } = box();
+  fs.writeFileSync(`${home}/.cache`, "a file where the cache directory belongs\n");
+  assert.doesNotThrow(() => journal(home, { file: "a.mts" }));
+  assert.equal(fs.statSync(`${home}/.cache`).isFile(), true);
+});
+
+test("classify: a stat or read that fails is UNGEPRUEFT with its code, or unknown", async (t) => {
+  const { hooks } = box();
+  const file = `${hooks}/guard.mts`;
+  fs.writeFileSync(file, GOOD);
+  for (const [code, reason] of [["EACCES", "stat failed (EACCES)"], [undefined, "stat failed (unknown)"]] as const) {
+    const stat = t.mock.method(fs, "statSync", () => { throw fault(code); });
+    assert.deepEqual(await classify(LIB, file, "wired"), { state: "UNGEPRUEFT", reason });
+    stat.mock.restore();
+  }
+  for (const [code, reason] of [["EIO", "unreadable (EIO)"], [undefined, "unreadable (unknown)"]] as const) {
+    const read = t.mock.method(fs, "readFileSync", () => { throw fault(code); });
+    const verdict = await classify(LIB, file, "wired");
+    read.mock.restore();
+    assert.equal(verdict.state, "UNGEPRUEFT");
+    assert.equal(verdict.reason, reason);
+    assert.equal(verdict.before?.size, GOOD.length);
+  }
+});
+
+test("classify: a syntax check that proves nothing stays UNGEPRUEFT with its detail", async () => {
+  const { hooks } = box();
+  fs.writeFileSync(`${hooks}/guard.mts`, GOOD);
+  const unchecked = { syntaxVerdict: async () => ({ state: "UNGEPRUEFT" as const, detail: "no stripper" }) };
+  const verdict = await classify(unchecked, `${hooks}/guard.mts`, "wired");
+  assert.equal(verdict.state, "UNGEPRUEFT");
+  assert.equal(verdict.reason, "syntax unchecked (no stripper)");
+});
+
+test("restore: a target the runtime did not write is unproven, with the read's code", async (t) => {
+  const { hooks, repo } = box();
+  fs.writeFileSync(`${repo}/claude/hooks/guard.mts`, GOOD);
+  const silent: Repairer = { repair: async () => ({ proven: true }) };
+  const missing = await restore(LIB, silent, `${hooks}/guard.mts`, "guard.mts", repo);
+  assert.deepEqual(missing, { proven: false, why: "target unreadable after the write (ENOENT)" });
+  // A runtime that refuses is passed through as it answered.
+  const refusing: Repairer = { repair: async () => ({ proven: false, why: "runtime refused" }) };
+  assert.deepEqual(await restore(LIB, refusing, `${hooks}/guard.mts`, "guard.mts", repo), { proven: false, why: "runtime refused" });
+  // A read that fails without a code, first of the source, then of the target.
+  const realRead = fs.readFileSync;
+  const always = t.mock.method(fs, "readFileSync", () => { throw fault(); });
+  assert.deepEqual(await restore(LIB, silent, `${hooks}/guard.mts`, "guard.mts", repo),
+    { proven: false, why: "versioned source claude/hooks/guard.mts unreadable (unknown)" });
+  always.mock.restore();
+  t.mock.method(fs, "readFileSync", (file: string, ...rest: unknown[]) => {
+    if (file.startsWith(hooks)) throw fault();
+    return Reflect.apply(realRead, fs, [file, ...rest]);
+  });
+  assert.deepEqual(await restore(LIB, silent, `${hooks}/guard.mts`, "guard.mts", repo),
+    { proven: false, why: "target unreadable after the write (unknown)" });
+});
