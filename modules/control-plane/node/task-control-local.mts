@@ -3,7 +3,8 @@ import type {
 } from "../protocol-task-control.mts";
 import { codexFiles, holdsChild, startTimeOf } from "./codex-process.mts";
 import { readExit } from "./codex-output.mts";
-import { stopCodex } from "./codex-runner.mts";
+import { OWNER_STOP_REASON, stopCodex } from "./codex-runner.mts";
+import { STOP_NOT_CONFIRMED } from "./codex-stop.mts";
 import { readConfig, type NodePaths } from "./config.mts";
 import { getMessage } from "./inbox.mts";
 import { readRegistrationAuthority } from "./task-control-store.mts";
@@ -47,6 +48,7 @@ function confirmed(execute: TaskControlExecuteBody, taskState: TaskControlTaskSt
 function stopErrorCode(error: unknown): TaskControlErrorCode {
   const message = String((error as Error).message ?? error);
   if (message.includes("changed while stop")) return "stale_run";
+  if (message === STOP_NOT_CONFIRMED) return "recovery_required";
   if (message.includes("identity")) return "identity_unknown";
   return "stop_failed";
 }
@@ -151,7 +153,7 @@ export async function executeTaskControl(execute: TaskControlExecuteBody, contex
     return failure(execute, record, observedAt, status.errorCode ?? "stale_run", "unknown", status.processState);
   }
   try {
-    const stopped = await stopCodex({ taskId: record.taskId }, runner, "stopped by task owner", true);
+    const stopped = await stopCodex({ taskId: record.taskId }, runner, OWNER_STOP_REASON, true, "stopped", marked);
     const fresh = readTask(context.paths, record.taskId);
     return confirmed(execute, fresh?.state ?? stopped.state as TaskControlTaskState, runVersion, stamp());
   } catch (error) {

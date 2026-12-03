@@ -6,8 +6,8 @@ import { readEvents, readExit } from "./codex-output.mts";
 import { findCodex } from "./codex-binary.mts";
 import { intercomMcpOverrides } from "./codex-mcp.mts";
 import { reapDescendants } from "./codex-reap.mts";
-import { terminate } from "./codex-stop.mts";
-import { ensureDir } from "./config.mts";
+import { STOP_NOT_CONFIRMED, terminate } from "./codex-stop.mts";
+import { ensureDir, type NodePaths } from "./config.mts";
 import { permanentFallbackFailure } from "./delivery-failure.mts";
 import { getMessage, markDelivered, markRefused, markRetry } from "./inbox.mts";
 import { notReady } from "./runtime-readiness.mts";
@@ -15,7 +15,7 @@ import { continueServiceAdmission, retainServiceAdmission, type ServiceAdmission
 import { taskCommand } from "./session-command.mts";
 import type { RunnerDeps } from "./session-runner.mts";
 import { overLimit, refuse, trim } from "./task-admission.mts";
-import { isActive, queueReport, readTask, writeTask, type TaskRecord } from "./task-records.mts";
+import { isActive, queueReport, readTask, writeTask, type CodexStopIntent, type TaskRecord } from "./task-records.mts";
 import { frameFollowUp, resolveCwd } from "./task-prompt.mts";
 
 // Starts, continues and stops Codex tasks (issue #63; the watch round is
@@ -28,11 +28,30 @@ import { frameFollowUp, resolveCwd } from "./task-prompt.mts";
 // messages (codex-wake.mts) keeps the task's state and settles its offers.
 
 export const MAX_RUNTIME_REASON = "max runtime reached";
+export const OPERATOR_STOP_REASON = "stopped by the operator";
+export const OWNER_STOP_REASON = "stopped by task owner";
 export const IDENTITY_UNKNOWN = "process identity unknown";
 const POLL_MS = 100;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 export const sessionOf = (record: TaskRecord) => (record.sessionId ? { sessionId: record.sessionId } : {});
+
+export function codexStopIntent(reason: string | undefined): CodexStopIntent | undefined {
+  if (reason === MAX_RUNTIME_REASON || reason === OPERATOR_STOP_REASON || reason === OWNER_STOP_REASON) return reason;
+}
+
+type CodexRun = Pick<TaskRecord, "taskId" | "pid" | "pidStart">;
+
+export function readCodexRun(paths: NodePaths, run: CodexRun): TaskRecord | null {
+  const record = readTask(paths, run.taskId);
+  return record?.runtime === "codex" && record.pid === run.pid && record.pidStart === run.pidStart ? record : null;
+}
+
+// A concurrent watch round must give a live stop a chance to confirm the tree.
+// The persisted intent survives when the daemon cannot finish that attempt.
+const stopsInProgress = new Set<string>();
+const stopKey = (paths: NodePaths, taskId: string): string => `${paths.tasks}/${taskId}`;
+export const codexStopInProgress = (paths: NodePaths, taskId: string): boolean => stopsInProgress.has(stopKey(paths, taskId));
 
 export type RunArgs = (files: CodexFiles, outbox: string) => string[];
 
@@ -58,7 +77,8 @@ async function spawnAdmitted(
   const { pid, pidStart } = await spawnCodex(codex, file, [...(intercom ? await mcpOff(deps, record, admission) : []), ...args(files, deps.paths.outbox)], record.cwd, files,
     codexEnv(deps.paths, record.sessionId ?? record.name), prompt, detached);
   const now = deps.now?.() ?? Date.now();
-  return writeTask(deps.paths, { ...record, pid, pidStart, descendants: undefined, awaitingProgressSince: new Date(now).toISOString() }, now);
+  return writeTask(deps.paths, { ...record, pid, pidStart, descendants: undefined, codexStopIntent: undefined,
+    awaitingProgressSince: new Date(now).toISOString() }, now);
 }
 
 // Issue #119: an intercom run keeps the user's Codex config but not its MCP
@@ -143,27 +163,48 @@ export async function continueCodex(
 // reported state and sends no report; only the process ends.
 // ended: the reported state, failed for a run without progress (issue #197).
 export async function stopCodex(args: SessionStopArgs, deps: RunnerDeps, reason: string,
-  operatorStop = reason === "stopped by the operator", ended: "stopped" | "failed" = "stopped"): Promise<{ taskId: string; state: string }> {
-  let record = readTask(deps.paths, args.taskId)!;
+  operatorStop = reason === OPERATOR_STOP_REASON, ended: "stopped" | "failed" = "stopped",
+  measuredRun?: TaskRecord): Promise<{ taskId: string; state: string }> {
+  const changed = "task run changed while stop was in progress";
+  let record = measuredRun ? readCodexRun(deps.paths, measuredRun) : readTask(deps.paths, args.taskId);
+  if (!record || (measuredRun && isActive(measuredRun) && !isActive(record))) throw new Error(changed);
   const now = deps.now?.() ?? Date.now();
   if (operatorStop && record.operatorStoppedAt === undefined) {
     record = writeTask(deps.paths, { ...record, operatorStoppedAt: new Date(now).toISOString() }, now);
   }
-  const captured = { taskId: record.taskId, pid: record.pid, pidStart: record.pidStart };
+  const captured = record;
+  const key = stopKey(deps.paths, record.taskId);
+  if (stopsInProgress.has(key)) throw new Error("a process tree stop is already in progress");
+  const intent = ended === "stopped" ? codexStopIntent(reason) : undefined;
+  const remember = intent && (() => {
+    const current = readCodexRun(deps.paths, captured);
+    if (!current || (isActive(captured) && !isActive(current))) throw new Error(changed);
+    if (isActive(current) && codexStopIntent(current.codexStopIntent) === undefined) {
+      writeTask(deps.paths, { ...current, codexStopIntent: intent }, now);
+    }
+  });
+  // A caller already measured this exact run live. Keep its intent if the
+  // root's exit is recorded before the stop can capture the tree.
+  if (measuredRun) remember?.();
   const exited = readExit(codexFiles(deps.paths, record.taskId)) !== null;
+  const requireConfirmation = measuredRun !== undefined || codexStopIntent(record.codexStopIntent) !== undefined;
   let fresh = record;
   if (!exited) {
     if (record.pid === undefined) throw new Error("the task's process is not known");
-    await terminate(deps.codex ?? {}, record.pid, record.pidStart);
+    stopsInProgress.add(key);
+    try {
+      await terminate(deps.codex ?? {}, record.pid, record.pidStart, { requireCapture: requireConfirmation, onLive: remember });
+    } finally {
+      stopsInProgress.delete(key);
+    }
     // Termination yields to another daemon lane. Reread before touching task,
     // inbox or report state, and bind every mutation to the captured process.
-    const current = readTask(deps.paths, captured.taskId);
-    if (!current || captured.pidStart === undefined
-      || current.pid !== captured.pid || current.pidStart !== captured.pidStart) {
-      throw new Error("task run changed while stop was in progress");
-    }
+    const current = readCodexRun(deps.paths, captured);
+    if (!current || captured.pidStart === undefined) throw new Error(changed);
+    if (isActive(captured) && !isActive(current)) return { taskId: current.taskId, state: current.state };
     fresh = current;
   } else {
+    if (requireConfirmation) throw new Error(STOP_NOT_CONFIRMED);
     // Issue #233: the root ended on its own; its recorded descendants may not.
     reapDescendants(deps.codex ?? {}, record, deps.log ?? (() => {}));
   }
@@ -171,7 +212,7 @@ export async function stopCodex(args: SessionStopArgs, deps: RunnerDeps, reason:
   const keep = fresh.state === "done" || fresh.running === true;
   const marker = operatorStop && fresh.operatorStoppedAt === undefined ? { operatorStoppedAt: record.operatorStoppedAt } : {};
   const saved = writeTask(deps.paths, { ...fresh, ...marker, ...(keep ? {} : { state: ended, reason }),
-    running: undefined, offered: undefined, awaitingProgressSince: undefined, descendants: undefined }, now);
+    running: undefined, offered: undefined, awaitingProgressSince: undefined, descendants: undefined, codexStopIntent: undefined }, now);
   if (!keep) queueReport(deps.paths, { taskId: saved.taskId, state: ended, reason, ...sessionOf(saved) });
   return { taskId: saved.taskId, state: saved.state };
 }
