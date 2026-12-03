@@ -15,6 +15,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { declareCopy } from "../../bootstrap/coverage-copy-fixture.mts";
+import { warningDocument, warningText } from "../../claude/hooks/lib/tool-event-shape.mts";
 import { ADAPTER_MODULES } from "./hook-adapter.fixture.mts";
 
 const MIN = 60_000;
@@ -111,7 +112,11 @@ interface Run { stdout: string; stderr: string; doc?: Doc; ms: number }
 function call(b: Box, attribution = true, timeout = 45_000): Run {
   const begin = Date.now();
   const run = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", path.join(b.dir, "codex-shell-checks.mts"),
-    ...(attribution ? [b.attribution, "--runtime", "codex"] : [])], { input: PAYLOAD, encoding: "utf8", windowsHide: true, timeout });
+    ...(attribution ? [b.attribution, "--runtime", "codex"] : [])], {
+    input: PAYLOAD, encoding: "utf8", windowsHide: true, timeout,
+    env: { CODEX_HOME: b.root, HOME: b.root, USERPROFILE: b.root,
+      SystemRoot: process.env.SystemRoot, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE },
+  });
   assert.equal(run.status, 0, `dispatcher exit ${run.status}; stderr ${run.stderr}`);
   return { stdout: run.stdout, stderr: run.stderr, doc: run.stdout ? JSON.parse(run.stdout) as Doc : undefined, ms: Date.now() - begin };
 }
@@ -138,6 +143,40 @@ test("T7b a fresh heartbeat whose peers match: no re-check, empty stdout", (t) =
   beat(b, 0);
   assert.equal(call(b).stdout, "");
   assert.equal(runs(b), 0);
+});
+
+test("a shape warning and stale heartbeat retain the shell guard's exact deny reason", (t) => {
+  const b = box(t);
+  const warning = warningDocument([{ guard: "commit-guard", reason: "COMMAND_MISSING" }]);
+  const denied = JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "synthetic deploy refused",
+    },
+    systemMessage: "synthetic guard message",
+  });
+  const writeGuard = (name: string, result: string) => fs.writeFileSync(path.join(b.dir, name + ".mts"),
+    guardSource(b.trace, name, `process.stdout.write(${JSON.stringify(result)});`));
+  writeGuard("commit-guard", warning);
+  writeGuard("deploy-guard", denied);
+  beat(b, 31 * MIN);
+
+  const run = call(b, false);
+  assert.deepEqual(run.doc?.hookSpecificOutput, {
+    hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "synthetic deploy refused",
+    additionalContext: warningText("commit-guard", "COMMAND_MISSING"),
+  });
+  assert.match(run.doc?.systemMessage ?? "", /^synthetic guard message\nKherep hook integrity: hook integrity re-check \(stale heartbeat/);
+  assert.equal(runs(b), 1);
+
+  writeGuard("deploy-guard", "");
+  beat(b, 31 * MIN);
+  const noticeOnly = call(b, false);
+  assert.equal(noticeOnly.doc?.hookSpecificOutput?.permissionDecision, undefined);
+  assert.ok(noticeOnly.doc?.hookSpecificOutput?.additionalContext?.startsWith(
+    warningText("commit-guard", "COMMAND_MISSING") + "\nhook integrity re-check (stale heartbeat",
+  ));
+  assert.equal(noticeOnly.doc?.systemMessage, undefined);
+  assert.equal(runs(b), 2);
 });
 
 test("T7c a fresh heartbeat, empty deploy-guard.mts: denied naming it, restored, the next call allows without a run", (t) => {
