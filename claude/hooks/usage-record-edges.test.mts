@@ -150,7 +150,7 @@ test("without --home and --now the home is CLAUDE_HOME and the time is now", () 
 function cli(args: string[], home: string) {
   const env: Record<string, string | undefined> = { ...process.env, HOME: home, USERPROFILE: home, KHEREP_USAGE_TOAST: "0" };
   delete env.CLAUDE_HOME;
-  return spawnSync(process.execPath, args, { encoding: "utf8", env });
+  return spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", ...args], { encoding: "utf8", env });
 }
 const WINDOW = ["--used", "55", "--resets-at", String(RESETS), "--now", NOW];
 
