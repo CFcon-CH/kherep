@@ -63,6 +63,17 @@ test("verify with a committed reference writes devices.json and prints one tab-s
   assert.equal(lines[1], "verify\ttokens=fail");
 });
 
+test("verify on this host's platform and arch, with the default stop of a worker that is not running", async (t) => {
+  const cache = fakeCache({ devices: false });
+  t.after(cache.remove);
+  stubRuntime(cache);
+  const lines: string[] = [];
+  const deps = { env: { KHEREP_LOCAL_RANKER_HOME: cache.home }, manifest: cache.manifest, log: (line: string) => lines.push(line) };
+  assert.equal(await verify({ ...deps, probeFile: probeFile(cache, "probe.json") }), 0, lines.join("\n"));
+  assert.equal(lines[0], "verify\ttokens=ok", "no worker was running, so none was stopped");
+  assert.equal(lines.at(-1), "verify\tcpu\tok\tmax_delta=0.00000");
+});
+
 function runCli(home: string, args: string[]) {
   return spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 30_000, env: { ...process.env, KHEREP_LOCAL_RANKER_HOME: home } });
 }
@@ -77,6 +88,8 @@ test("the CLI as a process: status, refusals and usage exit codes, and an error 
   assert.equal(runCli(home, ["approve"]).status, 2, "approve without a terminal");
   assert.equal(runCli(home, ["verify"]).status, 2, "verify before approve");
   assert.equal(runCli(home, ["bench", "--runs", "2"]).status, 2, "bench before approve");
+  assert.equal(runCli(home, ["bench"]).status, 2, "bench with the default runs");
+  assert.equal(runCli(home, ["bench", "--runs", "many"]).status, 2, "an unreadable run count falls back to the default");
   const usage = runCli(home, []);
   assert.equal(usage.status, 2);
   assert.equal(usage.stdout, "");
