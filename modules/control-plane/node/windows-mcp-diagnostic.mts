@@ -12,7 +12,7 @@ interface SpawnOptions {
   env: NodeJS.ProcessEnv; input?: string;
 }
 interface SpawnResult {
-  status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string;
+  status: number | null; signal: NodeJS.Signals | null; stdout?: string | null; stderr?: string | null;
   error?: Error & { code?: string };
 }
 interface DiagnosticDeps {
@@ -164,10 +164,11 @@ export function runDiagnostic(probe: DiagnosticProbe, environment: DiagnosticEnv
       return { ...base, code: "diagnostic_spawn_failed", durationMs: now() - started,
         exitStatus: "none", signalPresent: false, stdoutPresent: false, stderrPresent: false };
     }
+    const stdout = result.stdout ?? "";
     const evidence = { durationMs: now() - started,
       exitStatus: result.status === 0 ? "zero" : result.status === null ? "none" : "nonzero",
-      signalPresent: result.signal !== null, stdoutPresent: result.stdout.length > 0, stderrPresent: result.stderr.length > 0 };
-    const prefix = parseOutput(result.stdout, probe, false);
+      signalPresent: result.signal !== null, stdoutPresent: stdout.length > 0, stderrPresent: Boolean(result.stderr?.length) };
+    const prefix = parseOutput(stdout, probe, false);
     const safeOutput = prefix ? { powerShellVersion: prefix.powerShellVersion, phases: prefix.phases } : {};
     if (result.error?.code === "ETIMEDOUT") {
       return { ...base, ...safeOutput, code: "diagnostic_timeout", ...evidence };
@@ -175,7 +176,7 @@ export function runDiagnostic(probe: DiagnosticProbe, environment: DiagnosticEnv
     if (result.status !== 0 || result.signal || result.error) {
       return { ...base, ...safeOutput, code: "diagnostic_child_failed", ...evidence };
     }
-    const parsed = parseDiagnosticOutput(result.stdout, probe);
+    const parsed = parseDiagnosticOutput(stdout, probe);
     if (!parsed) return { ...base, code: "diagnostic_output_invalid", ...evidence };
     return { ...base, powerShellVersion: parsed.powerShellVersion, code: "diagnostic_ok", ...evidence,
       phases: parsed.phases };
