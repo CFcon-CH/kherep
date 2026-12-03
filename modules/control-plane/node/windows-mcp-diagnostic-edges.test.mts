@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -51,6 +53,32 @@ test("a throwing spawn and a failing child map to fixed codes", () => {
   const errored = runDiagnostic("minimal", "current", { platform: "win32", sourceEnv: SOURCE,
     spawn: () => ({ status: 0, signal: null, stdout: MINIMAL, stderr: "", error: Object.assign(new Error("x"), { code: "EPIPE" }) }) });
   assert.equal(errored.code, "diagnostic_child_failed");
+});
+
+test("a missing PowerShell executable reports a fixed failure with no stream output", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-diagnostic-missing-executable-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const report = runDiagnostic("minimal", "current", {
+    platform: "win32", sourceEnv: { SystemRoot: root, TEMP: root, TMP: root }, now: () => 0,
+  });
+  assert.deepEqual(report, {
+    diagnosticVersion: 1, probe: "minimal", environment: "current", nodeVersion: process.version,
+    code: "diagnostic_child_failed", durationMs: 0, exitStatus: "none",
+    signalPresent: false, stdoutPresent: false, stderrPresent: false,
+  });
+});
+
+test("null streams on a timed-out spawn preserve the timeout classification", () => {
+  const report = runDiagnostic("minimal", "current", {
+    platform: "win32", sourceEnv: SOURCE, now: () => 0,
+    spawn: () => ({ status: null, signal: null, stdout: null, stderr: null,
+      error: Object.assign(new Error("synthetic timeout detail"), { code: "ETIMEDOUT" }) }),
+  });
+  assert.deepEqual(report, {
+    diagnosticVersion: 1, probe: "minimal", environment: "current", nodeVersion: process.version,
+    code: "diagnostic_timeout", durationMs: 0, exitStatus: "none",
+    signalPresent: false, stdoutPresent: false, stderrPresent: false,
+  });
 });
 
 test("the entry point reports invalid arguments with exit code 1", () => {
