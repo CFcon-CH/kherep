@@ -12,6 +12,7 @@ import { resolveCapabilities } from "../lib/model-policy.mts";
 import { prepareInstallSelection } from "../lib/model-selection-install.mts";
 import { workingTreeReader } from "../lib/model-selection-git.mts";
 import { withoutTypeStrippingWarning } from "../lib/node-warning-fixture.mts";
+import { copySource } from "./hook-adapter.fixture.mts";
 
 function snapshot() {
   const manifest = JSON.parse(fs.readFileSync(new URL("../parity/capabilities.json", import.meta.url), "utf8")) as Capabilities;
@@ -84,7 +85,7 @@ function installedFixture(t: TestContext) {
   const hookDir = path.join(codexHome, "hooks", "kherep-maestro");
   fs.mkdirSync(hookDir, { recursive: true });
   for (const name of ["cbm-reminder", "dispatch-contract-guard", "blocker-advisor-dispatch"]) {
-    fs.copyFileSync(path.join(import.meta.dirname, `${name}.mts`), path.join(hookDir, `codex-${name}.mts`));
+    copySource(`${name}.mts`, path.join(hookDir, `codex-${name}.mts`));
   }
   fs.copyFileSync(path.join(repoRoot, "claude", "hooks", "lib", "stdin-reader.mts"), path.join(hookDir, "stdin-reader.mts"));
   const policyFile = path.join(codexHome, "hooks", "parity", "capabilities.json");
@@ -116,9 +117,13 @@ test("the installed hook sibling validates the installer-planned V2 snapshot and
 });
 
 function startChild(hook: string, fields: object): string {
-  const run = spawnSync(process.execPath, [hook], {
+  const run = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", hook], {
     input: JSON.stringify({ hook_event_name: "SubagentStart", ...fields }),
     encoding: "utf8", timeout: 10_000,
+    env: {
+      CODEX_HOME: path.resolve(path.dirname(hook), "../.."),
+      SystemRoot: process.env.SystemRoot, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE,
+    },
   });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(withoutTypeStrippingWarning(run.stderr, 1), "");
@@ -134,6 +139,18 @@ test("native SubagentStart model selects the next advisor in the installed snaps
   const routed = startChild(hook, { model: "gpt-6.9-sol", agent_type: "default", requested_model: "gpt-6-luna" });
   assert.match(routed, /Advisor route: \{"agent_type":"blocker-advisor-astra","model":"gpt-6-astra","reasoning_effort":"high"\}/);
   assert.doesNotMatch(routed, /gpt-6-luna|blocker-advisor-terra/);
+});
+
+test("a valid advisor row in an inconsistent generation produces only a fixed refusal", (t) => {
+  const { hook, policyFile, selection } = installedFixture(t);
+  const snapshot = JSON.parse(selection.snapshotText);
+  snapshot.modelResolution.agents = snapshot.modelResolution.agents.filter(
+    (row: { installedName: string }) => row.installedName !== "blocker-advisor-terra",
+  );
+  fs.writeFileSync(policyFile, JSON.stringify(snapshot));
+  const context = startChild(hook, { model: "gpt-6-luna", agent_type: "default" });
+  assert.match(context, /Advisor route unavailable: snapshot-unavailable$/);
+  assert.doesNotMatch(context, /Advisor route:|blocker-advisor-terra|generation is inconsistent/);
 });
 
 test("an installed child gets a bounded refusal for missing identity or unusable policy", (t) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -122,6 +122,36 @@ test("off, cwd traversal and a malformed configured destination never run anothe
   writeFileSync(path.join(f.env.CODEX_HOME, "kherep", "confluence.json"), '{"spaceKey":"KB"}');
   assert.deepEqual(await f.fetch(), { status: "unavailable", text: "KB RECALL unavailable: configured knowledge space is unavailable" });
   assert.deepEqual(f.calls, []);
+});
+
+test("malformed local recall configuration, missing broker and unsupported backend stop before the provider", async (t) => {
+  const f = harness(t);
+  const config = path.join(f.env.CODEX_HOME, "kherep", "confluence.json");
+  for (const bytes of [Buffer.alloc(32_001, 0x20), Buffer.from([0x7b, 0xff, 0x7d])]) {
+    writeFileSync(config, bytes);
+    assert.deepEqual(await f.fetch(), {
+      status: "unavailable", text: "KB RECALL unavailable: configured knowledge space is unavailable",
+    });
+  }
+  writeFileSync(config, '{"spaceKey":"KB","spaceId":"90"}');
+  unlinkSync(f.broker);
+  assert.deepEqual(await f.fetch(), {
+    status: "unavailable", text: "KB RECALL unavailable: installed Codex broker is unavailable",
+  });
+  Object.assign(f.env, { KHEREP_SEMANTIC_BACKEND: "unrecognized-synthetic-backend" });
+  assert.deepEqual(await f.fetch(), {
+    status: "unavailable", text: "KB RECALL unavailable: unsupported semantic backend",
+  });
+  assert.deepEqual([f.calls, f.queries, f.traces, f.diagnostics], [[], [], [], []]);
+});
+
+test("broker process discards both streams when either contains invalid UTF-8", async (t) => {
+  const f = harness(t);
+  writeFileSync(f.broker, 'process.stdout.write("synthetic result"); process.stderr.write(Buffer.from([0xc3, 0x28]));');
+  const result = await runRecallBroker(process.execPath, ["--disable-warning=ExperimentalWarning", f.broker], {
+    cwd: f.workspace, env: { ...f.env, SystemRoot: process.env.SystemRoot }, timeoutMs: 5_000,
+  });
+  assert.deepEqual(result, { exit: null, stdout: "", stderr: "" });
 });
 
 const malformed: Record<string, BrokerResult> = {

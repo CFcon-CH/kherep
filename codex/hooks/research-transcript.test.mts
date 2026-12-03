@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { parseRollout, researchFacts } from "./research-transcript.mts";
+import { recallDigest } from "./kb-recall-evidence.mts";
 
 type Item = Record<string, unknown>;
 const line = (type: string, payload: Item): string => JSON.stringify({ type, payload });
@@ -16,6 +17,43 @@ const custom = (name: string, input: string): string => line("response_item", {
   type: "custom_tool_call", name, input,
 });
 const rollout = (...items: string[]): string => items.join("\n");
+
+test("a legacy task without an ID recovers the latest prompt without borrowing recall evidence", () => {
+  const legacyStart = line("event_msg", { type: "task_started" });
+  const notice = line("response_item", {
+    type: "message", role: "developer",
+    content: [{ type: "input_text", text: "Synthetic notice\nKB RECALL: no matching page" }],
+    internal_chat_message_metadata_passthrough: { content_item_kinds: ["hooks.additional_context"] },
+  });
+  const parsed = parseRollout(rollout(
+    legacyStart, message("user", "older"), message("assistant", "previous answer"),
+    legacyStart, message("user", "current"), notice, message("assistant", "current answer"),
+  ), "native-turn");
+  assert.deepEqual(parsed, {
+    originalPrompt: "current", assistantText: "current answer", finalAssistantText: "current answer",
+    calls: [], recallDigests: [],
+  });
+});
+
+test("native recall evidence hashes the full typed envelope at the size cap and refuses a larger envelope", () => {
+  const prefix = "Synthetic notice\nKB RECALL: ";
+  const boundary = prefix.padEnd(8192, "x");
+  const oversized = boundary + "x";
+  const notice = (text: string) => line("response_item", {
+    type: "message", role: "developer", content: [{ type: "input_text", text }],
+    internal_chat_message_metadata_passthrough: { content_item_kinds: ["hooks.additional_context"] },
+  });
+  const parsed = parseRollout(rollout(started("native-turn"), message("user", "synthetic request"),
+    notice(oversized), notice(boundary), message("assistant", "synthetic answer")), "native-turn");
+  assert.deepEqual(parsed?.recallDigests, [recallDigest(boundary)]);
+});
+
+test("a path outside every repository does not turn a transcript edit into repository work", () => {
+  const parsed = parseRollout(rollout(started("turn"), call("Write", { file_path: "/scratch/note.txt" })), "turn");
+  assert.ok(parsed);
+  assert.deepEqual(researchFacts(parsed, "/project", candidate => candidate === "/project/.git"),
+    { brain: false, codeGraph: false, codeWork: false, substantial: true });
+});
 
 test("relative edit targets preserve repository detection after trailing separator runs", () => {
   const parsed = parseRollout(rollout(started("current"), call("Edit", { file_path: "src/module.mts" })), "current")!;

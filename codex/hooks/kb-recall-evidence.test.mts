@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { saveRecallEvidence } from "./kb-recall-evidence.mts";
+import { deliveredRecall, recallDigest, saveRecallEvidence } from "./kb-recall-evidence.mts";
 import { decision } from "./research-stop.mts";
 
 const SESSION = "12345678-1234-4234-8234-123456789001";
@@ -19,6 +19,44 @@ const message = (role: string, text: string, kind?: string) => event("response_i
   ...(kind ? { internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] } } : {}),
 });
 const call = (name: string, args: object) => event("response_item", { type: "function_call", name, arguments: JSON.stringify(args) });
+
+test("recall evidence cannot replace an occupied cache path or a receipt directory", (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-recall-evidence-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const env = { CODEX_HOME: cwd };
+  const input = { session_id: SESSION, turn_id: TURN };
+  const cache = path.join(cwd, ".cache");
+  const directory = path.join(cache, "kherep-recall");
+  const receipt = path.join(directory, SESSION + ".json");
+  for (const occupied of [cache, directory]) {
+    fs.mkdirSync(path.dirname(occupied), { recursive: true });
+    fs.writeFileSync(occupied, "occupied fixture");
+    assert.equal(saveRecallEvidence(input, "empty", CONTEXT, env), false);
+    assert.equal(deliveredRecall(input, [recallDigest(CONTEXT)], env), null);
+    assert.equal(fs.readFileSync(occupied, "utf8"), "occupied fixture");
+    fs.unlinkSync(occupied);
+  }
+  fs.mkdirSync(receipt, { recursive: true });
+  assert.equal(saveRecallEvidence(input, "empty", CONTEXT, env), false);
+  assert.equal(deliveredRecall(input, [recallDigest(CONTEXT)], env), null);
+  assert.deepEqual(fs.readdirSync(directory), [SESSION + ".json"]);
+});
+
+test("malformed and oversized receipts cannot credit a matching context digest", (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-recall-evidence-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const env = { CODEX_HOME: cwd };
+  const input = { session_id: SESSION, turn_id: TURN };
+  const digest = recallDigest(CONTEXT);
+  assert.equal(saveRecallEvidence(input, "empty", CONTEXT, env), true);
+  assert.equal(deliveredRecall(input, [digest], env), "empty");
+  const receipt = path.join(cwd, ".cache", "kherep-recall", SESSION + ".json");
+  const valid = fs.readFileSync(receipt, "utf8");
+  for (const data of [valid + " ".repeat(512), valid.slice(0, -1), valid.replace('"empty"', '"unavailable"')]) {
+    fs.writeFileSync(receipt, data);
+    assert.equal(deliveredRecall(input, [digest], env), null);
+  }
+});
 
 test("the Stop gate credits only the exact typed delivered context in the current native turn", (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-recall-evidence-"));
