@@ -30,7 +30,7 @@ function staged(t: test.TestContext) {
 function run(t: test.TestContext, args: string[]) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-claude-client-cli-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8", timeout: 20_000, windowsHide: true,
+  const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", SCRIPT, ...args], { cwd, encoding: "utf8", timeout: 20_000, windowsHide: true,
     env: { ...process.env } });
   assert.ifError(result.error);
   return result;
@@ -152,7 +152,7 @@ test("the command line prints usage, stages, verifies and fails closed on invali
 test("importing the module beside a missing entry script runs nothing", t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-claude-client-import-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  const result = spawnSync(process.execPath, ["--import", pathToFileURL(SCRIPT).href, "-e", "process.stdout.write('imported')",
+  const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", pathToFileURL(SCRIPT).href, "-e", "process.stdout.write('imported')",
     "missing-entry.mts"], { cwd, encoding: "utf8", timeout: 20_000, windowsHide: true, env: { ...process.env } });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
