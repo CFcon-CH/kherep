@@ -2,9 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { McpProjection } from "./contracts.mts";
-import { mcpTableRange } from "./managed-config.mts";
 import { classifyServer } from "./mcp-registry-projection.mts";
 import { renderMcpServer, renderRegistryMcpServer } from "./parity-config.mts";
+import { scanDocument, TomlStructureError, type Span } from "./toml-block-structure.mts";
 
 export interface SecretFileBearerBinding {
   authentication: "secret-file-bearer";
@@ -79,6 +79,42 @@ function jsonString(value: string): string | undefined {
   }
 }
 
+function markerOffset(text: string, marker: string, multiline: Span[]): number {
+  let offset = 0;
+  let found = -1;
+  for (const line of text.split("\n")) {
+    const content = offset + line.length < text.length ? line.replace(/\r$/, "") : line;
+    if (content === marker && !multiline.some(({ start, end }) => start <= offset && offset < end)) {
+      if (found >= 0) return -1;
+      found = offset;
+    }
+    offset += line.length + 1;
+  }
+  return found;
+}
+
+function managedTableLines(name: string, config: string, markers: { start: string; end: string }): string[] | undefined {
+  const text = config.replace(/^\uFEFF/, "");
+  try {
+    const { tables, multiline } = scanDocument(text);
+    const address = `mcp_servers.${name}`;
+    const table = tables.find(({ path }) => path[0] === "mcp_servers" && path.join(".") === address);
+    if (!table || table.address !== address) return undefined;
+    const start = markerOffset(text, markers.start, multiline);
+    const end = markerOffset(text, markers.end, multiline);
+    if (start < 0 || table.span.start <= start || table.span.start >= end) return undefined;
+
+    // The end marker is a comment. Until the next header, TOML still assigns
+    // any keys after it to this table.
+    const carry = text.slice(end, table.span.end);
+    if (carry.split("\n").some((line) => line.trim() && !line.trimStart().startsWith("#"))) return undefined;
+    return text.slice(table.span.start, Math.min(table.span.end, end)).trim().replaceAll("\r\n", "\n").split("\n");
+  } catch (error) {
+    if (error instanceof TomlStructureError) return undefined;
+    throw error;
+  }
+}
+
 export function recoverManagedOperatorBinding(
   name: string,
   config: string,
@@ -86,12 +122,12 @@ export function recoverManagedOperatorBinding(
   markers: { start: string; end: string },
 ): McpProjection | undefined {
   if (name !== "n8n") return undefined;
-  const range = mcpTableRange(config, name);
-  const managedStart = config.indexOf(markers.start);
-  const managedEnd = config.indexOf(markers.end);
-  if (!range || managedStart < 0 || managedEnd <= managedStart
-      || range.start <= managedStart || range.start >= managedEnd) return undefined;
-  const lines = range.text.trim().replaceAll("\r\n", "\n").split("\n");
+  const lines = managedTableLines(name, config, markers);
+  return lines && recoverOperatorBinding(lines, target);
+}
+
+function recoverOperatorBinding(lines: string[], target: OperatorBindingTarget): McpProjection | undefined {
+  const name = "n8n";
   if (lines.length !== 8 || lines[0] !== `[mcp_servers.${name}]`
       || lines[1] !== "enabled = true" || lines[2] !== "required = false"
       || lines[6] !== "startup_timeout_sec = 30.0" || lines[7] !== "tool_timeout_sec = 60.0") {
@@ -133,12 +169,8 @@ export function recoverManagedMcpProjection(
   target: ManagedRecoveryTarget,
   markers: { start: string; end: string },
 ): McpProjection | undefined {
-  const range = mcpTableRange(config, name);
-  const managedStart = config.indexOf(markers.start);
-  const managedEnd = config.indexOf(markers.end);
-  if (range && managedStart >= 0 && managedEnd > managedStart
-      && range.start > managedStart && range.start < managedEnd) {
-    const lines = range.text.trim().replaceAll("\r\n", "\n").split("\n");
+  const lines = managedTableLines(name, config, markers);
+  if (lines) {
     // Accept the exact pre-OP-1167 default as well as the current optional form.
     const command = lines[3]?.startsWith("command = ")
       ? jsonString(lines[3].slice("command = ".length)) : undefined;
@@ -181,6 +213,7 @@ export function recoverManagedMcpProjection(
         return undefined;
       }
     }
+    if (name === "n8n") return recoverOperatorBinding(lines, target);
   }
-  return recoverManagedOperatorBinding(name, config, target, markers);
+  return undefined;
 }
