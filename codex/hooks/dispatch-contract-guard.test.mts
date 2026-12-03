@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -57,7 +58,10 @@ function spawnDispatch(input: Record<string, unknown>, tool = "spawn_agent") {
   return { tool_name: tool, tool_input: { task_name: "t", message: `revision: kherep@${SHA}\ndecided: none\ntest-route: Node fixture :: node fixture.test.mts :: report.txt\nroute-source: page KB-EXAMPLE`, ...input } };
 }
 
-function runGuard(stdin: string, advisorFiles?: Record<string, string>, trustedOutputs = false, adapted = false): string {
+function runGuard(
+  stdin: string, advisorFiles?: Record<string, string>, trustedOutputs = false, adapted = false,
+  editReceipt?: (receipt: { outputs: { target: string }[] }) => void,
+): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-guard-cli-"));
   try {
     const hookDir = path.join(root, "hooks", "kherep-maestro");
@@ -79,8 +83,17 @@ function runGuard(stdin: string, advisorFiles?: Record<string, string>, trustedO
     if (installed) {
       const orchestra = path.join(root, "orchestra");
       fs.mkdirSync(orchestra);
-      fs.writeFileSync(path.join(orchestra, "model-selection-anchor.json"), installed.anchorText!);
-      fs.writeFileSync(path.join(orchestra, "model-selection-receipt.json"), installed.receiptText!);
+      let anchor = installed.anchorText!, receipt = installed.receiptText!;
+      if (editReceipt) {
+        const parsedReceipt = JSON.parse(receipt);
+        const parsedAnchor = JSON.parse(anchor);
+        editReceipt(parsedReceipt);
+        receipt = JSON.stringify(parsedReceipt);
+        parsedAnchor.receipt.sha256 = createHash("sha256").update(receipt).digest("hex");
+        anchor = JSON.stringify(parsedAnchor);
+      }
+      fs.writeFileSync(path.join(orchestra, "model-selection-anchor.json"), anchor);
+      fs.writeFileSync(path.join(orchestra, "model-selection-receipt.json"), receipt);
     }
     if (advisorFiles) {
       const agents = path.join(root, "agents");
@@ -562,4 +575,31 @@ test("installed advisor dispatch refuses missing, changed or wrong-family native
   const alteredInstructions = toml.replace('developer_instructions = "', 'developer_instructions = "Altered ');
   assert.notEqual(alteredInstructions, toml);
   assert.match(denied(runGuard(call, { [name]: alteredInstructions }, true)), /installed advisor/i);
+});
+
+test("an anchored selection receipt with duplicate advisor rows cannot authorize dispatch", () => {
+  const name = "blocker-advisor-terra";
+  const source = fs.readFileSync(path.join(REPO, "codex", "agents", name + ".md"), "utf8");
+  const toml = renderAgent(name, source, { ...POLICY.agentDefaults.get(name)!, sandbox: "read-only" });
+  const input = JSON.stringify(advisorCall({ agent_type: name, fork_context: false }, "gpt-6-luna"));
+  const output = runGuard(input, { [name]: toml }, true, false, receipt => {
+    const row = receipt.outputs.find(candidate => candidate.target === `agents/${name}.toml`);
+    assert.ok(row);
+    receipt.outputs.push({ ...row });
+  });
+  const reason = "Installed advisor identity or model pair could not be verified.";
+  assert.deepEqual(JSON.parse(output), {
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+    systemMessage: reason,
+  });
+});
+
+test("a manifest agent's declared pair must match the installed generation even when both efforts are supported", () => {
+  const snapshot = v2Snapshot();
+  const entry = snapshot.agents["blocker-advisor-terra"];
+  const attested = dispatchPolicy(snapshot);
+  const alternatives = [...attested.supportedModels.get(String(entry.model))!].filter(effort => effort !== entry.reasoning);
+  assert.ok(alternatives.length);
+  entry.reasoning = alternatives[0];
+  assert.throws(() => dispatchPolicy(snapshot), /Agent blocker-advisor-terra differs from the installed defaults snapshot/);
 });
