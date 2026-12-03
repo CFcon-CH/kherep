@@ -6,6 +6,7 @@ import test from "node:test";
 import { THREAD } from "./codex-fixture.mts";
 import { codexFiles, type CodexDeps, type SignalScope } from "./codex-process.mts";
 import { codexReapsIdle } from "./codex-reap.mts";
+import { stopCodex } from "./codex-runner.mts";
 import type { ProcessRelation } from "./codex-stop.mts";
 import { watchCodexTasks } from "./codex-watch.mts";
 import { held } from "./process-start.mts";
@@ -181,4 +182,167 @@ test("T5 a deadline stop whose read timed out while a captured child still runs 
   assert.deepEqual(proc.signals, [[ROOT, "SIGTERM", "group"]]);
   assert.equal(lines.length, 1);
   assert.match(lines[0], /could not stop task .*ETIMEDOUT; the root is no longer the recorded process, so nothing was forced$/);
+});
+
+const deadlineReason = "max runtime reached";
+const operatorReason = "stopped by the operator";
+
+function writeCompletedExit(node: Node): void {
+  const files = codexFiles(node.paths, taskId(1));
+  fs.mkdirSync(files.dir, { recursive: true });
+  fs.writeFileSync(files.events, '{"type":"turn.completed"}\n');
+  fs.writeFileSync(files.exit, '{"code":0,"signal":null}');
+}
+
+for (const [stop, evidence] of [
+  ["deadline", "gone"], ["deadline", "reused"], ["deadline", "exit"],
+  ["operator", "reused"], ["operator", "exit"], ["owner", "exit"],
+] as const) {
+  test(`an unconfirmed ${stop} stop settles failed on later ${evidence} evidence (issue #1092)`, async (t) => {
+    const node = taskNode(t, { runtimes: ["codex"] });
+    const starts = new Map([[ROOT, "root-start"], [CHILD, "child-start"]]);
+    const proc = table(starts, [{ pid: CHILD, ppid: ROOT }], "after signal");
+    const record = pastDeadline(node, stop === "deadline" ? {} : { deadline: new Date(T0 + 60_000).toISOString() });
+    const deps = { ...node.deps(), codex: proc.codex };
+    const reason = stop === "deadline" ? deadlineReason : stop === "operator" ? operatorReason : "stopped by task owner";
+    if (stop === "owner") {
+      writeTask(node.paths, { ...record, taskControlRecoveryRunVersion: "measured-run" });
+    }
+    if (stop === "deadline") await watchCodexTasks(deps);
+    else await assert.rejects(stopCodex({ taskId: record.taskId }, deps, reason, true), /ETIMEDOUT/);
+    assert.equal(readTask(node.paths, record.taskId)?.state, "started");
+    assert.deepEqual(node.reports(), []);
+    assert.deepEqual(proc.signals, [[ROOT, "SIGTERM", "group"]]);
+
+    if (evidence === "exit") writeCompletedExit(node);
+    if (evidence === "reused") starts.set(ROOT, "replacement-start");
+    await watchCodexTasks(deps);
+    await watchCodexTasks(deps);
+    await codexReapsIdle();
+    const failure = `${reason}; process tree stop not confirmed`;
+    const settledRecord = readTask(node.paths, record.taskId)!;
+    assert.deepEqual([settledRecord.state, settledRecord.reason], ["failed", failure]);
+    assert.deepEqual(node.reports(), [{ taskId: record.taskId, state: "failed", reason: failure, sessionId: THREAD }]);
+    assert.deepEqual(proc.signals, [[ROOT, "SIGTERM", "group"]]);
+  });
+}
+
+test("an unconfirmed operator stop stays active through an unreadable root and can later be confirmed (issue #1092)", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"] });
+  const starts = new Map([[ROOT, "root-start"], [CHILD, "child-start"]]);
+  const proc = table(starts, [{ pid: CHILD, ppid: ROOT }]);
+  const record = pastDeadline(node);
+  let captureFails = true;
+  let unreadable = false;
+  const deps = { ...node.deps(), codex: { ...proc.codex,
+    processStart: (pid: number) => {
+      if (unreadable) throw new Error("identity read failed");
+      return proc.codex.processStart!(pid);
+    },
+    processRelations: () => {
+      if (captureFails) throw new Error("capture failed");
+      return proc.codex.processRelations!();
+    },
+  } };
+  await assert.rejects(stopCodex({ taskId: record.taskId }, deps, operatorReason), /capture failed/);
+  unreadable = true;
+  await watchCodexTasks(deps);
+  assert.equal(readTask(node.paths, record.taskId)?.state, "started");
+  assert.deepEqual(proc.signals, []);
+  assert.deepEqual(node.reports(), []);
+
+  unreadable = false;
+  captureFails = false;
+  await watchCodexTasks(deps);
+  await watchCodexTasks(deps);
+  assert.equal(readTask(node.paths, record.taskId)?.state, "stopped");
+  assert.deepEqual(proc.signals, [[ROOT, "SIGTERM", "group"], [CHILD, "SIGTERM", "process"]]);
+  assert.deepEqual(node.reports(), [{ taskId: record.taskId, state: "stopped", reason: operatorReason, sessionId: THREAD }]);
+});
+
+test("the watch lets an in-flight stop finish confirming its tree (issue #1092)", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"] });
+  const record = pastDeadline(node);
+  let running = true;
+  let watch: Promise<void> | undefined;
+  const deps = { ...node.deps(), codex: {
+    processStart: async () => { await watch; return running ? "root-start" : null; },
+    processRelations: () => [],
+    signal: () => {
+      running = false;
+      writeCompletedExit(node);
+      watch = watchCodexTasks(deps);
+    },
+  } };
+  await stopCodex({ taskId: record.taskId }, deps, operatorReason);
+  await watch;
+  assert.deepEqual(node.reports(), [{ taskId: record.taskId, state: "stopped", reason: operatorReason, sessionId: THREAD }]);
+});
+
+test("a retry that loses the live root before capture leaves the prior stop unconfirmed (issue #1092)", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"] });
+  const record = pastDeadline(node);
+  const signals: Sent[] = [];
+  let captureFails = true;
+  let rootSeen = false;
+  const deps = { ...node.deps(), codex: {
+    processStart: () => {
+      if (captureFails) return "root-start";
+      if (rootSeen) return "replacement-start";
+      rootSeen = true;
+      return "root-start";
+    },
+    processRelations: () => {
+      if (captureFails) throw new Error("capture failed");
+      assert.fail("must not list the replacement's tree");
+    },
+    signal: (...sent: Sent) => { signals.push(sent); },
+  } };
+  await watchCodexTasks(deps);
+  captureFails = false;
+  await watchCodexTasks(deps);
+  await watchCodexTasks(deps);
+  const reason = `${deadlineReason}; process tree stop not confirmed`;
+  assert.deepEqual(node.reports(), [{ taskId: record.taskId, state: "failed", reason, sessionId: THREAD }]);
+  assert.deepEqual(signals, []);
+});
+
+for (const changed of ["terminal", "replacement"] as const) {
+  test(`an awaited stop-recovery identity read preserves a ${changed} record (issue #1092)`, async (t) => {
+    const node = taskNode(t, { runtimes: ["codex"] });
+    const record = pastDeadline(node);
+    const deps = { ...node.deps(), codex: {
+      processStart: () => "root-start",
+      processRelations: () => { throw new Error("capture failed"); },
+    } };
+    await watchCodexTasks(deps);
+    let update: TaskRecord | undefined;
+    await watchCodexTasks({ ...deps, codex: { ...deps.codex, processStart: async () => {
+      await Promise.resolve();
+      const fresh = readTask(node.paths, record.taskId)!;
+      update = writeTask(node.paths, changed === "terminal" ? { ...fresh, state: "done" }
+        : { ...fresh, pid: ROOT + 1, pidStart: "new-run", deadline: new Date(T0 + 60_000).toISOString() });
+      return null;
+    } } });
+    assert.ok(update);
+    assert.deepEqual(readTask(node.paths, record.taskId), update);
+    assert.deepEqual(node.reports(), []);
+  });
+}
+
+test("an awaited read for one task leaves another task's newer terminal record alone (issue #1092)", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"] });
+  const first = pastDeadline(node, { taskId: taskId(0) });
+  const second = pastDeadline(node, { codexStopIntent: deadlineReason });
+  writeCompletedExit(node);
+  await watchCodexTasks({ ...node.deps(), codex: {
+    processStart: async () => {
+      await Promise.resolve();
+      writeTask(node.paths, { ...second, state: "stopped", reason: deadlineReason }, T0);
+      return "replacement-start";
+    },
+  } });
+  assert.equal(readTask(node.paths, first.taskId)?.state, "failed");
+  assert.equal(readTask(node.paths, second.taskId)?.state, "stopped");
+  assert.deepEqual(node.reports().map(({ taskId: reported }) => reported), [first.taskId]);
 });

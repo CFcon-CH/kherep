@@ -5,6 +5,7 @@ import { posixRelations, timedOut, windowsRelations } from "./process-relations.
 import { held } from "./process-start.mts";
 
 export { windowsRelations, type ProcessRelation } from "./process-relations.mts";
+export const STOP_NOT_CONFIRMED = "process tree stop not confirmed";
 
 export interface ProcessIdentity { pid: number; start: string }
 
@@ -17,11 +18,17 @@ export interface ProcessIdentity { pid: number; start: string }
 // run, and whatever holds the pid now owns the tree under it: nothing of that
 // tree is listed or read, and the result is empty, as for a pid without a process.
 export async function processTree(deps: CodexDeps, root: number, known: readonly ProcessIdentity[] = [],
-  recordedStart?: string): Promise<ProcessIdentity[]> {
-  if (deps.processTree) return deps.processTree(root);
+  recordedStart?: string, onLive?: () => void): Promise<ProcessIdentity[]> {
+  if (deps.processTree) {
+    if (!onLive) return deps.processTree(root);
+    const tree = await deps.processTree(root);
+    if (tree.some(({ pid, start }) => pid === root && (recordedStart === undefined || start === recordedStart))) onLive();
+    return tree;
+  }
   const platform = deps.platform ?? process.platform;
   const rootStart = await startTimeOf(deps, root);
   if (rootStart === null || (recordedStart !== undefined && rootStart !== recordedStart)) return [];
+  onLive?.();
   const relations = await (deps.processRelations?.() ?? (platform === "win32" ? windowsRelations() : posixRelations()));
   const descendants = new Set<number>([root]);
   let changed = true;
@@ -129,7 +136,8 @@ export async function stopIdentities(deps: CodexDeps, root: ProcessIdentity | nu
 
 // Capture the exact process tree and each pid's start identity, signal its OS
 // group/tree and each verified descendant, SIGTERM and then SIGKILL, and
-// return only after every captured identity ended. A failed read, or a tree
+// return only after every captured identity ended. A caller stopping a live run
+// requires a capture even if the root exits before the tree is read. A failed read, or a tree
 // that outlives SIGKILL, remains an error, so callers cannot report a guessed stop.
 // Issue #221: a ps or PowerShell helper that hit its time limit must not leave
 // the tree running. If the root is still the recorded process, its tree is
@@ -144,17 +152,27 @@ export async function stopIdentities(deps: CodexDeps, root: ProcessIdentity | nu
 // Issue #473: a root held at entry is signalled or forced only while that same
 // child is still held after the awaited read; one that ended, or a new child
 // holding its pid, meanwhile is not. Without a start time only a held root is stopped.
-export async function terminate(deps: CodexDeps, pid: number, pidStart: string | undefined): Promise<void> {
+export async function terminate(deps: CodexDeps, pid: number, pidStart: string | undefined,
+  options: { requireCapture?: boolean; onLive?: () => void } = {}): Promise<void> {
   const child = held.get(pid);
+  const { onLive, requireCapture } = options;
+  let observedLive = false;
+  const noteLive = onLive && (() => {
+    if (child !== undefined && held.get(pid) !== child) return;
+    onLive();
+    observedLive = true;
+  });
   const captured: { identities?: ProcessIdentity[] } = {};
   try {
-    await terminateTree(deps, pid, pidStart, child, captured);
+    const confirmed = await terminateTree(deps, pid, pidStart, child, captured, noteLive);
+    if (!confirmed && (requireCapture || observedLive)) throw new Error(STOP_NOT_CONFIRMED);
   } catch (error) {
     if (!timedOut(error)) throw error;
     let outcome: string;
     try {
       const recorded = pidStart === undefined ? child !== undefined : await startTimeOf(deps, pid) === pidStart;
       if (recorded && (child === undefined || held.get(pid) === child)) {
+        noteLive?.();
         sender(deps)(pid, "SIGKILL", "group");
         outcome = "its process tree was forced to stop, the stop is not confirmed";
       } else {
@@ -175,12 +193,12 @@ export async function terminate(deps: CodexDeps, pid: number, pidStart: string |
 }
 
 async function terminateTree(deps: CodexDeps, pid: number, pidStart: string | undefined,
-  child: ChildProcess | undefined, captured: { identities?: ProcessIdentity[] }): Promise<void> {
+  child: ChildProcess | undefined, captured: { identities?: ProcessIdentity[] }, onLive?: () => void): Promise<boolean> {
   if (pidStart === undefined && !child) throw new Error("process identity unknown");
   // Issue #544: a root this daemon holds is the run's process whatever its start
   // reads (process-start.mts); only an unheld root is compared with its recorded
   // start before the capture, and one that lost it arrives below with nothing captured.
-  const identities = await processTree(deps, pid, [], child ? undefined : pidStart);
+  const identities = await processTree(deps, pid, [], child ? undefined : pidStart, onLive);
   // Issue #473: without a start time, a start read after the held child ended or
   // was replaced is foreign; with one, the recorded start decides below. The
   // throw is left for a root that changed during the capture, after its first
@@ -188,9 +206,10 @@ async function terminateTree(deps: CodexDeps, pid: number, pidStart: string | un
   if (pidStart === undefined && child && held.get(pid) !== child) throw new Error("the held process ended during capture; nothing signalled");
   const root = identities.find((entry) => entry.pid === pid);
   if (!root || (pidStart !== undefined && root.start !== pidStart)) {
-    if (await allStopped(deps, identities)) return;
+    if (await allStopped(deps, identities)) return false;
     throw new Error("root process identity changed during capture while captured processes still run");
   }
   captured.identities = identities;
   await stopIdentities(deps, root, identities, child);
+  return true;
 }

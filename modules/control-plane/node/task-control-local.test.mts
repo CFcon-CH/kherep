@@ -97,6 +97,48 @@ test("remote stop rejects a stale run and exit-file shortcut without signalling"
   assert.equal(signals.length, before, "watch does not retry an ambiguous remote stop");
 });
 
+for (const change of ["exit", "replacement"] as const) {
+  test(`a remote stop does not confirm when ${change} appears during its live measurement (issue #1092)`, async (t) => {
+    const node = taskNode(t, { runtimes: ["codex"], ownTaskControl: true });
+    const task = writeTask(node.paths, record(node), T0);
+    const files = codexFiles(node.paths, TASK);
+    const replacement = { ...task, pid: task.pid! + 1, pidStart: "new-process-start" };
+    const signals: number[] = [];
+    let measured = false;
+    const result = await executeTaskControl(operation("stop", runVersionOf(task)!), {
+      nodeId: TARGET, paths: node.paths, now: () => T0, runner: { ...node.deps(), codex: {
+        processStart: (pid) => {
+          if (signals.length) return null;
+          if (measured) return pid === replacement.pid ? replacement.pidStart : task.pidStart!;
+          measured = true;
+          if (change === "exit") {
+            fs.mkdirSync(files.dir, { recursive: true });
+            fs.writeFileSync(files.events, '{"type":"turn.completed"}\n');
+            fs.writeFileSync(files.exit, '{"code":0,"signal":null}');
+          } else writeTask(node.paths, replacement, T0);
+          return task.pidStart!;
+        },
+        processRelations: () => [],
+        signal: (pid) => { signals.push(pid); },
+      } },
+    });
+    assert.equal(result.stopConfirmed, false);
+    if (change === "replacement") {
+      assert.equal(result.errorCode, "stale_run");
+      assert.deepEqual(readTask(node.paths, TASK), replacement);
+    } else assert.equal(readTask(node.paths, TASK)?.state, "running");
+    assert.deepEqual(signals, []);
+    assert.deepEqual(node.reports(), []);
+    if (change === "exit") {
+      await watchTasks(node.deps());
+      await watchTasks(node.deps());
+      const reason = "stopped by task owner; process tree stop not confirmed";
+      assert.deepEqual([readTask(node.paths, TASK)?.state, readTask(node.paths, TASK)?.reason], ["failed", reason]);
+      assert.deepEqual(node.reports(), [{ taskId: TASK, state: "failed", reason }]);
+    }
+  });
+}
+
 
 
 

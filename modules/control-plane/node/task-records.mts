@@ -14,6 +14,8 @@ import { messageIds, readJson, writeJsonAtomic, type InboxRecord } from "./inbox
 //   task-reports/<id>.json       task.report bodies the daemon sends, then removes
 //   task-requests/<requestId>.json  task.request bodies from `task new`, with their result
 
+export type CodexStopIntent = "max runtime reached" | "stopped by the operator" | "stopped by task owner";
+
 export interface TaskRecord {
   taskId: string; name: string; cwd: string; permissionMode: PermissionMode; state: TaskState;
   startedAt: string; deadline: string; updatedAt: string;
@@ -40,6 +42,8 @@ export interface TaskRecord {
   operatorStoppedAt?: string;
   // Exact run whose remote stop may require recovery; blocks automatic retry.
   taskControlRecoveryRunVersion?: string;
+  // The first live stop attempted for this Codex run, until a confirmed stop or a new run.
+  codexStopIntent?: CodexStopIntent;
   // Codex: the inbox messages a run started for peer messages carries
   // (codex-wake.mts); settled as delivered or retry when that run ends.
   offered?: string[];
