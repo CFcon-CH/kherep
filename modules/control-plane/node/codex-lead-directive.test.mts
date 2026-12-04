@@ -150,6 +150,17 @@ test("Lead reader accepts device zero with available positive inode identities",
   assert.ok(read());
 });
 
+test("an incomplete final rollout record refuses Lead evidence until the newline is present", t => {
+  const { file, read } = syntheticHome(t);
+  const complete = fs.readFileSync(file, "utf8");
+  const expected = read();
+  assert.ok(expected);
+  fs.writeFileSync(file, complete.slice(0, -1));
+  assert.equal(read(), null);
+  fs.appendFileSync(file, "\n");
+  assert.equal(read(), expected);
+});
+
 for (const scenario of [
   { days: 62, duplicate: false, allowed: true },
   { days: 62, duplicate: true, allowed: false },

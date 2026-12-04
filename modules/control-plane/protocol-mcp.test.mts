@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import {
-  CLAUDE_MCP_CAPABILITY, REMOTE_MCP_CAPABILITY, isMcpInboxRequestBody, isMcpIntentClaim,
+  CLAUDE_MCP_CAPABILITY, REMOTE_MCP_CAPABILITY, digestMcpArguments, isMcpInboxRequestBody, isMcpInboxResponseBody, isMcpIntentClaim,
   isMcpIntentRegistration, type McpIntentRegistration,
   isCodexActivityStamp, isCodexActivityRegistration,
   isMcpLeadConfirmRequest, isMcpLeadConfirmResponse,
@@ -77,6 +78,36 @@ test("MCP inbox requests default old frames to Codex and accept only known expli
   assert.equal(isMcpInboxRequestBody({ ...request, runtime: "codex" }), true);
   assert.equal(isMcpInboxRequestBody({ ...request, runtime: "claude-code" }), true);
   assert.equal(isMcpInboxRequestBody({ ...request, runtime: "other" }), false);
+});
+
+test("MCP argument digests canonicalize nested keys and preserve array order", async () => {
+  const first = { z: [true, { y: 2, a: null }], a: "synthetic" };
+  const reordered = { a: "synthetic", z: [true, { a: null, y: 2 }] };
+  const expected = createHash("sha256").update('{"a":"synthetic","z":[true,{"a":null,"y":2}]}').digest("base64url");
+  assert.equal(await digestMcpArguments(first), expected);
+  assert.equal(await digestMcpArguments(reordered), expected);
+  assert.notEqual(await digestMcpArguments({ ...first, z: [...first.z].reverse() }), expected);
+  for (const invalid of [NaN, Infinity, -Infinity]) {
+    await assert.rejects(digestMcpArguments({ nested: [invalid] }), /MCP arguments must contain finite numbers/);
+  }
+});
+
+test("MCP inbox request and response enforce the twenty-item cap", () => {
+  const request = { requestId: base.requestId, sessionId: base.sessionId, limit: 20 };
+  assert.equal(isMcpInboxRequestBody(request), true);
+  assert.equal(isMcpInboxRequestBody({ ...request, limit: 21 }), false);
+  assert.equal(isMcpInboxRequestBody({ ...request, reply: true }), false);
+  assert.equal(isMcpInboxRequestBody({ ...request, reply: true, messageId: base.requestId }), true);
+
+  const items = Array.from({ length: 21 }, (_, index) => ({
+    messageId: `30000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    from: { nodeId: "operator", session: "synthetic-operator" },
+    createdAt: "2026-12-01T12:00:00Z", text: "synthetic message", depth: 0,
+  }));
+  const response = { requestId: base.requestId, ok: true, items: items.slice(0, 20) };
+  assert.equal(isMcpInboxResponseBody(response), true);
+  assert.equal(isMcpInboxResponseBody({ ...response, items }), false);
+  assert.equal(isMcpInboxResponseBody({ ...response, items: [{ ...items[0], depth: -1 }] }), false);
 });
 
 

@@ -57,6 +57,19 @@ test("turn notifications are kept and counted once whether they arrive before or
   }
 });
 
+test("a synchronous helper spawn failure exits before any fork or retained admission", async t => {
+  let attempts = 0;
+  const r = await runFork(t, {}, {}, {
+    spawn: () => { attempts++; throw new Error("synthetic helper spawn failure"); },
+    killGroup: () => assert.fail("no process was started"),
+  });
+  assert.equal(attempts, 1);
+  assert.deepEqual(r.outcome, { state: "failed", from: "launching", reason: "helper-exit" });
+  assert.deepEqual([r.app.runs, r.running, r.logs], [[], [], []]);
+  assert.equal(r.unconfirmed(), 0);
+  assert.equal(serviceAdmissionsIdle(r.paths, testServiceOwner), true);
+});
+
 test("owner preflight: a different cwd, id or an ephemeral thread is cwd-mismatch, and no fork is requested", async (t) => {
   for (const ownerThread of [{ cwd: "/elsewhere" }, { id: FORK_ID }, { ephemeral: true }]) {
     const r = await runFork(t, { ownerThread });

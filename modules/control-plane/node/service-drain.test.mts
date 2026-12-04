@@ -264,3 +264,35 @@ test("describeServiceDrain distinguishes none, active and stale", (t) => {
   fs.writeFileSync(serviceDrainFile(paths), "not json", { mode: 0o600 });
   assert.equal(describeServiceDrain(paths, probe), "unknown");
 });
+
+test("an aborted admission wait preserves the drain and never starts the operation", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-service-abort-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = nodePaths(root);
+  const owner = { version: 1 as const, pid: 41, startedAt: "2026-10-14T10:00:00.000Z", owner: "synthetic" };
+  const probe: ServiceOwnerProbe = { current: () => owner, active: () => true };
+  const release = beginServiceDrain(paths, probe);
+  const drain = serviceDrainFile(paths);
+  const before = fs.readFileSync(drain, "utf8");
+  const operation = async () => assert.fail("the operation cannot start under the drain");
+  try {
+    const immediate = new AbortController();
+    const beforeEntry = new Error("synthetic pre-abort");
+    immediate.abort(beforeEntry);
+    await assert.rejects(waitForServiceAdmission(paths, operation, { probe, signal: immediate.signal }), error => error === beforeEntry);
+
+    const waiting = new AbortController();
+    const duringWait = new Error("synthetic abort during wait");
+    const register = waiting.signal.addEventListener.bind(waiting.signal);
+    const listener = t.mock.method(waiting.signal, "addEventListener", (...args: Parameters<typeof register>) => {
+      register(...args);
+      waiting.abort(duringWait);
+    });
+    await assert.rejects(waitForServiceAdmission(paths, operation, { probe, signal: waiting.signal, intervalMs: 10_000 }),
+      error => error === duringWait);
+    assert.equal(listener.mock.callCount(), 1);
+    assert.equal(fs.readFileSync(drain, "utf8"), before);
+    assert.equal(fs.existsSync(path.join(paths.dir, "service", "admissions")), false);
+  } finally { release(); }
+  assert.equal(fs.existsSync(drain), false);
+});
