@@ -23,11 +23,8 @@
  *     gate obs-handback-gate.mts refuses the first malformed handback of an
  *     agent id before it runs; this hook judges what is delivered.
  *   - no visible message: a notice, nothing recorded.
- *   - issue #731 PR-B: a valid wrote report is joined with the brief the
- *     dispatch guard recorded for session_id (lib/obs-handback-state.mts
- *     recordPromotion): a page filed evidence-assumed for a measured finding is
- *     written to <session_id>.promote for the parent Stop hook; labels that
- *     cannot be read against a measured brief are a notice naming the page ids.
+ *   - a valid wrote report stages only normalized page metadata against the
+ *     child ID. The parent Stop hook joins it with that child's bound brief.
  *   - any error: a one-line systemMessage, exit 0.
  *
  * It never prints a decision and never exits 2. The relative order of this hook
@@ -43,8 +40,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { claimJoin, FAILED_MESSAGE, homeOf, joinKey, recordDelivered, recordPromotion, stillMalformed, validId } from "./lib/obs-handback-state.mts";
-import { claudeIds, claudePages } from "./lib/obs-promotion-policy.mts";
+import { FAILED_MESSAGE, homeOf, recordDelivered, stillMalformed, validId } from "./lib/obs-handback-state.mts";
+import { stageRunResult } from "./lib/obs-run-binding.mts";
 import { checkObsResult } from "./lib/obs-result-policy.mts";
 
 export type HookOutput = { systemMessage: string };
@@ -63,12 +60,12 @@ export function decide(value: unknown, home: string): HookOutput | null {
   if (typeof message !== "string" || !message.trim()) return { systemMessage: NOT_VISIBLE_HANDBACK };
   const check = checkObsResult(message);
   const id = validId(payload.agent_id);
+  const warning = "status" in check && check.status === "wrote"
+    ? stageRunResult(home, payload.session_id, id, message, payload.tool_use_id) : null;
+  // A SubagentStop that sees this verdict can leave the already staged report to the parent Stop.
   if (id) recordDelivered(home, id, "status" in check ? check.status : `malformed ${check.problem}`, payload.tool_use_id);
   if ("problem" in check) return { systemMessage: stillMalformed(check.problem) };
   if (check.status === "failed") return { systemMessage: FAILED_MESSAGE };
-  // Issue #731 PR-B. The join of a wrote report with its brief, written once per handback; a warning only.
-  const warning = check.status === "wrote" ? recordPromotion(home, payload.session_id, claudeIds(message), claudePages(message),
-    () => claimJoin(home, id, joinKey(payload.tool_use_id, message))) : null;
   return warning ? { systemMessage: warning } : null;
 }
 

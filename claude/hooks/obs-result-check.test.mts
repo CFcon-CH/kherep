@@ -137,7 +137,7 @@ test("a valid failed result warns the operator without blocking", () => {
 });
 
 test("the transcript is the fallback when the payload carries no message", () => {
-  silent(run({ agent_transcript_path: transcript("OBS-RESULT: wrote 1 5\n5 Title") }));
+  silent(run({ agent_id: "fallback-agent", agent_transcript_path: transcript("OBS-RESULT: wrote 1 5\n5 finding=1 evidence=assumed Title") }));
   silent(run({ last_assistant_message: "  ", agent_transcript_path: transcript("OBS-RESULT: empty none") }));
   const blocked = run({ agent_transcript_path: transcript("OBS-RESULT: wrote 2 5") });
   assert.deepEqual(blocked.output, { decision: "block", reason: OBS_RESULT_REASON });

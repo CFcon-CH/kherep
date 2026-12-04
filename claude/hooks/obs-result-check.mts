@@ -35,14 +35,12 @@
  *     the continuation a systemMessage only, no visible result a systemMessage.
  *     The message comes from last_assistant_message, else from the last
  *     assistant text of agent_transcript_path.
- *   - issue #731 PR-B: in the transcript and final-message branches a valid
- *     wrote report is joined with the brief recorded for session_id
- *     (lib/obs-handback-state.mts recordPromotion), as the recorder does; a
- *     label that cannot be read against a measured brief adds a notice.
+ *   - a confirmed handback or a final wrote report stages normalized page
+ *     metadata. The parent Stop joins only the brief bound to this child.
  *   - any error: a one-line systemMessage, exit 0.
  *
  * Without a valid agent_id there is no record, no wait and no per-agent state
- * write; the session-keyed promotion join above does not need one.
+ * write or promotion join.
  * With one, the hook clears the record, prunes state older than 24 h and writes
  * <agent_id>.stop, the fixed-key trace of the host measurement, after the
  * decision. Known limits: when the recorder lands after this hook's transcript
@@ -60,10 +58,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
-  claimJoin, clearDelivered, type Delivered, type DeliveredRead, FAILED_MESSAGE, homeOf, joinKey, OBS_RESULT_FORMAT, PREFIX, prune,
-  readDelivered, recordPromotion, stillMalformed, type StopTrace, validId, writeStopTrace,
+  clearDelivered, type Delivered, type DeliveredRead, FAILED_MESSAGE, homeOf, OBS_RESULT_FORMAT, PREFIX, prune,
+  readDelivered, stillMalformed, type StopTrace, validId, writeStopTrace,
 } from "./lib/obs-handback-state.mts";
-import { claudeIds, claudePages } from "./lib/obs-promotion-policy.mts";
+import { stageRunResult } from "./lib/obs-run-binding.mts";
 import { checkObsResult } from "./lib/obs-result-policy.mts";
 import { type Handback, lastAssistantText, lastHandback, readTranscript, type TranscriptEntry } from "./lib/turn-substance.mts";
 
@@ -99,10 +97,7 @@ const UNCONFIRMED = " (delivery not confirmed)";
 const isRecord = (state: DeliveredRead): state is Delivered => state !== null && state !== "unreadable";
 const TRANSCRIPT: Record<Handback["result"], StopTrace["transcript"]> = { ok: "delivered", error: "refused", unknown: "unknown" };
 
-// Issue #731 PR-B. A wrote report this hook judges itself is joined with the
-// brief here; one the recorder judged (branch "state") was joined there. Each
-// result is joined once per agent id and join key (claimJoin, joinKey), so a
-// resumed agent's earlier handback or a repeated final message is never joined again.
+// A report already recorded through PostToolUse is staged by the recorder.
 type Join = (text: string, toolUseId?: string | null) => string | null;
 
 // A warning of the join after an existing notice, or alone.
@@ -133,7 +128,7 @@ function handbackMessage(handback: Handback, join: Join): HookOutput | null {
   if ("problem" in check) return { systemMessage: stillMalformed(check.problem) + suffix };
   if (check.status === "failed") return { systemMessage: FAILED_MESSAGE + suffix };
   const output = suffix ? { systemMessage: NOT_CONFIRMED } : null;
-  return check.status === "wrote" ? withWarning(output, join(handback.message, handback.id)) : output;
+  return check.status === "wrote" && handback.result === "ok" ? withWarning(output, join(handback.message, handback.id)) : output;
 }
 
 async function waitForRecord(home: string, id: string, waitMs: number): Promise<{ state: DeliveredRead; waited: number }> {
@@ -172,7 +167,7 @@ export async function decide(value: unknown, { home, waitMs = WAIT_MS }: DecideO
   }
 
   const join: Join = (text, toolUseId) =>
-    recordPromotion(home, payload.session_id, claudeIds(text), claudePages(text), () => claimJoin(home, id, joinKey(toolUseId, text)));
+    stageRunResult(home, payload.session_id, id, text, toolUseId);
   let branch: string;
   let output: HookOutput | null;
   if (isRecord(state)) [branch, output] = ["state", null];

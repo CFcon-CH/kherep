@@ -12,7 +12,7 @@
 // Issue #571. <agent_id>.refused: one line `refused\t<tool_use_id or ->`,
 // created once, exclusively, by the PreToolUse gate obs-handback-gate.mts when
 // it refuses that id's first malformed handback, or (issue #950) its first
-// `wrote` handback whose page lines a measured brief cannot read: one refusal
+// `wrote` handback without required page metadata: one refusal
 // per id in total. It is retained: prune skips it, and no hook removes it,
 // because no event marks an agent id as never to
 // be resumed again. Deleting it is an operator action and re-arms the gate.
@@ -63,25 +63,25 @@ export const OBS_RESULT_FORMAT = [
 export const GATE_PREFIX = "Kherep obs-handback-gate:";
 const REFUSED_ONCE = "This refusal happens once; the next handback is delivered as sent and checked by the recorder.";
 
-// Issue #950. The page line format of claude-obs.md (Result), for a session with a `measured:` brief.
+// The page line format of claude-obs.md (Result).
 export const PAGE_LINE_FORMAT = [
   "after the status line one line per written page, exactly `<id> finding=<n|-> evidence=<confirmed|assumed|refuted|superseded> <title>`,",
   "`<n>` the 1-based position of the brief finding the page files, never above the number of findings in the brief,",
   "`-` when it files none, and the label the page actually carries.",
 ].join(" ");
 
-// withPages: a `measured:` brief is recorded for the session, so the one refusal also states the page line format.
+// withPages also states the page line format in the only refusal.
 export const refusedReason = (problem: string, withPages = false): string => [
   `${GATE_PREFIX} OBS-RESULT check (ROUTING.md, Session observations): the first non-empty line of your SubagentHandback message is not exactly one valid status line (${problem}).`,
   "Send the handback again with exactly one OBS-RESULT line as its first line, restated from what you actually did:",
   OBS_RESULT_FORMAT,
-  ...(withPages ? [`A \`measured:\` brief is recorded for this session: ${PAGE_LINE_FORMAT}`] : []),
+  ...(withPages ? [`For a \`wrote\` report: ${PAGE_LINE_FORMAT}`] : []),
   REFUSED_ONCE,
 ].join(" ");
 
 // Issue #950. A valid `wrote` status line whose page lines the promotion join cannot read.
 export const pageLinesReason = (): string => [
-  `${GATE_PREFIX} page line check (claude-obs, Result): a \`measured:\` brief is recorded for this session and not every page id of your \`OBS-RESULT: wrote\` line has a page line in the required form.`,
+  `${GATE_PREFIX} page line check (claude-obs, Result): not every page id of your \`OBS-RESULT: wrote\` line has a page line in the required form.`,
   `Send the handback again with the same status line and the same page list: ${PAGE_LINE_FORMAT}`,
   "Create no further pages.",
   REFUSED_ONCE,
@@ -93,6 +93,10 @@ export function homeOf(invoked: string): string {
 
 export function validId(value: unknown): string | null {
   return typeof value === "string" && AGENT_ID.test(value) ? value : null;
+}
+
+export function validToolUseId(value: unknown): string | null {
+  return typeof value === "string" && TOOL_USE_ID.test(value) ? value : null;
 }
 
 export function stateDir(home: string): string {
@@ -180,7 +184,8 @@ export function prune(home: string, maxAgeMs = DAY_MS): void {
   }
 }
 
-// Issue #731 PR-B. Session-keyed state of the promotion join. <session_id>.brief:
+// Session-keyed promotion state used by Codex and by Claude to read older pending queues.
+// <session_id>.brief:
 // the one formatBrief line (integers only) the dispatch guard writes after it
 // allowed an observation dispatch. <session_id>.promote.<pid>.<hex>: one line of
 // comma-separated numeric page ids, one file per join, written through a .tmp
@@ -307,15 +312,15 @@ export function recordPromotion(home: string, sessionId: unknown, ids: readonly 
 // session, or null. A successful rename to this process's .claim file is
 // ownership, so each written file is delivered at most once; the claimed copies
 // are read, their ids de-duplicated and sorted, and removed. Never throws.
-export function pendingPromotion(home: string, sessionId: unknown): string | null {
+export function pendingPromotionIds(home: string, sessionId: unknown): string[] {
   const id = validSession(sessionId);
-  if (!id) return null;
+  if (!id) return [];
   const dir = stateDir(home);
   let names: string[];
   try {
     names = fs.readdirSync(dir);
   } catch {
-    return null; // no state directory: nothing pending
+    return []; // no state directory: nothing pending
   }
   const pending = new RegExp(`^${id}\\.promote(?:\\.\\d+\\.[0-9a-f]+)?$`);
   const ids = new Set<string>();
@@ -329,7 +334,15 @@ export function pendingPromotion(home: string, sessionId: unknown): string | nul
     for (const page of readIds(claim)) ids.add(page);
     try { fs.unlinkSync(claim); } catch { /* not a file; prune leaves it to the operator */ }
   }
-  return ids.size ? promotionReason([...ids].sort(byNumber)) : null;
+  return [...ids];
+}
+
+export function combinedPromotion(ids: readonly string[]): string | null {
+  return ids.length ? promotionReason([...new Set(ids)].sort(byNumber)) : null;
+}
+
+export function pendingPromotion(home: string, sessionId: unknown): string | null {
+  return combinedPromotion(pendingPromotionIds(home, sessionId));
 }
 
 export function writeStopTrace(home: string, id: string, trace: StopTrace): void {

@@ -55,7 +55,8 @@ import {
   type TranscriptEntry,
 } from "./lib/turn-substance.mts";
 import { dispatchModelFor, loadModelPolicy, type ResolvedPolicy } from "./lib/model-policy.mts";
-import { homeOf, pendingPromotion } from "./lib/obs-handback-state.mts";
+import { combinedPromotion, homeOf, pendingPromotionIds, validSession } from "./lib/obs-handback-state.mts";
+import { consumeRuns } from "./lib/obs-run-binding.mts";
 import { isKherepScope, type EnvLike } from "./lib/workspace-scope.mts";
 
 export interface StopPayload {
@@ -143,13 +144,15 @@ export function decision(value: unknown, env: EnvLike = process.env): Continuati
   return { decision: "block", reason: OBSERVATION_REASON };
 }
 
-// Issue #731 PR-B. The promotion pending for this session, consumed: the
-// result side wrote <session_id>.promote for a page filed evidence-assumed for a
-// measured finding. Not gated on stop_hook_active: the file is claimed by rename before
-// the reason is emitted, so it continues the turn at most once.
-export function promotion(value: unknown, home: string): string | null {
+// Each native run and any queued pre-upgrade promotion are claimed before output,
+// including on a continuation. A run missing a record stays pending for a later Stop.
+export function promotion(value: unknown, home: string, warnings: string[] = []): string | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return pendingPromotion(home, (value as StopPayload).session_id);
+  const session = validSession((value as StopPayload).session_id);
+  if (!session) return null;
+  const runs = consumeRuns(home, session);
+  warnings.push(...runs.warnings);
+  return combinedPromotion([...runs.hits, ...pendingPromotionIds(home, session)]);
 }
 
 // One block: the observation reason, if any, then the promotion reason.
@@ -192,9 +195,9 @@ async function main(): Promise<void> {
     const payload: unknown = JSON.parse((await (await import("./lib/stdin-reader.mts")).readStdinBytes({ maxBytes: null })).toString("utf8"));
     const result = decision(payload);
     const warning = strayWarning(payload);
-    // Issue #731 PR-B: the promotion is claimed last, right before the write.
-    const merged = withPromotion(result, promotion(payload, homeOf(process.argv[1] as string)));
-    const output = warning ? { ...merged, systemMessage: warning } : merged;
+    const warnings = warning ? [warning] : [];
+    const merged = withPromotion(result, promotion(payload, homeOf(process.argv[1] as string), warnings));
+    const output = warnings.length ? { ...merged, systemMessage: warnings.join("\n") } : merged;
     if (output) process.stdout.write(JSON.stringify(output));
   } catch {
     // Fail open: a hook that cannot decide says nothing and lets the turn end.
