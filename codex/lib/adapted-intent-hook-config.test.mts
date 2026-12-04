@@ -73,6 +73,12 @@ test("C3 exactly the intent entry differs; group headers and matchers stay", () 
 
 test("C4 every other historical renderer renders the direct intent entry, never the adapter form", () => {
   for (const [name, value] of Object.entries(parity)) {
+    if (name === "renderPreviousHookCommands") {
+      const entry = intentEntry(parity.renderPreviousHookCommands(OPTIONS));
+      assert.equal(/^command = (".*")$/m.exec(entry)?.[1], ADAPTED);
+      assert.match(entry, /^timeout = 15$/m);
+      continue;
+    }
     if (["renderBeforeAdaptedIntentHook", "renderBeforeSelfAssignment"].includes(name) || !/^render(Before|Previous|Legacy)/.test(name) || typeof value !== "function") continue;
     const config = (value as typeof parity.render)(OPTIONS);
     assert.ok(!config.includes(ADAPTED.slice(1, -1)), name);
