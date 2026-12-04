@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import {
   isMessageId, isMessageText, MAX_MESSAGE_TEXT, OPERATOR_NODE_ID, type MessageAddress,
 } from "../protocol-messages.mts";
+import { BIONIC_ACTIVE_MS, BIONIC_SESSION_ENV, bionicSessionStatuses, deregisterBionicSession, heartbeatBionicSession, isBionicSessionId, readBionicSession, registerBionicSession } from "./bionic-sessions.mts";
 import type { NodePaths } from "./config.mts";
 import { getOutbox, getSent, writeOutbox, type OutboxRecord } from "./exchange.mts";
 import { getMessage, markAnswered } from "./inbox.mts";
@@ -61,7 +62,11 @@ export const MSG_USAGE = `usage:
   kherep-node msg inbox --message-id <incoming-UUID> --from <owner-UUID> --expect-node <sender-node-UUID> --expect-session <exact-sender-ref> --expect-target-session <exact-target-ref> --expect-reply-to <sent-root-UUID> --expect-text-sha256 <safe-text-SHA256>
   kherep-node msg status <messageId>
   kherep-node msg stop <taskId | sent messageId | owned requestId> [--expected-run-version <run version>] [--wait <seconds>]
-Without --from the session is named by ${SESSION_ENV} (Claude Code), ${CODEX_THREAD_ENV} (Codex) or ${KHEREP_SESSION_ENV} (the node's Codex runs). --from names the resolved current session, or the full id of a Codex session recorded by a Kherep hook within 12 hours. The recorded-session alternative must match any node task binding from ${KHEREP_SESSION_ENV}.`;
+  kherep-node msg bionic register
+  kherep-node msg bionic heartbeat [--id <session id>]
+  kherep-node msg bionic status [--id <session id>]
+  kherep-node msg bionic deregister [--id <session id>]
+Without --from the session is named by ${SESSION_ENV} (Claude Code), ${CODEX_THREAD_ENV} (Codex), ${KHEREP_SESSION_ENV} (the node's Codex runs) or ${BIONIC_SESSION_ENV} (a Bionic session registered with msg bionic register). --from names the resolved current session, or the full id of a Codex session recorded by a Kherep hook within 12 hours, or the full id of a Bionic session registered within 12 hours. The recorded-session alternative must match any node task binding from ${KHEREP_SESSION_ENV}.`;
 
 const FINAL_OK = ["accepted", "delivered", "replied"];
 const WAIT_POLL_MS = 250;
@@ -85,7 +90,7 @@ function fail(io: Io, message: string): number {
 
 export interface MsgArgs {
   positionals: string[];
-  values: { from?: string; to?: string; "reply-to"?: string; wait?: string; all?: boolean; receive?: boolean; ack?: string; new?: string; cwd?: string; directive?: string;
+  values: { from?: string; to?: string; "reply-to"?: string; wait?: string; all?: boolean; receive?: boolean; ack?: string; new?: string; cwd?: string; directive?: string; id?: string;
     "expected-run-version"?: string; "message-id"?: string; "expect-node"?: string; "expect-session"?: string;
     "expect-target-session"?: string; "expect-reply-to"?: string; "expect-text-sha256"?: string };
 }
@@ -94,7 +99,7 @@ export function parseMsgArgs(argv: string[]): MsgArgs {
   const parsed = parseArgs({
     args: argv, allowPositionals: true, tokens: true,
     options: { from: { type: "string" }, to: { type: "string" }, "reply-to": { type: "string" }, wait: { type: "string" }, all: { type: "boolean" }, receive: { type: "boolean" }, ack: { type: "string" },
-      new: { type: "string" }, cwd: { type: "string" }, directive: { type: "string" }, "expected-run-version": { type: "string" },
+      new: { type: "string" }, cwd: { type: "string" }, directive: { type: "string" }, id: { type: "string" }, "expected-run-version": { type: "string" },
       "message-id": { type: "string" }, "expect-node": { type: "string" }, "expect-session": { type: "string" },
       "expect-target-session": { type: "string" }, "expect-reply-to": { type: "string" }, "expect-text-sha256": { type: "string" } },
   });
@@ -128,6 +133,7 @@ export async function runMsgArgs({ positionals, values }: MsgArgs, context: MsgC
   if (positionalSelector || EXACT_INBOX_FLAGS.some(key => values[key] !== undefined)) return exactInbox(io, positionals, values);
   const [command, ...rest] = positionals;
   if (command === "sessions") return sessions(io, values.from);
+  if (command === "bionic") return bionic(io, rest, values);
   if (command === "send") return send(io, rest, values);
   if (command === "inbox") return inbox(io, values, rest);
   if (command === "status" && rest.length === 1) return status(io, rest[0]);
@@ -185,6 +191,11 @@ async function send(io: Io, rest: string[], values: MsgArgs["values"]): Promise<
   if (!isMessageText(text)) return fail(io, `message text must be 1 to ${MAX_MESSAGE_TEXT} characters`);
   const from = senderSession(io.paths, io.env, values.from, io.now(), io);
   if (!from.ok) return fail(io, from.error);
+  // ADAPTER-001: an active Bionic sender refreshes its record, so a session that
+  // keeps sending stays listed without a separate heartbeat. A failed refresh
+  // changes nothing: the send just went out with a fresh record.
+  const bionicMarker = io.env[BIONIC_SESSION_ENV];
+  if (bionicMarker && isBionicSessionId(bionicMarker)) heartbeatBionicSession(io.paths, bionicMarker, io.now());
   const wait = values.wait === undefined ? 0 : Number(values.wait);
   if (!Number.isFinite(wait) || wait < 0) return fail(io, `--wait needs a number of seconds, got "${values.wait}"`);
 
@@ -199,6 +210,53 @@ async function send(io: Io, rest: string[], values: MsgArgs["values"]): Promise<
   if (replyTo) markAnswered(io.paths.inbox, replyTo);
   io.out(record.messageId);
   return wait > 0 ? waitForAnswer(io, record.messageId, wait * 1000) : 0;
+}
+
+// ADAPTER-001: the Bionic session adapter. A Bionic session registers itself
+// with the node (register), refreshes its record while it is active (heartbeat,
+// and every msg send with the marker set), and leaves it again (deregister).
+// The record in bionic-sessions/ is the identity: msg send and msg inbox verify
+// KHEREP_BIONIC_SESSION_ID against it (msg-resolve.mts).
+async function bionic(io: Io, rest: string[], values: MsgArgs["values"]): Promise<number> {
+  const fail = (message: string): number => { io.err("kherep-node msg: " + message); return 1; };
+  const [command] = rest;
+  if (rest.length > 1) return fail(`msg bionic ${command ?? ""} takes no further arguments\n${MSG_USAGE}`);
+  const marker = io.env[BIONIC_SESSION_ENV];
+  const id = values.id ?? (marker && isBionicSessionId(marker) ? marker : undefined);
+  switch (command) {
+    case "register": {
+      const record = registerBionicSession(io.paths, io.now());
+      io.out(JSON.stringify({ sessionId: record.sessionId, name: record.name, registeredAt: record.registeredAt, lastSeen: record.lastSeen }));
+      io.out(`set ${BIONIC_SESSION_ENV}=${record.sessionId} inline on every kherep-node command of this session, never exported`);
+      return 0;
+    }
+    case "heartbeat": {
+      if (!id) return fail(`heartbeat needs --id <session id> or ${BIONIC_SESSION_ENV} set`);
+      if (!heartbeatBionicSession(io.paths, id, io.now())) return fail(`no registered Bionic session ${id} on this node; run msg bionic register`);
+      io.out(`ok: ${id}`);
+      return 0;
+    }
+    case "status": {
+      if (id) {
+        const record = readBionicSession(io.paths, id);
+        if (!record || record.sessionId !== id) return fail(`no registered Bionic session ${id} on this node; run msg bionic register`);
+        const live = Date.parse(record.lastSeen) <= io.now() + 5_000 && io.now() - Date.parse(record.lastSeen) <= BIONIC_ACTIVE_MS;
+        io.out(JSON.stringify({ ...record, live }));
+        return 0;
+      }
+      for (const status of bionicSessionStatuses(io.paths, io.now())) io.out(`${status.live ? "live" : "stale"}  ${status.sessionId}  seen ${status.lastSeen}`);
+      return 0;
+    }
+    case "deregister": {
+      if (!id) return fail(`deregister needs --id <session id> or ${BIONIC_SESSION_ENV} set`);
+      deregisterBionicSession(io.paths, id);
+      io.out(`ok: ${id} deregistered`);
+      return 0;
+    }
+    default:
+      io.err(MSG_USAGE);
+      return 2;
+  }
 }
 
 // Waits until the target node accepted or refused the message, or the Worker

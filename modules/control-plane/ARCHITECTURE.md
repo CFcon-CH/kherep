@@ -1282,26 +1282,31 @@ Deliveries are stored on the intake lane (see "Codex intake peer progress"), ind
 (issue #471). The runtime that runs the command decides first, then its own
 variable, in this order:
 
-1. Only `CODEX_THREAD_ID` (Codex sets it for its shell commands): Codex.
-2. Only `CLAUDE_CODE_SESSION_ID`: Claude Code. Other `CODEX_*` names are no marker.
-3. Neither, but `KHEREP_SESSION_ID`: a Codex run the node started.
-4. Both: the process is nested, and one process listing decides within 12
+1. Only `KHEREP_BIONIC_SESSION_ID` (a Bionic session sets it inline, never
+   exported): Bionic, verified against the record in
+   `bionic-sessions/<id>.json` (issue #1142; fail-closed, fresh while seen
+   within 12 hours). Combined with any other marker: `nested-undecided`.
+2. Only `CODEX_THREAD_ID` (Codex sets it for its shell commands): Codex.
+3. Only `CLAUDE_CODE_SESSION_ID`: Claude Code. Other `CODEX_*` names are no marker.
+4. Neither, but `KHEREP_SESSION_ID`: a Codex run the node started.
+5. Both: the process is nested, and one process listing decides within 12
    steps up (the executable, `ps comm`, on macOS and Linux; the command line on
    Windows). A `codex` program met first is Codex. The Claude Code process
    (`CLAUDE_PID`) met first is Claude only when a `codex` program sits above
    it; otherwise an unrecognised Codex (a renamed binary, an unreadable path)
    could sit below it. No listing, no valid `CLAUDE_PID`, a missing or
    unreadable process on the way, or no decision refuses with a fixed reason.
-5. Identity: Claude Code's id; for Codex the node's `KHEREP_SESSION_ID`, refused
+6. Identity: Claude Code's id; for Codex the node's `KHEREP_SESSION_ID`, refused
    when the task's known thread differs from `CODEX_THREAD_ID`, else
    `CODEX_THREAD_ID`, which must be a plain id.
-6. Nothing set: refused.
+7. Nothing set: refused.
 
 Every refusal exits 1 and writes nothing; no rule falls back to the other
 runtime's variable. `--from` must name that session or be the full id of a
-Codex session a hook recorded within 12 hours, with no other node-set session;
-when the runtime cannot be told, the hook-recorded id is the only identity
-`--from` can carry. A missing or older record, or a `KHEREP_SESSION_ID` task
+Codex session a hook recorded within 12 hours, with no other node-set session,
+or the full id of a Bionic session whose record in `bionic-sessions/` is fresh
+(issue #1142); when the runtime cannot be told, a hook-recorded id or a fresh
+Bionic record is the only identity `--from` can carry. A missing or older record, or a `KHEREP_SESSION_ID` task
 that records another thread, then keeps the command refused, even when
 `--from` repeats `CODEX_THREAD_ID` (issue #489). The fixed `NESTED_RUNTIME`
 reason states this condition for msg commands and names no assumed cause of

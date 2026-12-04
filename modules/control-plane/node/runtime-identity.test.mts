@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BAD_THREAD_ID, NESTED_RUNTIME, NO_SESSION, runtimeIdentity, TASK_THREAD_MISMATCH } from "./runtime-identity.mts";
+import { BAD_BIONIC_ID, BAD_THREAD_ID, NESTED_RUNTIME, NO_SESSION, runtimeIdentity, TASK_THREAD_MISMATCH } from "./runtime-identity.mts";
 import { CLAUDE_PID, claudeUnderCodex, codexUnderClaude, NESTED_ENV, table, THREAD } from "./runtime-fixture.mts";
 
 // Issue #471: the runtime of the calling process decides first, then its identity.
@@ -79,6 +79,40 @@ test("KHEREP_SESSION_ID alone is a node Codex run; with a matching or unknown ta
 test("a CODEX_THREAD_ID that cannot name a file is refused", () => {
   assert.deepEqual(runtimeIdentity({ CODEX_THREAD_ID: "../escape" }, { processTable: untouched }),
     { ok: false, code: "bad-thread-id", error: BAD_THREAD_ID });
+});
+
+// ADAPTER-001: the Bionic marker is Bionic's own marker, checked first, and the
+// registry record - not the variable - is the identity (msg-resolve.mts).
+const BIONIC_ID = "019a2b3c-4d5e-7f60-8123-456789abcdef";
+
+test("KHEREP_BIONIC_SESSION_ID alone is a Bionic session, without reading the process table (ADAPTER-001)", () => {
+  assert.deepEqual(runtimeIdentity({ KHEREP_BIONIC_SESSION_ID: BIONIC_ID }, { processTable: untouched }),
+    { ok: true, runtime: "bionic", id: BIONIC_ID, source: "KHEREP_BIONIC_SESSION_ID" });
+  // An empty marker is no marker: the fixed no-session reason names it.
+  assert.deepEqual(runtimeIdentity({ KHEREP_BIONIC_SESSION_ID: "" }, { processTable: untouched }),
+    { ok: false, code: "none", error: NO_SESSION });
+  assert.match(NO_SESSION, /KHEREP_BIONIC_SESSION_ID \(Bionic\) is set; a Codex session may pass --from/);
+});
+
+test("a Bionic marker with any other marker is an undecidable nesting and never falls back (ADAPTER-001)", () => {
+  const refused = { ok: false, code: "nested-undecided", error: NESTED_RUNTIME };
+  for (const other of [
+    { CLAUDE_CODE_SESSION_ID: "s-self" },
+    { CODEX_THREAD_ID: THREAD },
+    { KHEREP_SESSION_ID: "task-00000000" },
+    { CLAUDE_CODE_SESSION_ID: "s-self", CODEX_THREAD_ID: THREAD, KHEREP_SESSION_ID: "task-00000000" },
+  ]) {
+    // The Bionic branch decides before the ancestry walk, so no process table is read.
+    assert.deepEqual(runtimeIdentity({ KHEREP_BIONIC_SESSION_ID: BIONIC_ID, ...other }, { processTable: untouched }), refused, JSON.stringify(other));
+  }
+});
+
+test("a KHEREP_BIONIC_SESSION_ID that cannot name a file is refused (ADAPTER-001)", () => {
+  for (const id of ["../escape", "x".repeat(129), "a/b", "_leading", ".hidden"]) {
+    assert.deepEqual(runtimeIdentity({ KHEREP_BIONIC_SESSION_ID: id }, { processTable: untouched }),
+      { ok: false, code: "bad-bionic-id", error: BAD_BIONIC_ID }, id);
+  }
+  assert.match(BAD_BIONIC_ID, /KHEREP_BIONIC_SESSION_ID is not a plain session id; nothing was sent/);
 });
 
 test("the Windows program match recognises codex.exe in a quoted command line", () => {

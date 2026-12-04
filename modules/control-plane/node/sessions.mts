@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { isSessionInfo, type SessionInfo } from "../protocol.mts";
+import { listBionicSessions } from "./bionic-sessions.mts";
 import { listCodexSessions, listCodexTaskSessions } from "./codex-sessions.mts";
 import { attachCodexTitles, readCodexTitles, withCodexTitles } from "./codex-titles.mts";
 import type { NodePaths } from "./config.mts";
@@ -146,7 +147,9 @@ export async function listSessions(deps: SessionDeps = {}): Promise<SessionInfo[
   deps.signal?.throwIfAborted();
   const titles = deps.codexHome ? readCodexTitles(deps.codexHome) : undefined;
   const titled = titles ? withCodexTitles([...tasks, ...codex], titles) : [...tasks, ...codex];
-  const all = [...(claude && deps.paths ? withLabels(claude, listTasks(deps.paths)) : claude ?? []), ...titled];
+  // ADAPTER-001: the Bionic sessions registered through the msg CLI (bionic-sessions.mts).
+  const bionic = deps.paths ? listBionicSessions(deps.paths, now) : [];
+  const all = [...(claude && deps.paths ? withLabels(claude, listTasks(deps.paths)) : claude ?? []), ...titled, ...bionic];
   // Issue #389: what this listing could not see is no evidence that a session
   // ended: Claude without claude on PATH, any runtime at the cap.
   const unseen: string[] = [];

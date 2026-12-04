@@ -5,10 +5,11 @@ import path from "node:path";
 import test from "node:test";
 
 import type { DirectoryBody } from "../protocol-messages.mts";
+import { readBionicSession, registerBionicSession } from "./bionic-sessions.mts";
 import { CODEX_ACTIVE_MS, recordCodexSession } from "./codex-sessions.mts";
 import { nodePaths, writeConfig, type NodePaths } from "./config.mts";
 import { getOutbox, recordSent, writeDirectory, writeLocalSessions } from "./exchange.mts";
-import { getMessage, markDelivered, markOffered, storeMessage } from "./inbox.mts";
+import { getMessage, markDelivered, markOffered, storeMessage, writeJsonAtomic } from "./inbox.mts";
 import { writeTask } from "./task-records.mts";
 import { runMsg } from "./msg-cli.mts";
 import { NESTED_RUNTIME, resolveTarget } from "./msg-resolve.mts";
@@ -192,7 +193,7 @@ test("msg send writes an outbox record from this session's name and prints the m
   assert.deepEqual(await sender(["--from", "review"]), ["review", "s-self"]);
   const anonymous = await run(paths, ["send", "node-b/docs", "x"], {});
   assert.equal(anonymous.code, 1);
-  assert.match(anonymous.err, /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\) or KHEREP_SESSION_ID \(the node's Codex runs\) is set; a Codex session may pass --from/);
+  assert.match(anonymous.err, /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\), KHEREP_SESSION_ID \(the node's Codex runs\) or KHEREP_BIONIC_SESSION_ID \(Bionic\) is set; a Codex session may pass --from/);
   // Issue #200: --from is never taken as typed. Another name, with or without a session variable, is refused and nothing is written.
   for (const variables of [{}, ENV, { KHEREP_SESSION_ID: "s-self" }]) {
     const posed = await run(paths, ["send", "--from", "ops", "node-b/docs", "x"], variables);
@@ -350,6 +351,32 @@ test("msg send --from refuses a Codex sender that no recent hook record verifies
   assert.equal(getOutbox(paths, taskRun.out)?.fromSessionId, codex, "the thread id, not the task's name");
 });
 
+// ADAPTER-001: a Bionic session is a sender only while its registry record is
+// fresh; the record is the identity, the marker only names it (fail-closed).
+test("msg send from a Bionic session verifies the registry record, fresh and stale (ADAPTER-001)", async (t) => {
+  const paths = setup(t);
+  const id = registerBionicSession(paths, NOW).sessionId;
+  const sent = await run(paths, ["send", "node-b/docs", "hello"], { KHEREP_BIONIC_SESSION_ID: id });
+  assert.equal(sent.code, 0, sent.err);
+  // The Bionic sender resolves to its id: no local name exists for it.
+  assert.deepEqual([getOutbox(paths, sent.out)?.fromSession, getOutbox(paths, sent.out)?.fromSessionId], [id, id]);
+  // Heartbeat on use: the send refreshed the record.
+  assert.equal(readBionicSession(paths, id)?.lastSeen, new Date(NOW).toISOString());
+
+  // Stale: the record is no longer fresh, nothing is sent.
+  const stale = await run(paths, ["send", "node-b/docs", "hello"], { KHEREP_BIONIC_SESSION_ID: id }, NOW + 12 * 60 * 60_000 + 1);
+  assert.deepEqual([stale.code, stale.out], [1, ""]);
+  assert.match(stale.err, /names a Bionic session that this node does not have registered, or that is no longer fresh/);
+
+  // --from names a fresh Bionic session by its full id; stale is refused.
+  const byId = await run(paths, ["send", "--from", id, "node-b/docs", "hello"], {});
+  assert.equal(byId.code, 0, byId.err);
+  assert.deepEqual([getOutbox(paths, byId.out)?.fromSession, getOutbox(paths, byId.out)?.fromSessionId], [id, id]);
+  const byIdStale = await run(paths, ["send", "--from", id, "node-b/docs", "hello"], {}, NOW + 12 * 60 * 60_000 + 1);
+  assert.equal(byIdStale.code, 1);
+  assert.match(byIdStale.err, /is not a verified sender/);
+});
+
 test("msg sessions marks background tasks and the session --from names (issue #198)", async (t) => {
   const codex = "019a2b3c-4d5e-7f60-8123-456789abcdef";
   const paths = setup(t, { ...DIRECTORY, sessions: [...DIRECTORY.sessions,
@@ -375,7 +402,7 @@ test("msg sessions marks background tasks and the session --from names (issue #1
   assert.equal(unverified.code, 1);
   assert.match(unverified.err, /not a verified sender/);
   const anonymous = await run(paths, ["sessions"], {});
-  assert.match(anonymous.out, /none of CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or KHEREP_SESSION_ID names this session and no --from was given, so none is marked/);});
+  assert.match(anonymous.out, /none of CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, KHEREP_SESSION_ID or KHEREP_BIONIC_SESSION_ID names this session and no --from was given, so none is marked/);});
 
 test("msg sessions shows the last recorded hook event of this node's Codex sessions (issue #408)", async (t) => {
   const codex = "019a2b3c-4d5e-7f60-8123-456789abcdef";
@@ -515,4 +542,83 @@ test("msg send --from under an undecidable nesting needs a fresh hook record and
       assert.deepEqual(outbox(), before, label);
     }
   }
+});
+
+test("msg bionic register, heartbeat, status and deregister manage the record (ADAPTER-001)", async (t) => {
+  const paths = setup(t);
+  const registered = await run(paths, ["bionic", "register"], {});
+  assert.equal(registered.code, 0, registered.err);
+  const [first, second] = registered.out.split("\n");
+  const record = JSON.parse(first);
+  assert.equal(record.name, "bionic");
+  assert.match(record.sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.deepEqual([record.registeredAt, record.lastSeen], [new Date(NOW).toISOString(), new Date(NOW).toISOString()]);
+  assert.equal(second, `set KHEREP_BIONIC_SESSION_ID=${record.sessionId} inline on every kherep-node command of this session, never exported`);
+  const id = record.sessionId;
+
+  // A repeated registration reuses the fresh record: the address stays stable.
+  const again = JSON.parse((await run(paths, ["bionic", "register"], {})).out.split("\n")[0]);
+  assert.deepEqual([again.sessionId, again.registeredAt, again.lastSeen], [id, record.registeredAt, new Date(NOW).toISOString()]);
+
+  // heartbeat and deregister need an id.
+  const noId = await run(paths, ["bionic", "heartbeat"], {});
+  assert.equal(noId.code, 1);
+  assert.match(noId.err, /heartbeat needs --id <session id> or KHEREP_BIONIC_SESSION_ID set/);
+  const beat = await run(paths, ["bionic", "heartbeat", "--id", id], {});
+  assert.deepEqual([beat.code, beat.out], [0, `ok: ${id}`]);
+  const unknownBeat = await run(paths, ["bionic", "heartbeat", "--id", "00000000-0000-4000-8000-0000000000f9"], {});
+  assert.equal(unknownBeat.code, 1);
+  assert.match(unknownBeat.err, /no registered Bionic session/);
+
+  // The marker names the session; --id wins over the marker.
+  const beatByMarker = await run(paths, ["bionic", "heartbeat"], { KHEREP_BIONIC_SESSION_ID: id });
+  assert.deepEqual([beatByMarker.code, beatByMarker.out], [0, `ok: ${id}`]);
+  const beatIdOverMarker = await run(paths, ["bionic", "heartbeat", "--id", id], { KHEREP_BIONIC_SESSION_ID: "00000000-0000-4000-8000-0000000000f9" });
+  assert.deepEqual([beatIdOverMarker.code, beatIdOverMarker.out], [0, `ok: ${id}`], "--id wins over the marker");
+  // A marker that is not a session id names nothing: --id is still required.
+  const badMarker = await run(paths, ["bionic", "heartbeat"], { KHEREP_BIONIC_SESSION_ID: "../escape" });
+  assert.equal(badMarker.code, 1);
+  assert.match(badMarker.err, /heartbeat needs --id <session id> or KHEREP_BIONIC_SESSION_ID set/);
+
+  // status lists live and stale records, newest first.
+  const staleId = "00000000-0000-4000-8000-0000000000f8";
+  fs.mkdirSync(paths.bionicSessions, { recursive: true });
+  writeJsonAtomic(path.join(paths.bionicSessions, `${staleId}.json`),
+    { sessionId: staleId, runtime: "bionic", name: "bionic", registeredAt: new Date(NOW - 2 * 24 * 3600_000).toISOString(),
+      lastSeen: new Date(NOW - 13 * 3600_000).toISOString(), source: "adapter" });
+  const status = await run(paths, ["bionic", "status"], {});
+  assert.equal(status.code, 0, status.err);
+  assert.deepEqual(status.out.split("\n"),
+    [`live  ${id}  seen ${new Date(NOW).toISOString()}`, `stale  ${staleId}  seen ${new Date(NOW - 13 * 3600_000).toISOString()}`]);
+
+  // status --id shows one record with its liveness; an unknown id fails.
+  const one = JSON.parse((await run(paths, ["bionic", "status", "--id", id], {})).out);
+  assert.deepEqual(one, { sessionId: id, runtime: "bionic", name: "bionic", registeredAt: record.registeredAt,
+    lastSeen: new Date(NOW).toISOString(), source: "adapter", live: true });
+  const missing = await run(paths, ["bionic", "status", "--id", "00000000-0000-4000-8000-0000000000f9"], {});
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /no registered Bionic session/);
+
+  // deregister removes the record; a missing file is a no-op.
+  const gone = await run(paths, ["bionic", "deregister", "--id", id], {});
+  assert.deepEqual([gone.code, gone.out], [0, `ok: ${id} deregistered`]);
+  assert.equal(readBionicSession(paths, id), null);
+  assert.equal((await run(paths, ["bionic", "deregister", "--id", id], {})).code, 0);
+
+  // deregister without an id and without a marker fails; the marker alone is enough.
+  const noDereg = await run(paths, ["bionic", "deregister"], {});
+  assert.equal(noDereg.code, 1);
+  assert.match(noDereg.err, /deregister needs --id <session id> or KHEREP_BIONIC_SESSION_ID set/);
+  const rebeat = await run(paths, ["bionic", "heartbeat", "--id", id], {});
+  assert.equal(rebeat.code, 1, "the record is gone, the heartbeat fails");
+  const registeredAgain = JSON.parse((await run(paths, ["bionic", "register"], {})).out.split("\n")[0]);
+  const byMarker = await run(paths, ["bionic", "deregister"], { KHEREP_BIONIC_SESSION_ID: registeredAgain.sessionId });
+  assert.deepEqual([byMarker.code, byMarker.out], [0, `ok: ${registeredAgain.sessionId} deregistered`]);
+
+  // No subcommand, or a further argument, is refused.
+  assert.equal((await run(paths, ["bionic"], {})).code, 2);
+  assert.equal((await run(paths, ["bionic", "frobnicate"], {})).code, 2);
+  const extra = await run(paths, ["bionic", "register", "more"], {});
+  assert.equal(extra.code, 1);
+  assert.match(extra.err, /takes no further arguments/);
 });

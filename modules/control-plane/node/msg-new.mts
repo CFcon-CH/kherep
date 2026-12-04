@@ -6,6 +6,7 @@ import { isCodexSession } from "./codex-sessions.mts";
 import { readConfig, type NodePaths } from "./config.mts";
 import { cwdProblem, nodePathStyle } from "./cwd-guard.mts";
 import { resolveNode, senderSession, senderSessionId, sessionIdentity, type IdentityDeps, type Resolved } from "./msg-resolve.mts";
+import type { Runtime } from "./runtime-identity.mts";
 import { delegationBlocked } from "./task-cli.mts";
 import { readRequest, writeRequest } from "./task-records.mts";
 
@@ -31,7 +32,9 @@ export interface NewValues { new?: string; cwd?: string; directive?: string; fro
 
 // This session's runtime: Codex when --from names a recorded Codex session,
 // otherwise the runtime that runs this process (issue #471, sessionIdentity).
-export function ownRuntime(paths: NodePaths, env: NodeJS.ProcessEnv, from?: string, deps?: IdentityDeps): Resolved<TaskRuntime> {
+// ADAPTER-001: a Bionic Director may request tasks too; the label then reads
+// "intercom: bionic@<node>" while the task itself runs on claude or codex.
+export function ownRuntime(paths: NodePaths, env: NodeJS.ProcessEnv, from?: string, deps?: IdentityDeps): Resolved<Runtime> {
   if (from !== undefined && isCodexSession(paths, from)) return { ok: true, value: "codex" };
   const identity = sessionIdentity(paths, env, deps);
   return identity.ok ? { ok: true, value: identity.runtime } : { ok: false, error: identity.error };

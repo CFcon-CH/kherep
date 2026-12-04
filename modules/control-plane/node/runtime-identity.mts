@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
+import { BIONIC_SESSION_ENV, isBionicSessionId } from "./bionic-sessions.mts";
 import { isCodexSessionId } from "./codex-sessions.mts";
 import { windowsArgv } from "./headless-mode.mts";
 import { parsePsTable, parseWindowsTable, type ProcessTable } from "./launch-mode.mts";
@@ -21,6 +22,12 @@ import { parsePsTable, parseWindowsTable, type ProcessTable } from "./launch-mod
 //   other CODEX_* names (a Claude plugin sets CODEX_COMPANION_*) are no marker.
 // - KHEREP_SESSION_ID: the node sets it for the Codex runs it starts, without
 //   CLAUDE_CODE_SESSION_ID (codex-process.mts).
+// - KHEREP_BIONIC_SESSION_ID (ADAPTER-001): a Bionic session sets it inline per
+//   command, never exported, naming the session it registered through
+//   `kherep-node msg bionic register` (bionic-sessions.mts). It is Bionic's
+//   own marker, checked first; with any other marker present it is a nesting
+//   the process ancestry cannot order, so the answer is the fixed refusal.
+//   The registry record, not the variable, is the identity (msg-resolve.mts).
 // - CLAUDE_PID: Claude Code's own pid in its subprocesses; only the nested case
 //   reads it, and Claude wins there only below a recognised codex program.
 
@@ -30,11 +37,11 @@ export const NESTED_MAX_ANCESTORS = 12;
 // As launch-mode.mts lists processes.
 const LIST_TIMEOUT_MS = 10_000;
 
-export type Runtime = "claude" | "codex";
-export type IdentitySource = "CLAUDE_CODE_SESSION_ID" | "KHEREP_SESSION_ID" | "CODEX_THREAD_ID";
+export type Runtime = "claude" | "codex" | "bionic";
+export type IdentitySource = "CLAUDE_CODE_SESSION_ID" | "KHEREP_SESSION_ID" | "CODEX_THREAD_ID" | "KHEREP_BIONIC_SESSION_ID";
 export type RuntimeIdentity =
   | { ok: true; runtime: Runtime; id: string; source: IdentitySource }
-  | { ok: false; code: "none" | "nested-undecided" | "task-thread-mismatch" | "bad-thread-id"; error: string };
+  | { ok: false; code: "none" | "nested-undecided" | "task-thread-mismatch" | "bad-thread-id" | "bad-bionic-id"; error: string };
 
 export interface IdentityDeps {
   pid?: number;
@@ -45,8 +52,8 @@ export interface IdentityDeps {
   taskThreadOf?: (session: string) => string | undefined;
 }
 
-export const NO_SESSION = "cannot tell which session this is: none of CLAUDE_CODE_SESSION_ID (Claude Code), CODEX_THREAD_ID (Codex) "
-  + "or KHEREP_SESSION_ID (the node's Codex runs) is set; a Codex session may pass --from <its full session id>";
+export const NO_SESSION = "cannot tell which session this is: none of CLAUDE_CODE_SESSION_ID (Claude Code), CODEX_THREAD_ID (Codex), "
+  + "KHEREP_SESSION_ID (the node's Codex runs) or KHEREP_BIONIC_SESSION_ID (Bionic) is set; a Codex session may pass --from <its full session id>";
 export const NESTED_RUNTIME = "cannot tell which runtime runs this command: both a Claude Code session (CLAUDE_CODE_SESSION_ID) "
   + "and a Codex thread (CODEX_THREAD_ID) are in the environment and the available process ancestry does not establish their nesting. "
   + "For msg commands in this state, --from requires the full id of a Codex session a Kherep hook recorded within 12 hours; "
@@ -55,6 +62,7 @@ export const NESTED_RUNTIME = "cannot tell which runtime runs this command: both
 export const TASK_THREAD_MISMATCH = "KHEREP_SESSION_ID names a node task whose Codex thread is not this process's CODEX_THREAD_ID; "
   + "a Codex started inside a node task's shell is another session and cannot send as the task";
 export const BAD_THREAD_ID = "CODEX_THREAD_ID is not a plain session id; nothing was sent";
+export const BAD_BIONIC_ID = "KHEREP_BIONIC_SESSION_ID is not a plain session id; nothing was sent";
 
 // One process listing, read synchronously so that the callers stay synchronous;
 // null when it cannot be taken. On macOS and Linux the table holds each
@@ -118,9 +126,15 @@ function nearestRuntime(env: NodeJS.ProcessEnv, deps: IdentityDeps): Runtime | n
 }
 
 export function runtimeIdentity(env: NodeJS.ProcessEnv, deps: IdentityDeps = {}): RuntimeIdentity {
+  const bionicId = env[BIONIC_SESSION_ENV] || undefined;
   const claudeId = env.CLAUDE_CODE_SESSION_ID || undefined;
   const codexThread = env[CODEX_THREAD_ENV] || undefined;
   const nodeRun = env.KHEREP_SESSION_ID || undefined;
+  if (bionicId) {
+    if (claudeId || codexThread || nodeRun) return { ok: false, code: "nested-undecided", error: NESTED_RUNTIME };
+    if (!isBionicSessionId(bionicId)) return { ok: false, code: "bad-bionic-id", error: BAD_BIONIC_ID };
+    return { ok: true, runtime: "bionic", id: bionicId, source: "KHEREP_BIONIC_SESSION_ID" };
+  }
   if (!claudeId && !codexThread && !nodeRun) return { ok: false, code: "none", error: NO_SESSION };
   let runtime: Runtime | null = claudeId ? "claude" : "codex";
   if (claudeId && codexThread) runtime = nearestRuntime(env, deps);

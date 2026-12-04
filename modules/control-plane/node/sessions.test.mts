@@ -5,8 +5,10 @@ import path from "node:path";
 import test from "node:test";
 
 import { makeEnvelope, parseEnvelope, type SessionInfo } from "../protocol.mts";
+import { registerBionicSession } from "./bionic-sessions.mts";
 import { NodeClient } from "./client.mts";
 import { generateIdentity } from "./identity.mts";
+import { nodePaths } from "./config.mts";
 import { DEFAULT_POLICY } from "./policy.mts";
 import { unlistedRuntimes } from "./known-sessions.mts";
 import { CLAUDE_RUNTIME, claudeInvocation, execFileText, LIST_TIMEOUT_MS, listSessions, mapClaudeAgents, nativeClaude } from "./sessions.mts";
@@ -73,6 +75,22 @@ test("claude not on PATH contributes no sessions and runs nothing", async () => 
   let ran = false;
   assert.deepEqual(await listSessions({ findClaude: () => null, exec: async () => { ran = true; return "[]"; } }), []);
   assert.equal(ran, false);
+});
+
+test("registered Bionic sessions join the listing with paths, and without paths nothing Bionic appears (ADAPTER-001)", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-session-bionic-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = nodePaths(root);
+  const record = registerBionicSession(paths, STARTED);
+  // Without paths the Bionic records are not read at all.
+  assert.deepEqual(await listSessions({ findClaude: () => null, now: () => STARTED }), []);
+  const listed = await listSessions({ findClaude: () => null, paths, now: () => STARTED });
+  assert.deepEqual(listed, [{ sessionId: record.sessionId, runtime: "bionic", state: "reachable-probable", name: "bionic", kind: "bionic" }]);
+  // A record that has gone quiet beyond the active window is not listed; a later registration is.
+  const later = registerBionicSession(paths, STARTED + 13 * 60 * 60_000);
+  assert.notEqual(later.sessionId, record.sessionId, "the stale record is not reused");
+  const after = await listSessions({ findClaude: () => null, paths, now: () => STARTED + 13 * 60 * 60_000 });
+  assert.deepEqual(after, [{ sessionId: later.sessionId, runtime: "bionic", state: "reachable-probable", name: "bionic", kind: "bionic" }]);
 });
 
 test("a failing, timed out or non-JSON listing rejects instead of reporting no sessions", async () => {
