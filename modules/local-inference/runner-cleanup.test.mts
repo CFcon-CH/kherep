@@ -8,12 +8,12 @@ import { run, type Runtime } from "./runner.mts";
 test("artifact cleanup keeps its existing error precedence and ignores only ENOENT", async (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runner-cleanup-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = process.platform === "darwin" ? "mac" : "win";
   const runtime: Runtime = {
-    platform: "darwin",
-    env: { HOME: root, KHEREP_WORKSPACE: root, KHEREP_LOCAL_OUTPUT_ROOT: root },
+    env: { HOME: root, KHEREP_PROFILE: profile, KHEREP_WORKSPACE: root, KHEREP_LOCAL_OUTPUT_ROOT: root },
     config: { schemaVersion: 2, backends: { mac: {
       engine: "LM Studio", endpoint: "http://127.0.0.1:1234/v1", model: "synthetic-model",
-    } }, profiles: { mac: { backends: { mac: { transport: "local" } } } } },
+    } }, profiles: { [profile]: { backends: { mac: { transport: "local" } } } } },
     requestJson: async (url) => url.endsWith("/models") ? { data: [{ id: "synthetic-model" }] }
       : { choices: [{ message: { content: "synthetic public response" } }] },
   };
