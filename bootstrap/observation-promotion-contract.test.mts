@@ -53,13 +53,17 @@ test("both agent texts say what an assumed page for a measured finding triggers"
   }
 });
 
-test("both routing files describe the promotion trigger with the same paragraph", () => {
-  const paragraph = (section: string) => section.slice(section.indexOf("Promotion trigger (#731 PR-B)"), section.indexOf("never a block.") + "never a block.".length);
-  const [first, second] = ROUTING.map(([, section]) => paragraph(section));
-  assert.ok(first.startsWith("Promotion trigger"), "the Claude routing has it");
-  assert.equal(second, first);
-  for (const pattern of [/<session_id>\.brief/, /<session_id>\.promote/, /continues the turn once/, /evidence verb/, /A marker alone never promotes a page/,
-    /warning naming the page ids, never a block/]) assert.match(first, pattern);
+test("both routes keep the promotion trigger and document their own binding", () => {
+  const promotion = (section: string) => section.slice(section.indexOf("Promotion trigger (#731 PR-B)"));
+  const [claude, codex] = ROUTING.map(([, section]) => promotion(section));
+  for (const section of [claude, codex]) {
+    assert.ok(section.startsWith("Promotion trigger"));
+    for (const pattern of [/continues the turn once/, /evidence verb/, /A marker alone never promotes a page/]) assert.match(section, pattern);
+  }
+  for (const pattern of [/PostToolUse.*Agent/, /parent session id/, /parent tool-use id/, /child id/, /in either order/,
+    /warning naming the page ids/, /later parent Stop/]) assert.match(claude, pattern);
+  for (const pattern of [/<session_id>\.brief/, /<session_id>\.promote/, /OBS-EVIDENCE/,
+    /warning naming the page ids, never a block/, /claims every pending file of\s+the session by renaming it/]) assert.match(codex, pattern);
 });
 
 test("the shared claim-scope contract no longer says PR-B is not implemented", () => {

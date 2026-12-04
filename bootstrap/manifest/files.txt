@@ -57,6 +57,7 @@ hooks/observation-stop.test.mts
 hooks/model-policy-texts.test.mts
 hooks/obs-result-check.mts
 hooks/obs-result-check.test.mts
+hooks/obs-agent-bind.mts
 hooks/obs-handback-record.mts
 hooks/obs-handback-record.test.mts
 hooks/obs-handback-gate.mts
@@ -98,6 +99,7 @@ hooks/lib/obs-handback-state.mts
 hooks/lib/obs-handback-state.test.mts
 hooks/lib/obs-promotion-policy.mts
 hooks/lib/obs-promotion-policy.test.mts
+hooks/lib/obs-run-binding.mts
 hooks/lib/obs-promotion-state.test.mts
 hooks/lib/obs-scratch-policy.mts
 hooks/lib/git-commit-match.mts

@@ -70,7 +70,7 @@ test("other tools and other agents are silent and record nothing", () => {
 });
 
 test("a valid wrote or empty report is recorded with its tool_use_id and stays silent", () => {
-  const wrote = run("OBS-RESULT: wrote 2 11,22\n11 A\n22 B");
+  const wrote = run("OBS-RESULT: wrote 2 11,22\n11 finding=1 evidence=assumed A\n22 finding=- evidence=confirmed B");
   assert.equal(wrote.stdout, "");
   assert.equal(stateOf(wrote.id), "wrote\ttoolu_01ABC\n");
   const empty = run("OBS-RESULT: empty nothing new", { tool_use_id: 42 });
@@ -99,14 +99,13 @@ test("a handback without a visible message is a notice and records nothing", () 
 });
 
 test("without a valid agent_id the notice stays and nothing is written", () => {
+  const cache = path.join(ROOT, ".cache");
+  const before = fs.readdirSync(cache, { recursive: true }).sort();
   for (const agent_id of [undefined, 42, "../escape", "a b", "x".repeat(65)]) {
     const result = run("OBS-RESULT: failed missing broker", { agent_id });
     assert.match(notice(result), /OBS-RESULT: failed/);
   }
-  // Every file under <root>/.cache is a record of a valid rec-<n> id, wherever an invalid id would have landed.
-  const cache = path.join(ROOT, ".cache");
-  const written = fs.existsSync(cache) ? fs.readdirSync(cache, { recursive: true }).map((name) => String(name).replace(/\\/g, "/")) : [];
-  for (const name of written) assert.match(name, /^obs-result-check(\/rec-\d+\.delivered)?$/, name);
+  assert.deepEqual(fs.readdirSync(cache, { recursive: true }).sort(), before);
 });
 
 test("any hook error is one systemMessage and exit 0", () => {

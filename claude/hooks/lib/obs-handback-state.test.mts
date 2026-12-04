@@ -171,8 +171,8 @@ test("the gate reasons are fixed one-line texts, and without page lines the #571
     + "SubagentHandback message is not exactly one valid status line (x). Send the handback again with exactly one OBS-RESULT line as its first line, "
     + "restated from what you actually did: `OBS-RESULT: wrote <n> <page ids>` with n equal to the number of numeric ids, or `OBS-RESULT: empty <reason>` "
     + `or \`OBS-RESULT: failed <reason>\`, the reason not starting with wrote, empty or failed. Create no further pages. ${ONCE}`);
-  assert.equal(refusedReason("x", true), refusedReason("x").replace(ONCE, `A \`measured:\` brief is recorded for this session: ${PAGE_LINE_FORMAT} ${ONCE}`));
-  assert.equal(pageLinesReason(), "Kherep obs-handback-gate: page line check (claude-obs, Result): a `measured:` brief is recorded for this session and "
+  assert.equal(refusedReason("x", true), refusedReason("x").replace(ONCE, `For a \`wrote\` report: ${PAGE_LINE_FORMAT} ${ONCE}`));
+  assert.equal(pageLinesReason(), "Kherep obs-handback-gate: page line check (claude-obs, Result): "
     + "not every page id of your `OBS-RESULT: wrote` line has a page line in the required form. Send the handback again with the same status line and the "
     + "same page list: after the status line one line per written page, exactly `<id> finding=<n|-> evidence=<confirmed|assumed|refuted|superseded> <title>`, "
     + "`<n>` the 1-based position of the brief finding the page files, never above the number of findings in the brief, `-` when it files none, and the "
