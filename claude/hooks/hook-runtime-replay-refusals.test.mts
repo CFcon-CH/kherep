@@ -104,7 +104,7 @@ test("inspect names a parent that resolves outside the hooks root, and never fol
   const outside = path.join(path.dirname(s.home.hooks), "outside");
   fs.mkdirSync(outside);
   fs.renameSync(path.join(s.home.hooks, "a"), path.join(outside, "a"));
-  fs.symlinkSync(path.join(outside, "a"), path.join(s.home.hooks, "a"), "dir");
+  fs.symlinkSync(path.join(outside, "a"), path.join(s.home.hooks, "a"), process.platform === "win32" ? "junction" : "dir");
   assert.ok((await inspect(s.home.hooks)).lines.includes("current=parent-outside"));
   assert.equal(fs.readFileSync(path.join(outside, "a", "b", "guard.mts"), "utf8"), "");
 });
