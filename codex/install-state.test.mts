@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { AGENTS_START, CONFIG_START, install, renderObservationHook, setMarkedBlock } from "./install.mts";
 import { renderRegistryMcpServer } from "./lib/parity-config.mts";
+import { InstallTransaction } from "./lib/install-transaction.mts";
 import { workingTreeReader } from "./lib/model-selection-git.mts";
 import { here, AGENTS_END, renderedObservationHook, fixture, occurrences, intentCommands, mcpTable } from "./install.fixture.mts";
 
@@ -89,6 +90,85 @@ test("rolls combined observation and messaging targets back with bytes modes and
   assert.equal(copiedTogether, true);
   assert.ok(isDeepStrictEqual(snapshot(), before), "all target file bytes, modes and config must be restored");
 });
+test("refuses duplicate tables in the written config and rolls back owned targets", (t) => {
+  const { root, codexHome, installOptions, workspace } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const configTarget = path.join(codexHome, "config.toml");
+  const receiptTarget = path.join(codexHome, "orchestra", "parity-receipt.json");
+  const tool = path.join(workspace, "tools", "observation-stdio.mts");
+  const priorConfig = Buffer.from('[fixture_preferences]\nvalue = "keep"\n');
+  const priorTool = Buffer.from("prior synthetic workspace file\n");
+  fs.writeFileSync(configTarget, priorConfig);
+  fs.mkdirSync(path.dirname(tool), { recursive: true });
+  fs.writeFileSync(tool, priorTool);
+  const writeFile = InstallTransaction.prototype.writeFile;
+  let injections = 0;
+  t.mock.method(InstallTransaction.prototype, "writeFile", function (this: InstallTransaction,
+    target: string, content: string, validateWritten?: (bytes: Buffer) => void) {
+    if (target !== configTarget || !content.includes(CONFIG_START)) return writeFile.call(this, target, content, validateWritten);
+    injections++;
+    const duplicate = "\n[fixture_preferences]\nsecond = true\n";
+    try {
+      return writeFile.call(this, target, content + duplicate, validateWritten);
+    } finally {
+      assert.ok(fs.readFileSync(target, "utf8").endsWith(duplicate));
+    }
+  });
+  try {
+    assert.throws(() => install(installOptions), { message: "Cannot read the TOML structure safely" });
+  } finally {
+    assert.equal(injections, 1, "the transaction wrote the invalid synthetic config exactly once");
+  }
+  assert.deepEqual(fs.readFileSync(configTarget), priorConfig);
+  assert.deepEqual(fs.readFileSync(tool), priorTool);
+  assert.deepEqual(fs.readdirSync(workspace, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)), [tool]);
+  assert.equal(fs.existsSync(receiptTarget), false);
+});
+
+test("preserves a foreign edit to the final config and rolls back other targets", (t) => {
+  const { root, codexHome, installOptions, workspace } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const configTarget = path.join(codexHome, "config.toml");
+  const receiptTarget = path.join(codexHome, "orchestra", "parity-receipt.json");
+  const tool = path.join(workspace, "tools", "observation-stdio.mts");
+  const priorTool = Buffer.from("prior synthetic workspace file\n");
+  fs.writeFileSync(configTarget, 'model = "keep"\n');
+  fs.mkdirSync(path.dirname(tool), { recursive: true });
+  fs.writeFileSync(tool, priorTool);
+  let foreign: Buffer | undefined;
+  try {
+    assert.throws(() => install({ ...installOptions, afterWrite() {
+      if (foreign) return;
+      const written = fs.readFileSync(configTarget);
+      if (!written.includes(CONFIG_START)) return;
+      assert.ok(!fs.readFileSync(tool).equals(priorTool));
+      foreign = Buffer.concat([written, Buffer.from('\n[fixture_foreign]\nkeep = true\n')]);
+      fs.writeFileSync(configTarget, foreign);
+      assert.ok(fs.readFileSync(configTarget).equals(foreign));
+    } }), { message: "install-rollback-ownership-conflict: 1 target(s) changed by another writer were left in place" });
+  } finally {
+    assert.ok(foreign, "the fixture changed the synthetic final config");
+    assert.ok(fs.readFileSync(configTarget).equals(foreign), "rollback preserves the exact foreign bytes");
+  }
+  assert.deepEqual(fs.readFileSync(tool), priorTool);
+  assert.deepEqual(fs.readdirSync(workspace, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)), [tool]);
+  assert.equal(fs.existsSync(receiptTarget), false);
+});
+
+test("keeps distinct operator array-table instances in the written config", (t) => {
+  const { root, codexHome, installOptions } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const configTarget = path.join(codexHome, "config.toml");
+  const operator = "[[fixture_items]]\nname = 'first'\n[fixture_items.details]\nkeep = true\n"
+    + "\n[[fixture_items]]\nname = 'second'\n[fixture_items.details]\nkeep = false\n";
+  fs.writeFileSync(configTarget, operator);
+  const result = install(installOptions);
+  assert.ok(fs.readFileSync(configTarget, "utf8").includes(operator));
+  assert.ok(fs.existsSync(result.targets.receipt));
+});
+
 test("rolls the observation hook back when reinstall fails after replacing it", (t) => {
   const { root, codexHome, installOptions, workspace } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

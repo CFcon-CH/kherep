@@ -29,11 +29,10 @@ export class InstallTransaction {
   entries: Map<string, Entry>;
   createdGraveyards: string[];
   onWrite: ((target: string) => void) | null;
-  // Issue #737. For the targets `ownershipChecked` names (the model-selection
-  // outputs), the bytes (SHA-256, or null for absent) this transaction left
-  // there. Rollback restores such a target only while it still holds them, so a
-  // concurrent writer's later change is never overwritten. Every other target,
-  // config.toml among them, is restored unconditionally.
+  // Record what the transaction left at ownership-checked targets and at writes
+  // with final readback validation. Rollback restores them only while they still
+  // hold those bytes (SHA-256, or null for absent). Other targets are restored
+  // unconditionally, including config.toml until its validated final write.
   owned: Map<string, string | null>;
   ownershipChecked: (target: string) => boolean;
 
@@ -135,12 +134,19 @@ export class InstallTransaction {
     return resolved;
   }
 
-  writeFile(target: string, content: string): string {
+  writeFile(target: string, content: string, validateWritten?: (bytes: Buffer) => void): string {
     const resolved = this.stage(target);
     fs.mkdirSync(path.dirname(resolved), { recursive: true });
     fs.writeFileSync(resolved, content, "utf8");
-    this.own(resolved, createHash("sha256").update(content, "utf8").digest("hex"));
+    const writtenHash = createHash("sha256").update(content, "utf8").digest("hex");
+    if (validateWritten) this.owned.set(resolved, writtenHash);
+    else this.own(resolved, writtenHash);
     this.onWrite?.(resolved);
+    if (validateWritten) {
+      const actual = fs.readFileSync(resolved);
+      if (createHash("sha256").update(actual).digest("hex") !== writtenHash) throw new Error("install-written-file-changed");
+      validateWritten(actual);
+    }
     return resolved;
   }
 

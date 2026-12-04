@@ -8,6 +8,7 @@ import {
   replaceExactManagedFragment,
 } from "./config-preservation.mts";
 import type { McpProjection } from "./contracts.mts";
+import { BEFORE, FRESH, HEAD, OPTIONS as SPLIT_OPTIONS, TAIL, managedBlock } from "./managed-block-split.fixture.mts";
 import { render, renderPreviousHookCommands, renderPreviousNudges } from "./parity-config.mts";
 import { retiredCentralBrainRender } from "./retired-central-brain.mts";
 
@@ -28,6 +29,83 @@ const MANAGED_OPTIONS = {
   registryRuntime: "/codex/orchestra/supergateway-secret-wrapper.mts",
 };
 
+
+const OBSERVATION_OPTIONS = {
+  ...MANAGED_OPTIONS, registryProjections: [],
+  observationPublisher: { entry: "/synthetic/tools/observation-stdio.mts", home: "/synthetic/codex-home" },
+};
+
+test("keeps the full unmanaged Observation publisher without rendering a duplicate", () => {
+  const existing = prepareManagedConfig("", { ...OBSERVATION_OPTIONS, observationPublisher: undefined }).config;
+  const outside = "[mcp_servers.kherep_observations] # operator publisher\ncommand = '/synthetic/operator-publisher'\n";
+  const config = existing + "\n" + outside;
+  const result = prepareManagedConfig(config, OBSERVATION_OPTIONS);
+  assert.equal(result.config.split("[mcp_servers.kherep_observations]").length - 1, 1);
+  assert.equal(result.config, config);
+  assert.equal(result.managedFragment, "current");
+});
+
+test("preserves a quoted external Observation publisher with CRLF bytes before the block", () => {
+  const existing = prepareManagedConfig("", { ...OBSERVATION_OPTIONS, observationPublisher: undefined }).config;
+  const start = existing.indexOf(START);
+  const outside = "[\"mcp_servers\" . 'kherep_observations'] # operator publisher\r\n"
+    + "command = '/synthetic/quoted-publisher'\r\n\r\n[operator]\r\nkeep = true\r\n\r\n";
+  const config = existing.slice(0, start) + outside + existing.slice(start);
+  const result = prepareManagedConfig(config, OBSERVATION_OPTIONS);
+  assert.equal(result.config, config);
+  assert.equal(result.managedFragment, "current");
+});
+
+test("Observation tool-only tables and multiline header text leave the managed publisher enabled", () => {
+  const existing = prepareManagedConfig("", { ...OBSERVATION_OPTIONS, observationPublisher: undefined }).config;
+  const outside = "\n[mcp_servers.kherep_observations.tools.publish_observations]\napproval_mode = 'prompt'\n"
+    + "\n[operator]\nnotes = \"\"\"\n[mcp_servers.kherep_observations]\nExample notes\n\"\"\"\n";
+  const result = prepareManagedConfig(existing + outside, OBSERVATION_OPTIONS);
+  assert.match(managedBlock(result.config), /^\[mcp_servers\.kherep_observations\]$/m);
+  assert.ok(result.config.endsWith(outside));
+  assert.equal(prepareManagedConfig(result.config, OBSERVATION_OPTIONS).config, result.config);
+});
+
+test("an exact managed Observation publisher yields to external ownership only once", () => {
+  const outside = "\n[mcp_servers.kherep_observations] # operator publisher\ncommand = '/synthetic/operator-publisher'\n"
+    + "\n[operator]\nkeep = true\n";
+  const withMessaging = { ...SPLIT_OPTIONS, observationPublisher: OBSERVATION_OPTIONS.observationPublisher };
+  for (const options of [OBSERVATION_OPTIONS, withMessaging]) {
+    const withPublisher = prepareManagedConfig("", options).config;
+    const withoutPublisher = prepareManagedConfig("", { ...options, observationPublisher: undefined }).config;
+    for (const comment of ["", "# keep operator comment\n"]) {
+      const withComment = (config: string) => config.replace(END, () => comment + END);
+      const result = prepareManagedConfig(withComment(withPublisher) + outside, options);
+      assert.equal(result.config, withComment(withoutPublisher) + outside);
+      assert.equal(result.managedFragment, "replaced");
+      assert.equal(prepareManagedConfig(result.config, options).managedFragment, "current");
+    }
+    assert.throws(() => prepareManagedConfig(withPublisher.replace("tool_timeout_sec = 600.0", "tool_timeout_sec = 601.0")
+      + outside, options), /exact known managed fragment|unmatched MCP tables/);
+  }
+});
+
+test("refuses to move operator keys owned by the managed Observation publisher", () => {
+  const managed = prepareManagedConfig("", OBSERVATION_OPTIONS).config;
+  const outside = "\n[mcp_servers.kherep_observations] # operator publisher\ncommand = '/synthetic/operator-publisher'\n";
+  const note = "operator_note = 'fixture preference'\n";
+  for (const config of [managed.replace(END, () => note + END), managed + note]) {
+    assert.throws(() => prepareManagedConfig(config + outside, OBSERVATION_OPTIONS), {
+      message: "Refusing to retain unmatched MCP tables in the managed block",
+    });
+  }
+});
+
+test("re-anchors the exact managed tail while keeping an external Observation publisher", () => {
+  const outside = "[mcp_servers.kherep_observations] # operator publisher\ncommand = '/synthetic/split-publisher'\n";
+  const config = [BEFORE + START, HEAD, END, "", TAIL, "", outside].join("\n");
+  const options = { ...SPLIT_OPTIONS, observationPublisher: OBSERVATION_OPTIONS.observationPublisher };
+  const result = prepareManagedConfig(config, options);
+  assert.equal(result.managedFragment, "replaced");
+  assert.equal(managedBlock(result.config), managedBlock(FRESH));
+  assert.ok(result.config.endsWith(outside));
+  assert.equal(prepareManagedConfig(result.config, options).config, result.config);
+});
 
 test("replaces the exact complete previous quoting projection once", () => {
   const options = {
