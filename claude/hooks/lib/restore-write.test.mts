@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { writeExact as writeRuntimeExact } from "../../kherep/hook-runtime/recovery/restore-write.mts";
 import { ABSOLUTE_PATH } from "./denial-journal.mts";
 import { writeExact } from "./restore-write.mts";
 
@@ -51,6 +52,24 @@ const tmpLeft = (dir: string): string[] =>
   (fs.readdirSync(dir, { recursive: true }) as string[]).filter((name) => name.endsWith(".kherep-tmp"));
 
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+test("P-D restore refuses a failed directory creation without leaving a file", (t) => {
+  const b = box();
+  const parent = path.join(b.lib, "new");
+  const target = path.join(parent, "guard.mts");
+  const mkdirSync = fs.mkdirSync;
+  const mkdir = t.mock.method(fs, "mkdirSync", (file: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+    if (file === parent) throw Object.assign(new Error("synthetic full disk"), { code: "ENOSPC" });
+    return Reflect.apply(mkdirSync, fs, [file, options]);
+  });
+
+  assert.equal(writeRuntimeExact(target, WANTED, b.hooks), "mkdir failed (ENOSPC)");
+  assert.equal(mkdir.mock.callCount(), 1);
+  assert.equal(fs.existsSync(parent), false);
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(tmpLeft(b.root), []);
+  assert.equal(fs.readFileSync(b.outside, "utf8"), OUTSIDE);
+});
 
 test("an existing regular file is overwritten exactly, a longer old body included", () => {
   const b = box();

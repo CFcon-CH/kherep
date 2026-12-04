@@ -5,6 +5,7 @@
 // Synthetic temporary homes only; inspect and replay are called in this process.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -134,6 +135,54 @@ function confirmed(s: { home: Home; file: string; intent: string; sha: string })
   const st = fs.statSync(s.file, { bigint: true });
   return { ...argsFor(s.home, s.intent, s.sha), currentDev: String(st.dev), currentIno: String(st.ino), currentSha: EMPTY_SHA };
 }
+
+test("P-D a writer claiming success without the desired bytes clears only an untouched intent", async () => {
+  for (const bytes of [Buffer.alloc(0), GOOD.subarray(0, 4)]) {
+    const s = await pendingHome();
+    const out = await replay(confirmed(s), {
+      writer(file) {
+        assert.equal(file, s.file);
+        if (bytes.length) fs.writeFileSync(file, bytes);
+        return "";
+      },
+    });
+    assert.deepEqual(out, { ok: false, code: "replay-refused", lines: ["reason=unproven"] });
+    assert.deepEqual(fs.readFileSync(s.file), bytes);
+
+    const status = await inspect(s.home.hooks);
+    if (bytes.length) {
+      assert.equal(status.ok, true);
+      assert.equal(status.code, "pending");
+      assert.ok(status.lines.includes(`intent=${s.intent}`));
+      assert.ok(status.lines.includes(`current-sha=${createHash("sha256").update(bytes).digest("hex")}`));
+    } else {
+      assert.deepEqual(status, { ok: true, code: "no-pending", lines: [] });
+    }
+  }
+});
+
+test("P-D a clear-commit failure leaves an intent that can be retried after fresh confirmation", async () => {
+  const s = await pendingHome();
+  const original = confirmed(s);
+  const interrupted = await replay(original, {
+    beforeClearCommit() { throw new Error("synthetic clear-commit failure"); },
+  });
+  assert.deepEqual(interrupted, { ok: false, code: "unavailable", lines: [] });
+  assert.deepEqual(fs.readFileSync(s.file), GOOD);
+  const status = await inspect(s.home.hooks);
+  assert.equal(status.ok, true);
+  assert.equal(status.code, "pending");
+  assert.ok(status.lines.includes(`intent=${s.intent}`));
+  assert.ok(status.lines.includes(`current-sha=${s.sha}`));
+  assert.deepEqual(await replay(original), { ok: false, code: "current-mismatch", lines: [] });
+
+  const currentSha = createHash("sha256").update(fs.readFileSync(s.file)).digest("hex");
+  assert.deepEqual(await replay({ ...confirmed(s), currentSha }), {
+    ok: true, code: "replayed", lines: ["target=guard.mts", `sha=${s.sha}`],
+  });
+  assert.deepEqual(await inspect(s.home.hooks), { ok: true, code: "no-pending", lines: [] });
+  assert.deepEqual(fs.readFileSync(s.file), GOOD);
+});
 
 // The binding commits; another connection then binds the intent elsewhere before the replay's second transaction.
 test("an intent bound elsewhere between the two transactions is refused, the target unwritten", async () => {

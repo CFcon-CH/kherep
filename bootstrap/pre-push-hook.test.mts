@@ -30,6 +30,44 @@ declareCopy(path.join(githooks, "attribution-record.mts"), path.join(hooks, "att
 fs.chmodSync(path.join(hooks, "pre-push"), 0o755);
 
 const DAY = 24 * 60 * 60_000;
+
+test("P-D attribution records branch and tag refs and trims unusable history", () => {
+  const config = fs.mkdtempSync(path.join(root, "direct-record-"));
+  const toplevel = path.join(config, "checkout");
+  const control = path.join(config, "control-plane");
+  const pending = path.join(control, "attribution", "pending");
+  const marker = path.join(pending, `${record.markerKey(toplevel)}.json`);
+  const ledger = path.join(control, "attribution.jsonl");
+  const now = Date.parse("2026-08-20T12:00:00.000Z");
+  const kept = { v: 1, ts: new Date(now - 90 * DAY + 1).toISOString(), kind: "push", sha: "1".repeat(40) };
+  const expired = { ...kept, ts: new Date(now - 90 * DAY).toISOString() };
+  fs.mkdirSync(pending, { recursive: true });
+  fs.writeFileSync(marker, JSON.stringify({ sessionId: "synthetic-session", runtime: "codex",
+    at: new Date(now - 120_000).toISOString() }));
+  fs.writeFileSync(ledger, [JSON.stringify(expired), "invalid json", JSON.stringify(kept), ""].join("\n"));
+  const branchSha = "a".repeat(40);
+  const tagSha = "b".repeat(40);
+  const oldSha = "0".repeat(40);
+  const input = [
+    `refs/heads/topic ${branchSha} refs/heads/shared-topic ${oldSha}`,
+    "refs/heads/malformed too-few",
+    `refs/tags/v1 ${tagSha} refs/tags/v1 ${oldSha}`,
+    "",
+  ].join("\r\n");
+
+  assert.equal(record.recordPush("https://git.example.invalid/synthetic/project.git", toplevel, input,
+    { KHEREP_CONFIG_DIR: config }, now), 2);
+  const common = { v: 1, ts: new Date(now).toISOString(), kind: "push", sessionId: "synthetic-session",
+    runtime: "codex", sessionSource: "marker", repo: "synthetic/project", toplevel, pr: null };
+  const lines = fs.readFileSync(ledger, "utf8").trimEnd().split("\n");
+  assert.deepEqual(lines.map((line) => JSON.parse(line)), [
+    kept,
+    { ...common, branch: "topic", remoteRef: "refs/heads/shared-topic", sha: branchSha },
+    { ...common, branch: null, remoteRef: "refs/tags/v1", sha: tagSha },
+  ]);
+  assert.equal(fs.existsSync(marker), false);
+});
+
 const SUBJECT = "synthetic secret subject do-not-record";
 // The host's own session and Kherep variables must not leak into a case.
 const globalConfig = path.join(root, "gitconfig-global");

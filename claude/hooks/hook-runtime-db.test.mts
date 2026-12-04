@@ -40,6 +40,28 @@ test("a first admission creates and initializes the database; journal mode is DE
   opened.conn.close();
 });
 
+test("P-D initialization rolls back the schema after a setup error and can retry", async () => {
+  const home = runtimeHome();
+  const { conn } = await openDatabase(home.hooks);
+  try {
+    assert.equal(schemaState(conn), "empty");
+    let stateDuringSetup: ReturnType<typeof schemaState> | undefined;
+    assert.throws(() => initialize(conn, {
+      afterCreate() {
+        stateDuringSetup = schemaState(conn);
+        throw new Error("synthetic setup failure");
+      },
+    }), (error) => kind(error) === "unavailable");
+
+    assert.equal(stateDuringSetup, "ready");
+    assert.equal(schemaState(conn), "empty");
+    initialize(conn);
+    assert.equal(schemaState(conn), "ready");
+  } finally {
+    conn.close();
+  }
+});
+
 test("R0: a crash after the database file was created leaves a file that the next admission initializes in place", async () => {
   const home = runtimeHome();
   fs.mkdirSync(path.dirname(home.db), { mode: 0o700 });
