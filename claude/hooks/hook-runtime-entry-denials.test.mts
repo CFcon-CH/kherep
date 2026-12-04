@@ -33,6 +33,37 @@ test("a pretool deny of a delegated call is one entry-deny line with the fixed l
   assert.equal(renderReport(readJournal(home.root, "agent-e1")).text.split("\n")[0], "DENIED-CALLS: 1");
 });
 
+test("P-D the deny stays fixed when failed appends leave only the renamed journal marker", () => {
+  const home = runtimeHome("entry-denials-");
+  const { dir, journal, marker } = journalPaths(home.root, "agent-e1");
+  const earlier = Buffer.from(JSON.stringify({ v: 1, kind: "entry-deny", at: "2026-01-02T03:04:05.000Z",
+    id: "toolu_earlier", tool: "Bash", reason: "synthetic earlier denial" }) + "\n");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(journal, earlier);
+  const receipt = path.join(home.root, "fault-receipt.json");
+  const env = denialFaultEnv("enospc-all", "entry.mts", {
+    HOME: home.root, USERPROFILE: home.root, CLAUDE_HOME: home.root,
+    TMP: home.root, TEMP: home.root, TMPDIR: home.root,
+    SystemRoot: process.env.SystemRoot, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE,
+  }, receipt);
+
+  const run = denied(home, payload(), env);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.signal, null);
+  assert.deepEqual(JSON.parse(run.stdout), {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse", permissionDecision: "deny",
+      permissionDecisionReason: "[hook-entry] absent.mts cannot run (not admitted: main-missing); the tool call is blocked until hook integrity restores it",
+    },
+  });
+  assert.deepEqual(faultSpan(receipt, "first-call").ops, [
+    "mkdir:dir", "appendFile:.jsonl", "appendFile:.failed", "rename:.failed",
+  ]);
+  assert.equal(fs.existsSync(journal), false);
+  assert.deepEqual(fs.readFileSync(marker), earlier);
+  assert.equal(readJournal(home.root, "agent-e1").code, "capture-failed");
+});
+
 test("nothing is journalled without a valid agent_id, for the handback, or for a payload over 1 MiB", () => {
   const home = runtimeHome("entry-denials-");
   for (const input of [payload({ agent_id: undefined }), payload({ agent_id: "a/b" }), payload({ tool_name: "SubagentHandback" }),
