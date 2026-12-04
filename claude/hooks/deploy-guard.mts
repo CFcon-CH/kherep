@@ -7,7 +7,7 @@
 // Rationale: CLAUDE.md (project-level) requires dev-deploy-first + explicit user OK for prod.
 
 import { parseGuardEvent, type GuardEvent } from "./lib/tool-event-shape.mts";
-import { humanText, transcriptLines } from './lib/deploy-transcript.mts';
+import { lastUserText } from './lib/deploy-transcript.mts';
 import { forcePushVerdict, legacyForcePush } from './lib/git-push-match.mts';
 import {
   forgeDeployVerdict, forgeInstallVerdict, forgeTunnelVerdict, legacyForgeDeploy, legacyForgeInstall, legacyForgeTunnel,
@@ -26,26 +26,6 @@ function read(stream: NodeJS.ReadableStream): Promise<string> {
     stream.on('data', (c) => (data += c));
     stream.on('end', () => resolve(data));
   });
-}
-
-function lastUserText(transcriptPath: unknown): string {
-  const lines = transcriptLines(transcriptPath, import.meta.dirname);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let row: { message?: { role?: unknown; content?: unknown } } | null;
-    try { row = JSON.parse(lines[i]); } catch { continue; }
-    const message = row && row.message;
-    if (!message || message.role !== 'user') continue;
-    if (typeof message.content === 'string') return humanText(message.content);
-    if (Array.isArray(message.content)) {
-      const text = message.content
-        .filter((block: { type?: unknown; text?: unknown } | null) => block && block.type === 'text' && typeof block.text === 'string')
-        .map((block: { text: string }) => block.text)
-        .join('\n');
-      if (text) return humanText(text);
-    }
-    return '';
-  }
-  return '';
 }
 
 // Anchors a kubectl SUBCOMMAND: kubectl, then any number of global flags
@@ -94,8 +74,13 @@ await (async () => {
   // `# KHEREP_DEPLOY_AUTH=approved` comment would have done the same. Prose about
   // the token is not an approval of the command it happens to sit next to.
   const inlineDeployAuth = /(?:^|[;&|(]\s*)KHEREP_DEPLOY_AUTH=approved(?=\s)/.test(cmd);
-  const transcriptDeployAuth = explicitlyApprovesProductionDeploy(lastUserText(payload.transcript_path));
+  // Only the transcript tail is read (issue #1144). When the latest user message cannot
+  // be read, nothing spoken counts, and the denials that a spoken approval could lift say why.
+  const lastUser = lastUserText(payload.transcript_path, import.meta.dirname);
+  const transcriptDeployAuth = explicitlyApprovesProductionDeploy(lastUser.text);
   const hasDeployAuth = inlineDeployAuth || transcriptDeployAuth;
+  const unreadNote = lastUser.error ? ` No spoken approval counts: the latest user message could not be read (${lastUser.error}).` : '';
+  const denyWithoutAuth = (message: string): void => { violations.push(message + unreadNote); };
 
   // 1. Direct Forge deploy to production. Only an environment flag in the
   // arguments of the same forge deploy counts (issue #328); an uncertain parse
@@ -103,7 +88,7 @@ await (async () => {
   const deployVerdict = forgeDeployVerdict(cmd);
   const isProdDeploy = deployVerdict === 'match' || (deployVerdict === 'uncertain' && legacyForgeDeploy(cmd));
   if (isProdDeploy && !hasDeployAuth) {
-    violations.push(
+    denyWithoutAuth(
       'forge deploy --environment production blocked. Bypass with KHEREP_DEPLOY_AUTH=approved prefix once user approved this session.'
     );
   }
@@ -117,7 +102,7 @@ await (async () => {
     /\b(?:npm|pnpm|yarn)\b[^\r\n;&|]{0,160}\b(?:run\s+)?["']?[^\s"';&|]*deploy[^\s"';&|]*(?:prod|production)\b/i.test(cmd) ||
     /\b(?:npm|pnpm|yarn)\b[^\r\n;&|]{0,160}\b(?:run\s+)?["']?[^\s"';&|]*(?:prod|production)[^\s"';&|]*deploy\b/i.test(cmd);
   if (isProductionDeployWrapper && !hasDeployAuth) {
-    violations.push(
+    denyWithoutAuth(
       'production deploy wrapper blocked. After explicit user approval, re-run the SAME command with visible KHEREP_DEPLOY_AUTH=approved prefix.'
     );
   }
@@ -129,7 +114,7 @@ await (async () => {
   let site = install.verdict === 'match' ? install.site : null;
   if (install.verdict === 'uncertain') site = legacyForgeInstall(cmd);
   if (site !== null && !hasDeployAuth) {
-    violations.push(
+    denyWithoutAuth(
       `forge install on site "${site}" blocked until explicitly approved.`
     );
   }
@@ -150,7 +135,7 @@ await (async () => {
   const pushVerdict = forcePushVerdict(cmd);
   const isForce = pushVerdict === 'force' || (pushVerdict === 'uncertain' && legacyForcePush(cmd));
   if (isForce && !hasDeployAuth) {
-    violations.push(
+    denyWithoutAuth(
       'git force-push blocked. Rewrites shared remote history. Bypass with KHEREP_DEPLOY_AUTH=approved once user approved.'
     );
   }
@@ -162,7 +147,7 @@ await (async () => {
   // are not false-blocked. get/logs/exec/cp/describe stay allowed for the
   // build-runner. Bypass via token.
   if (subcommand(cmd, KUBECTL_HEAD, 'apply') && !hasDeployAuth) {
-    violations.push(
+    denyWithoutAuth(
       'kubectl apply blocked until explicitly approved with KHEREP_DEPLOY_AUTH=approved.'
     );
   }

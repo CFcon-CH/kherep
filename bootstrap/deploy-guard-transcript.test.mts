@@ -44,7 +44,8 @@ function readProbe(root: string, target: string) {
   const marker = path.join(root, "read-marker");
   const preload = path.join(root, "read-probe.mjs");
   // Forward real filesystem calls and record completed reads of this synthetic
-  // target, including descriptor reads. No simulated failure hides an access.
+  // target, whole-file and descriptor reads alike, one line per read with its byte
+  // count (issue #1144). No simulated failure hides an access.
   fs.writeFileSync(preload, `import fs from 'node:fs';
 const target = ${JSON.stringify(fs.realpathSync.native(target))};
 const marker = ${JSON.stringify(marker)};
@@ -52,11 +53,31 @@ const descriptors = new Set();
 const matches = p => { try { return typeof p === 'string' && fs.realpathSync.native(p) === target; } catch { return false; } };
 const open = fs.openSync;
 fs.openSync = (p, ...args) => { const fd = open(p, ...args); if (matches(p)) descriptors.add(fd); return fd; };
-const read = fs.readFileSync;
-fs.readFileSync = (p, ...args) => { const bytes = read(p, ...args); if (descriptors.has(p) || matches(p)) fs.appendFileSync(marker, 'read\\n'); return bytes; };
+const close = fs.closeSync;
+fs.closeSync = fd => { descriptors.delete(fd); return close(fd); };
+const readFile = fs.readFileSync;
+fs.readFileSync = (p, ...args) => { const bytes = readFile(p, ...args); if (descriptors.has(p) || matches(p)) fs.appendFileSync(marker, 'read ' + bytes.length + '\\n'); return bytes; };
+const read = fs.readSync;
+fs.readSync = (fd, ...args) => { const count = read(fd, ...args); if (descriptors.has(fd)) fs.appendFileSync(marker, 'read ' + count + '\\n'); return count; };
 `);
-  return { args: ["--import", pathToFileURL(preload).href], reads: () => fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "" };
+  const reads = (): string => fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "";
+  const bytes = (): number => reads().split("\n").filter(Boolean).reduce((sum, line) => sum + Number(line.split(" ")[1]), 0);
+  return { args: ["--import", pathToFileURL(preload).href], reads, bytes };
 }
+
+// Issue #1144: a transcript past the first 1 MiB window with its user row at the tail is
+// read one window deep, never whole.
+test("installed guard reads at most the first window of a large transcript", (t) => {
+  const f = fixture(t);
+  const filler = JSON.stringify({ message: { role: "assistant", content: "x".repeat(1000) } }) + "\n";
+  fs.writeFileSync(f.transcript, filler.repeat(3 * 1024));
+  fs.appendFileSync(f.transcript, JSON.stringify({ message: { role: "user", content: APPROVAL } }) + "\n");
+  assert.ok(fs.statSync(f.transcript).size > 3 * 1024 * 1024);
+  const probe = readProbe(f.root, f.transcript);
+  const result = f.run(f.transcript, undefined, probe.args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(probe.bytes() > 0 && probe.bytes() <= 1024 * 1024, `read ${probe.bytes()} bytes`);
+});
 
 test("installed guard retains both human approval formats and reads its byte-identical import closure", (t) => {
   const f = fixture(t);

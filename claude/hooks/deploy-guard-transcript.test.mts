@@ -44,3 +44,11 @@ test("a last user message without text approves nothing, whatever an older one s
     assert.equal(deployWith([user(APPROVAL), user(content)]), 2, JSON.stringify(content));
   }
 });
+
+// Issue #1144: only the tail is read, from a 1 MiB window that grows fourfold. A user row
+// longer than the first window still decides, and older rows before it never do.
+test("a user row longer than the first 1 MiB window is found after the window grows", () => {
+  const long = `${APPROVAL} ${"x".repeat(2 * 1024 * 1024)}`;
+  assert.equal(deployWith([JSON.stringify({ message: { role: "assistant", content: "start" } }), user(long)]), 0);
+  assert.equal(deployWith([user(APPROVAL), user(`please wait ${"x".repeat(2 * 1024 * 1024)}`)]), 2);
+});
