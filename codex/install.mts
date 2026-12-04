@@ -48,6 +48,7 @@ import * as parityProjection from "./lib/parity-projection.mts";
 import { resolveRegistryFile } from "./lib/registry-file.mts";
 import { assertResearchHookParity } from "./lib/research-hook-parity.mts";
 import { setMarkedBlock } from "./lib/text-merge.mts";
+import { scanDocument, structure } from "./lib/toml-block-structure.mts";
 
 export { setMarkedBlock };
 
@@ -784,7 +785,9 @@ export function install(options: InstallOptions = {}) {
       repairedMcpServers, retiredMcpServers,
     } = preparedConfig;
     const config = setPluginEnabled(capacity.config, LOCAL_PLUGIN_ID, existingPlugin.preferredEnabled);
-    transaction.writeFile(targets.config, config);
+    transaction.writeFile(targets.config, config, (bytes) => {
+      structure(scanDocument(bytes.toString("utf8").replace(/^\uFEFF/, "")), new Set());
+    });
 
     const receipt = {
       schemaVersion: 1,
