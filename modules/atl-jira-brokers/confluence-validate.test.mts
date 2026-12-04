@@ -33,6 +33,11 @@ test("validator preserves ordinary character references around complete opaque m
   }
 });
 
+test("validator rejects an invalid XML character reference before a comment", () => {
+  const storage = body + "<p>Example &#11;<!-- ordinary note --></p>";
+  assert.equal(observationProblem(storage, labels), "Body contains an invalid XML character reference.");
+});
+
 test("validator scans adversarial 100 KB and 1 MB markup with linear scaling", (t) => {
   const moduleUrl = new URL("./confluence-observation-validate.mts", import.meta.url).href;
   for (const kind of ["name", "quotes"]) {
