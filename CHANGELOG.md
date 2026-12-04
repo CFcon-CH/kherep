@@ -11,6 +11,11 @@ increments the minor version; every other release increments the patch version.
 
 ### Added
 
+- Bionic runtime adapter for LM Studio sessions (#1142): `msg bionic
+  register|heartbeat|status|deregister`, the `KHEREP_BIONIC_SESSION_ID`
+  marker, `bionic-sessions/` registry records, fail-closed identity
+  verification, 12 h/7 d freshness windows. Bionic is a Director, not a task
+  runtime.
 - `KHEREP_SEMANTIC_BACKEND=local` ranks the live knowledge-space candidate pool on
   the host with the pinned `BAAI/bge-reranker-v2-m3` cross-encoder (FP32 ONNX,
   `onnxruntime-node` 1.31.1 and `@huggingface/tokenizers` 0.2.0, Kherep's first
