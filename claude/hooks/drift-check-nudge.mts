@@ -38,6 +38,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 
 import { isKherepScope, joinPathLike, productEnv, type ScopePayload } from "./lib/workspace-scope.mts";
 import { checkoutFor } from "./lib/orchestra-checkout.mts";
@@ -112,7 +113,7 @@ function resolveBash(): string {
 
 // Detached: the caller must not wait ~2 minutes, and the run must survive this
 // process exiting. Output goes to the report file, so stdio is discarded.
-function spawnRefresh(payload: ScopePayload | null): boolean {
+async function spawnRefresh(payload: ScopePayload | null): Promise<boolean> {
   if (productEnv(process.env, "DRIFT_AUTOREFRESH") === "0") return false;
   if (refreshInFlight()) return false;
   const script = driftScriptFor(payload);
@@ -123,8 +124,10 @@ function spawnRefresh(payload: ScopePayload | null): boolean {
       stdio: "ignore",
       windowsHide: true,
     });
+    await once(child, "spawn");
     child.unref();
-    return true;
+    const pid = child.pid;
+    return pid !== undefined && Number.isSafeInteger(pid) && pid > 0;
   } catch {
     return false;
   }
@@ -183,7 +186,7 @@ async function main(): Promise<void> {
   try {
     stat = fs.statSync(file);
   } catch {
-    const started = spawnRefresh(data);
+    const started = await spawnRefresh(data);
     emit(
       "ORCHESTRA DRIFT-CHECK: no report has ever been written. Repo kherep and the live " +
         `~/.claude install are unverified against each other. ${started ? REFRESH_STARTED : RUN_HINT}`
@@ -200,7 +203,7 @@ async function main(): Promise<void> {
   }
 
   if (!hasTerminalMarker(report)) {
-    const started = spawnRefresh(data);
+    const started = await spawnRefresh(data);
     emit(
       `ORCHESTRA DRIFT-CHECK: the last report (${Math.round(ageHours)}h ago) is incomplete because it has no ` +
         `valid terminal PASS or FOUND DRIFT marker. Its partial results are not trusted. ` +
@@ -215,7 +218,7 @@ async function main(): Promise<void> {
 
   // A fresh report already reflects reality, so re-running it would change
   // nothing - only staleness earns a refresh. Findings need a human, not a rerun.
-  const started = stale ? spawnRefresh(data) : false;
+  const started = stale && await spawnRefresh(data);
 
   const age = ageHours < 48 ? `${Math.round(ageHours)}h` : `${Math.round(ageHours / 24)}d`;
 

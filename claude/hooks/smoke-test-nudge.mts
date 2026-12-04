@@ -25,6 +25,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 
 import { isKherepScope, joinPathLike, productEnv, type ScopePayload } from "./lib/workspace-scope.mts";
 import { checkoutFor } from "./lib/orchestra-checkout.mts";
@@ -131,7 +132,7 @@ function resolveBash(): string {
 
 // Detached: the caller must not wait minutes, and the run must survive this
 // process exiting. Output goes to the report file, so stdio is discarded.
-function spawnRefresh(payload: ScopePayload | null): boolean {
+async function spawnRefresh(payload: ScopePayload | null): Promise<boolean> {
   if (productEnv(process.env, "SMOKE_AUTOREFRESH") === "0") return false;
   if (refreshInFlight()) return false;
   const script = smokeScriptFor(payload);
@@ -142,13 +143,16 @@ function spawnRefresh(payload: ScopePayload | null): boolean {
       stdio: "ignore",
       windowsHide: true,
     });
+    await once(child, "spawn");
     child.unref();
+    const pid = child.pid;
+    if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return false;
     // The lock is written HERE, by the process that made the spawn decision, and
-    // as the first thing after it. Leaving it to the child would reintroduce the
+    // as soon as the start is confirmed. Leaving it to the child would reintroduce the
     // window in which a run exists and nothing records it.
     try {
       fs.mkdirSync(cacheDir(), { recursive: true });
-      fs.writeFileSync(lockPath(), String(child.pid), "utf8");
+      fs.writeFileSync(lockPath(), String(pid), "utf8");
     } catch {
       /* an unwritable lock weakens the guard, it must never fail the run */
     }
@@ -225,7 +229,7 @@ async function main(): Promise<void> {
   try {
     stat = fs.statSync(file);
   } catch {
-    const started = spawnRefresh(data);
+    const started = await spawnRefresh(data);
     emit(
       "ORCHESTRA SMOKE-TEST: no report has ever been written. The install layout, the wired hooks and " +
         `the per-repo git hook coverage are unverified on this box. ${started ? RUN_STARTED : RUN_HINT}`
@@ -243,7 +247,7 @@ async function main(): Promise<void> {
 
   const verdict = verdictOf(report);
   if (!verdict) {
-    const started = spawnRefresh(data);
+    const started = await spawnRefresh(data);
     emit(
       `ORCHESTRA SMOKE-TEST: the last report (${Math.round(ageHours)}h ago) is incomplete because it has no ` +
         "terminal SMOKE PASS or SMOKE FAIL marker, so the run aborted midway. Its partial results are not " +
@@ -257,7 +261,7 @@ async function main(): Promise<void> {
 
   // A fresh failing report already reflects reality, so a rerun would change
   // nothing - only staleness earns a refresh. Findings need a human.
-  const started = stale ? spawnRefresh(data) : false;
+  const started = stale && await spawnRefresh(data);
   const age = ageHours < 48 ? `${Math.round(ageHours)}h` : `${Math.round(ageHours / 24)}d`;
 
   if (verdict === "fail") {
