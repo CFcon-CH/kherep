@@ -152,35 +152,21 @@ increments the minor version; every other release increments the patch version.
   merge by this runtime's bot at the receipt SHA. A merge GitHub refuses
   ends as `outcome-unknown`, then `verification-failed`, and a new attempt
   needs a new operationId. Auto-merge stays unsupported.
-- The observation promotion trigger (#731, PR-B). A finding the dispatching
-  session marked `measured:` but the observation agent filed evidence-assumed,
-  for example without an exact code binding, is now followed up in the same
-  session. After an allowed `claude-obs` or `codex-obs` dispatch the dispatch
-  guard writes `<session_id>.brief` (the brief's `measured:` positions and
-  finding count, integers only) under `.cache/obs-result-check/`. The result
-  names each page's finding position and evidence label: the `claude-obs`
-  page line is now `<id> finding=<n|-> evidence=<label> <title>`, and
-  `codex-obs` may add one `OBS-EVIDENCE: <id>:<n|->:<label>[,...]` line after
-  its receipt, which only `checkObsHandback` accepts; the receipt and journal
-  parsers are unchanged. `obs-handback-record`, `obs-result-check` and
-  `codex-obs-result-check` join the two through the new pure module
-  `claude/hooks/lib/obs-promotion-policy.mts` and write the hits to
-  `<session_id>.promote.<pid>.<hex>`, one file per join, each result joined
-  once. The parent Stop hook (`observation-stop.mts` on both runtimes) claims
-  every pending file of the session by renaming it, last, and continues the
-  turn once with a fixed instruction to run the Confluence broker evidence verb for each page or to
-  say why it cannot be promoted; it is not gated on `stop_hook_active` and is
-  merged into one block with the observation reason. Labels that cannot be
-  read against a measured brief, or a result without a session id or without a
-  recorded brief whose pages could be a hit, give an operator warning naming
-  the page ids, never a
-  block. No hook wiring changed. The brief notice for an unmarked finding now
-  points at `measured: live, doc or tracker`. The observation-only Codex
-  upgrade recognizes the previous observation files
-  (`codex/parity/observation-promotion-predecessor.json`). Whether Claude
-  Code and Codex put `session_id` into the subagent payloads is not verified;
-  without it the trigger degrades to the warning. A real turn after install
-  is still to be shown.
+- The observation promotion trigger (#731, PR-B) follows up when an observation
+  agent files a measured finding as evidence-assumed. On Claude, a successful
+  `Agent` or legacy `Task` launch with the supported response shape binds the
+  brief's measured positions and finding count to the exact child in its
+  parent session. Handbacks record normalized page ids, finding positions and
+  evidence labels. The parent Stop joins each receipt to that child's brief
+  once. The gate checks every listed page before delivery and permits one
+  correction per child. Cache failures give a fixed warning.
+  Codex continues to use the session-keyed brief and pending promotions.
+  Its optional `OBS-EVIDENCE: <id>:<n|->:<label>[,...]` line, receipt and
+  journal parsers, and observation-only upgrade path are unchanged. The brief
+  notice for an unmarked finding points at `measured: live, doc or tracker`.
+  The parent Stop continues with one instruction to run the Confluence broker
+  evidence verb for each matching page or explain why it cannot be promoted.
+  A marker alone never promotes a page.
 - An operator-started guard canary, `bootstrap/guard-canary.mts` (#808, stage
   2b). In live mode (`--runtime claude|codex|both`) it runs one headless turn
   per runtime in a throwaway git repository. The turn makes a control commit

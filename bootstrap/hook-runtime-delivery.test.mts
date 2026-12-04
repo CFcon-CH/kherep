@@ -45,19 +45,23 @@ test("the template runs every managed hook through the entry, with its mode, tim
   const settings = JSON.parse(fs.readFileSync(path.join(repo, "claude", "settings.user.json"), "utf8"));
   const entry = 'node "__KHEREP_CLAUDE_HOME__/kherep/hook-runtime/entry.mts" ';
   let managed = 0;
-  for (const [event, groups] of Object.entries(settings.hooks as Record<string, { hooks: { command: string; timeout?: number }[] }[]>)) {
-    for (const hook of groups.flatMap((group) => group.hooks)) {
+  const agentReaders: { event: string; matcher?: string; mode?: string; timeout?: number }[] = [];
+  type Group = { matcher?: string; hooks: { command: string; timeout?: number }[] };
+  for (const [event, groups] of Object.entries(settings.hooks as Record<string, Group[]>)) {
+    for (const { matcher, hook } of groups.flatMap((group) => group.hooks.map((hook) => ({ matcher: group.matcher, hook })))) {
       if (!hook.command.includes("__KHEREP_CLAUDE_HOME__/hooks/")) continue;
       managed++;
       assert.ok(hook.command.startsWith(entry), hook.command);
       const [mode, main] = hook.command.slice(entry.length).split(" ");
       const expected = main!.endsWith('/guard-dispatch.mts"') ? "pretool" : main!.endsWith('/live-hook-integrity.mts"') ? "writer" : "reader";
       assert.equal(mode, expected, hook.command);
+      if (main!.endsWith('/obs-agent-bind.mts"')) agentReaders.push({ event, matcher, mode, timeout: hook.timeout });
       if (mode === "pretool") assert.equal(event, "PreToolUse");
       if (event === "PreToolUse") assert.equal(hook.timeout, 30);
     }
   }
   // Issue #808 added the "PowerShell" dispatcher entry; issue #1031 the kb-recall-dispatch reader; issue #1039 the
   // SubagentStart reader kb-recall-subagent; issue #1083 the "Write" dispatcher entry and the SubagentStart reader obs-scratch-guard.
-  assert.equal(managed, 32);
+  assert.equal(managed, 33);
+  assert.deepEqual(agentReaders, [{ event: "PostToolUse", matcher: "Agent|Task", mode: "reader", timeout: 10 }]);
 });

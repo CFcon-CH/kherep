@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// Issue #731 PR-B. The promotion trigger through the Claude hooks that carry
-// it: the dispatch guard records the brief, the recorder and the stop hook
-// join it with the result, and the parent Stop hook delivers the hits once.
-// The hooks run from the checkout: decide() and promotion() in this process
-// with a temporary home, and the two CLIs spawned in place, whose home is
-// then the checkout's claude/ directory; every file a case puts there is
-// removed again (cleanCheckout), and their session ids are unique to this file.
+// Synthetic Claude Agent, SubagentHandback and Stop events for the promotion join.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -14,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { decide as bindAgent } from "./obs-agent-bind.mts";
 import { decide as gate } from "./obs-handback-gate.mts";
 import { decide as record } from "./obs-handback-record.mts";
 import { decide as stop } from "./obs-result-check.mts";
@@ -44,56 +39,141 @@ const brief = (h: string, line: string, sid = SID) => {
   fs.mkdirSync(stateDir(h), { recursive: true });
   fs.writeFileSync(path.join(stateDir(h), `${sid}.brief`), line);
 };
-// The pending promotion files of the session, their lines joined in name order; null for none.
-const pending = (h: string, sid = SID) => {
-  let names: string[];
-  try { names = fs.readdirSync(stateDir(h)); } catch { return null; }
-  const files = names.filter((name) => name.startsWith(`${sid}.promote`) && !/\.(claim|tmp)$/.test(name)).sort((a, b) => a.localeCompare(b));
-  return files.length ? files.map((name) => fs.readFileSync(path.join(stateDir(h), name), "utf8")).join("") : null;
-};
+const MEASURED = "- measured: `node fixture.test.mts` -> 1 pass\n- relayed: synthetic fixture result";
+const RELAYED = "- relayed: synthetic fixture result\n- measured: `node fixture.test.mts` -> 1 pass";
+const bind = (h: string, child: string, prompt = MEASURED, status = "completed", extra: Record<string, unknown> = {}) =>
+  bindAgent({
+    hook_event_name: "PostToolUse", tool_name: "Agent", session_id: SID, tool_use_id: `agent_${child}`,
+    tool_input: { subagent_type: "claude-obs", prompt }, tool_response: { status, agentId: child }, ...extra,
+  }, h);
 const HIT = "OBS-RESULT: wrote 2 11,12\n11 finding=1 evidence=assumed Build passes\n12 finding=2 evidence=confirmed Endpoint answers";
 const UNLABELLED = "OBS-RESULT: wrote 1 13\n13 (id, title) old page line";
 const handback = (message: string, extra: Record<string, unknown> = {}) => ({ session_id: SID, agent_id: "rec-1", agent_type: "claude-obs",
   tool_name: "SubagentHandback", tool_input: { message }, tool_use_id: "toolu_01", ...extra });
+const finish = (h: string, warnings?: string[]) => promotion({ session_id: SID, stop_hook_active: true }, h, warnings);
 
-test("the recorder writes a hit of a wrote report and stays silent", () => {
+test("a foreground result before binding and a background result after binding match only their own brief", () => {
+  for (const foregroundFirst of [true, false]) {
+    const h = home();
+    brief(h, "measured=2 findings=2\n");
+    const foreground = () => {
+      assert.equal(record(handback(HIT, { agent_id: "cross-a" }), h), null);
+      assert.equal(bind(h, "cross-a"), null);
+    };
+    const background = () => {
+      assert.equal(bind(h, "cross-b", RELAYED, "async_launched"), null);
+      const message = "OBS-RESULT: wrote 1 32\n32 finding=1 evidence=assumed Other finding";
+      assert.equal(record(handback(message, { agent_id: "cross-b" }), h), null);
+    };
+    for (const call of foregroundFirst ? [foreground, background] : [background, foreground]) call();
+    assert.equal(finish(h), promotionReason(["11"]));
+    assert.equal(finish(h), null, "a parent continuation cannot deliver a pair again");
+  }
+});
+
+test("a result missing its binding at one Stop stays pending; replays are silent", () => {
   const h = home();
-  brief(h, "measured=1,2 findings=2\n");
+  const sent = handback(HIT);
+  assert.equal(record(sent, h), null);
+  const warnings: string[] = [];
+  assert.equal(finish(h, warnings), null);
+  assert.match(warnings.join(" "), /could not be matched to its Agent dispatch/);
+  assert.equal(finish(h, warnings), null);
+  assert.equal(warnings.length, 1);
+  assert.equal(bind(h, "rec-1"), null);
+  assert.equal(finish(h), promotionReason(["11"]));
+  assert.equal(bind(h, "rec-1"), null);
+  assert.equal(record(sent, h), null);
+  assert.equal(finish(h), null);
+});
+
+test("the binder requires the documented Agent event, status, parent key, child and session", () => {
+  const h = home();
+  for (const [status, extra] of [
+    ["completed", { hook_event_name: "PreToolUse" }], ["completed", { tool_name: "Other" }],
+    ["completed", { tool_input: { subagent_type: "other", prompt: MEASURED } }],
+  ] as const) assert.equal(bind(h, "rec-1", MEASURED, status, extra), null);
+  for (const extra of [
+    { tool_use_id: undefined }, { session_id: undefined }, { tool_input: { subagent_type: "claude-obs" } },
+    { tool_response: { status: "completed", agent_id: "rec-1" } }, { tool_response: { status: "unexpected" } },
+    { tool_input: { subagent_type: "claude-obs", prompt: "No marked findings" } },
+  ]) assert.match(bind(h, "rec-1", MEASURED, "completed", extra)?.systemMessage ?? "", /could not be bound to its child/);
+  assert.equal(fs.existsSync(stateDir(h)), false);
+});
+
+test("conflicting binding or result slots prevent promotion for that child", () => {
+  for (const slot of ["bind", "result"]) {
+    const h = home();
+    assert.equal(bind(h, "rec-1"), null);
+    assert.equal(record(handback(HIT), h), null);
+    if (slot === "bind") {
+      assert.match(bind(h, "rec-1", RELAYED)?.systemMessage ?? "", /could not be bound/);
+    } else {
+      assert.match(record(handback(HIT.replace("evidence=assumed", "evidence=confirmed")), h)?.systemMessage ?? "", /could not be matched/);
+    }
+    const warnings: string[] = [];
+    assert.equal(finish(h, warnings), null);
+    assert.match(warnings.join(" "), /could not be matched/);
+    assert.equal(finish(h, warnings), null);
+    assert.equal(warnings.length, 1);
+  }
+});
+
+test("malformed stored bindings and results warn once without scheduling a promotion", () => {
+  for (const [slot, malformed] of [[".bind", "agent_rec-1\nmeasured=2 findings=1\n"], [".result", "toolu_01\n11:invalid:assumed"]]) {
+    const h = home();
+    assert.equal(bind(h, "rec-1"), null);
+    assert.equal(record(handback(HIT), h), null);
+    const dir = stateDir(h);
+    const file = fs.readdirSync(dir).find((name) => name.endsWith(slot!));
+    assert.ok(file);
+    fs.writeFileSync(path.join(dir, file), malformed!);
+    const warnings: string[] = [];
+    assert.equal(finish(h, warnings), null);
+    assert.equal(finish(h, warnings), null);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /child result could not be matched to its Agent dispatch/);
+  }
+});
+
+test("the run files contain normalized positions and labels, and abandoned records expire", () => {
+  const h = home();
+  assert.equal(bind(h, "rec-1", `${MEASURED}\nExample prompt detail`), null);
   assert.equal(record(handback(HIT), h), null);
-  assert.equal(pending(h), "11\n");
+  const dir = stateDir(h);
+  const runFiles = fs.readdirSync(dir).filter((name) => name.includes(".run."));
+  assert.equal(runFiles.length, 2);
+  const content = (suffix: string) => fs.readFileSync(path.join(dir, runFiles.find((name) => name.endsWith(suffix))!), "utf8");
+  assert.equal(content(".bind"), "agent_rec-1\nmeasured=1 findings=2\n");
+  assert.equal(content(".result"), "toolu_01\n11:1:assumed\n12:2:confirmed");
+  const old = new Date(Date.now() - 25 * 3_600_000);
+  for (const file of runFiles) fs.utimesSync(path.join(dir, file), old, old);
+  assert.equal(bind(h, "different"), null, "the next launch prunes abandoned pairs");
+  assert.equal(finish(h), null);
+  for (const file of runFiles) assert.equal(fs.existsSync(path.join(dir, file)), false);
 });
 
-test("every measured finding filed confirmed: no promotion, and the parent Stop stays silent", () => {
+test("every measured finding filed confirmed stays silent at the parent Stop", () => {
   const h = home();
-  brief(h, "measured=1,2 findings=2\n");
-  const confirmed = "OBS-RESULT: wrote 2 11,12\n11 finding=1 evidence=confirmed Build passes\n12 finding=2 evidence=confirmed Endpoint answers";
-  assert.equal(record(handback(confirmed), h), null);
-  assert.equal(pending(h), null);
-  assert.equal(promotion({ session_id: SID, stop_hook_active: false }, h), null);
+  assert.equal(bind(h, "rec-1"), null);
+  assert.equal(record(handback(HIT.replace("evidence=assumed", "evidence=confirmed")), h), null);
+  assert.equal(finish(h), null);
 });
 
-test("the recorder warns about labels it cannot read against a measured brief, never more", () => {
+test("invalid child or session produces a warning only for potentially promotable pages", () => {
   const h = home();
-  brief(h, "measured=1 findings=1\n");
-  const output = record(handback(UNLABELLED), h);
-  assert.deepEqual(Object.keys(output ?? {}), ["systemMessage"], "a notice, never a decision");
-  assert.match(String(output?.systemMessage), /^Kherep obs-promotion: the evidence labels of page\(s\) 13 could not be read/);
-  assert.equal(pending(h), null);
+  assert.match(record(handback(HIT, { session_id: undefined }), h)?.systemMessage ?? "", /could not be joined to the dispatch brief \(no session id\)/);
+  assert.match(record(handback(HIT, { agent_id: undefined }), h)?.systemMessage ?? "", /could not be matched/);
+  assert.equal(record(handback(HIT.replace("evidence=assumed", "evidence=confirmed"), { session_id: undefined }), h), null);
+  assert.deepEqual(fs.readdirSync(stateDir(h)), ["rec-1.delivered"]);
 });
 
-test("the recorder joins neither a failed nor an empty report", () => {
+test("the recorder stages neither a failed nor an empty report", () => {
   const h = home();
-  brief(h, "measured=1 findings=1\n");
+  assert.equal(bind(h, "rec-1"), null);
   assert.deepEqual(record(handback("OBS-RESULT: failed broker down created=11\n11 finding=1 evidence=assumed T"), h), { systemMessage: FAILED_MESSAGE });
   assert.equal(record(handback("OBS-RESULT: empty nothing new"), h), null);
-  assert.equal(pending(h), null);
-});
-
-test("without a session id the recorder degrades to the warning and never throws", () => {
-  const h = home();
-  assert.match(String(record(handback(HIT, { session_id: undefined }), h)?.systemMessage), /could not be joined to the dispatch brief \(no session id\)/);
-  assert.equal(record(handback("OBS-RESULT: wrote 1 12\n12 finding=2 evidence=confirmed T", { session_id: undefined, tool_use_id: "toolu_02" }), h), null);
-  assert.deepEqual(fs.readdirSync(stateDir(h)), ["rec-1.delivered"], "only the delivery record: no hit was written, so no join marker");
+  assert.equal(finish(h), null);
 });
 
 const stopFields = (extra: Record<string, unknown>) => ({ session_id: SID, hook_event_name: "SubagentStop", agent_id: "stop-1",
@@ -109,116 +189,80 @@ function handbackTranscript(message: string, ok?: boolean, id = "toolu_h"): stri
   return file;
 }
 
-// Issue #950: the gate refuses the old page form once; only a delivered handback reaches the recorder.
-const OLD_FORM = "OBS-RESULT: wrote 2 11,12\n11 Build passes\n12 Endpoint answers";
-const reasonOf = (output: ReturnType<typeof gate>) => output?.hookSpecificOutput.permissionDecisionReason;
-
-test("a wrote handback in the old page form is refused once, and the corrected one is promoted once", () => {
+// A refusal is once per child; only a delivered handback reaches the recorder.
+test("corrected delivery promotes once and a resent old form warns after joining", () => {
   const h = home();
-  brief(h, "measured=1,2 findings=2\n");
-  const sent = (message: string, id: string) => handback(message, { agent_id: "gate-1", tool_use_id: id });
-  assert.equal(reasonOf(gate(sent(OLD_FORM, "toolu_g1"), h)), pageLinesReason());
-  assert.equal(pending(h), null, "a refused handback is never recorded");
-  assert.equal(gate(sent(HIT, "toolu_g2"), h), null);
-  assert.equal(record(sent(HIT, "toolu_g2"), h), null);
-  assert.equal(pending(h), "11\n");
-  assert.equal(promotion({ session_id: SID }, h), promotionReason(["11"]));
-  assert.equal(promotion({ session_id: SID }, h), null);
+  for (const [agent_id, message, page] of [["corrected", HIT, "11"], ["old-form", UNLABELLED, "13"]]) {
+    const sent = (text: string) => handback(text, { agent_id });
+    assert.equal(gate(sent(UNLABELLED), h)?.hookSpecificOutput.permissionDecisionReason, pageLinesReason());
+    assert.equal(gate(sent(message), h), null);
+    assert.equal(record(sent(message), h), null);
+    assert.equal(bind(h, agent_id), null);
+    const warnings: string[] = [];
+    assert.equal(finish(h, warnings), agent_id === "corrected" ? promotionReason([page!]) : null);
+    if (agent_id === "old-form") assert.match(warnings.join(" "), /page\(s\) 13 could not be read/);
+    assert.equal(finish(h), null);
+  }
 });
 
-test("a resend still in the old page form is delivered, and the recorder warns as before", () => {
+test("a page position past the exact bound brief warns and is never a hit", () => {
   const h = home();
-  brief(h, "measured=1 findings=1\n");
-  const sent = (id: string) => handback(UNLABELLED, { agent_id: "gate-2", tool_use_id: id });
-  assert.equal(reasonOf(gate(sent("toolu_g3"), h)), pageLinesReason());
-  assert.equal(gate(sent("toolu_g4"), h), null);
-  assert.match(String(record(sent("toolu_g4"), h)?.systemMessage), /^Kherep obs-promotion: the evidence labels of page\(s\) 13 could not be read/);
-  assert.equal(pending(h), null);
+  assert.equal(bind(h, "rec-1"), null);
+  assert.equal(record(handback("OBS-RESULT: wrote 1 13\n13 finding=3 evidence=assumed Third finding"), h), null);
+  const warnings: string[] = [];
+  assert.equal(finish(h, warnings), null);
+  assert.match(warnings.join(" "), /page\(s\) 13 could not be read/);
 });
 
-test("the stop hook joins a wrote final message itself", async () => {
-  const h = home();
-  brief(h, "measured=1 findings=2\n");
-  assert.equal(await stop(stopFields({ last_assistant_message: HIT }), { home: h, waitMs: 0 }), null);
-  assert.equal(pending(h), "11\n");
-  assert.match(String((await stop(stopFields({ last_assistant_message: UNLABELLED }), { home: h, waitMs: 0 }) as { systemMessage?: string })?.systemMessage),
-    /page\(s\) 13 could not be read/);
+test("normal final messages and only confirmed transcript handbacks can stage a promotion", async () => {
+  for (const source of ["final", "delivered", "unknown", "error"]) {
+    const h = home();
+    assert.equal(bind(h, "stop-1"), null);
+    const fields = source === "final" ? { last_assistant_message: HIT } : {
+      agent_transcript_path: handbackTranscript(HIT, source === "unknown" ? undefined : source === "delivered"),
+    };
+    const run = () => stop(stopFields(fields), { home: h, waitMs: 0 });
+    const output = await run();
+    if (source === "unknown" || source === "error") {
+      assert.match((output as { systemMessage?: string })?.systemMessage ?? "", /delivery was not confirmed|handback did not execute/);
+      assert.equal(finish(h), null);
+      continue;
+    }
+    assert.equal(output, null);
+    assert.equal(finish(h), promotionReason(["11"]));
+    assert.equal(await run(), null, "a resumed run's same payload");
+    assert.equal(finish(h), null);
+  }
 });
 
-test("a repeated wrote final message of the same agent is joined once", async () => {
+test("a recorded handback and its confirmed transcript fallback can never deliver twice", async () => {
   const h = home();
-  brief(h, "measured=1 findings=2\n");
-  assert.equal(await stop(stopFields({ last_assistant_message: HIT }), { home: h, waitMs: 0 }), null);
-  assert.equal(promotion({ session_id: SID }, h), promotionReason(["11"]));
-  assert.equal(await stop(stopFields({ last_assistant_message: `\n${HIT}` }), { home: h, waitMs: 0 }), null, "the resumed agent's same status line");
-  assert.equal(pending(h), null, "the consumed promotion is not written again");
-  assert.equal(await stop(stopFields({ agent_id: undefined, last_assistant_message: HIT }), { home: h, waitMs: 0 }), null);
-  assert.equal(pending(h), "11\n", "only without an agent id does the join run unguarded");
+  assert.equal(bind(h, "stop-1"), null);
+  assert.equal(record(handback(HIT, { agent_id: "stop-1", tool_use_id: "toolu_h" }), h), null);
+  assert.equal(finish(h), promotionReason(["11"]));
+  const fields = stopFields({ agent_transcript_path: handbackTranscript(HIT, true) });
+  assert.equal(await stop(fields, { home: h, waitMs: 0 }), null, "sees the recorder's verdict");
+  assert.equal(await stop(fields, { home: h, waitMs: 0 }), null, "fallback on the same result");
+  assert.equal(finish(h), null);
 });
 
-test("a handback without a tool_use_id is joined once by its status line", () => {
+test("the stop hook keeps a failed or empty final message as before and stages neither", async () => {
   const h = home();
-  brief(h, "measured=1 findings=2\n");
-  assert.equal(record(handback(HIT, { tool_use_id: undefined }), h), null);
-  assert.equal(promotion({ session_id: SID }, h), promotionReason(["11"]));
-  assert.equal(record(handback(HIT, { tool_use_id: undefined }), h), null);
-  assert.equal(pending(h), null);
-});
-
-test("the stop hook keeps a failed or empty final message as before and joins neither", async () => {
-  const h = home();
-  brief(h, "measured=1 findings=2\n");
+  assert.equal(bind(h, "stop-1"), null);
   assert.deepEqual(await stop(stopFields({ last_assistant_message: "OBS-RESULT: failed broker down" }), { home: h, waitMs: 0 }), { systemMessage: FAILED_MESSAGE });
   assert.equal(await stop(stopFields({ last_assistant_message: "OBS-RESULT: empty nothing new" }), { home: h, waitMs: 0 }), null);
-  assert.equal(pending(h), null);
+  assert.equal(finish(h), null);
 });
 
-test("the stop hook joins a handback seen in the transcript, after its own notice", async () => {
+test("legacy queued files and native results merge in numeric order with no duplicate page or continuation", () => {
   const h = home();
-  brief(h, "measured=1 findings=2\n");
-  assert.equal(await stop(stopFields({ agent_transcript_path: handbackTranscript(HIT, true) }), { home: h, waitMs: 0 }), null);
-  assert.equal(pending(h), "11\n");
-  const unconfirmed = await stop(stopFields({ agent_transcript_path: handbackTranscript(UNLABELLED, undefined, "toolu_u") }), { home: h, waitMs: 0 });
-  assert.match(String((unconfirmed as { systemMessage?: string }).systemMessage), /delivery was not confirmed; check the result by hand\. Kherep obs-promotion: .* 13 /);
-  const empty = await stop(stopFields({ agent_transcript_path: handbackTranscript("OBS-RESULT: empty nothing new", true, "toolu_e") }), { home: h, waitMs: 0 });
-  assert.equal(empty, null);
-});
-
-test("the stop hook leaves a recorded delivery to the recorder's join", async () => {
-  const h = home();
-  brief(h, "measured=1 findings=2\n");
-  fs.writeFileSync(path.join(stateDir(h), "stop-1.delivered"), "wrote\ttoolu_h\n");
-  assert.equal(await stop(stopFields({ agent_transcript_path: handbackTranscript(HIT, true) }), { home: h, waitMs: 0 }), null);
-  assert.equal(pending(h), null);
-});
-
-test("a handback joined once is never joined again after the Stop consumed it", async () => {
-  const h = home();
-  brief(h, "measured=1 findings=2\n");
-  assert.equal(record(handback(HIT, { agent_id: "stop-1", tool_use_id: "toolu_h" }), h), null);
-  assert.equal(promotion({ session_id: SID }, h), promotionReason(["11"]));
-  assert.equal(record(handback(HIT, { agent_id: "stop-1", tool_use_id: "toolu_h" }), h), null, "the recorder again");
-  assert.equal(await stop(stopFields({ agent_transcript_path: handbackTranscript(HIT, true) }), { home: h, waitMs: 0 }), null, "the stop hook, same handback");
-  assert.equal(pending(h), null, "nothing to deliver twice");
-  assert.equal(promotion({ session_id: SID }, h), null);
-});
-
-test("a resumed agent's earlier handback in the transcript is not joined again", async () => {
-  const h = home();
-  brief(h, "measured=1 findings=2\n");
-  assert.equal(await stop(stopFields({ agent_transcript_path: handbackTranscript(HIT, true) }), { home: h, waitMs: 0 }), null);
-  assert.equal(promotion({ session_id: SID }, h), promotionReason(["11"]));
-  const resumed = await stop(stopFields({ agent_transcript_path: handbackTranscript(HIT, true) }), { home: h, waitMs: 0 });
-  assert.equal(resumed, null, "the old handback, still the last one in the transcript");
-  assert.equal(pending(h), null);
-});
-
-test("promotion consumes a pending promotion once, whatever the payload's stop marker", () => {
-  const h = home();
-  brief(h, "measured=1 findings=2\n");
-  record(handback(HIT), h);
-  assert.equal(promotion({ session_id: SID, stop_hook_active: true }, h), promotionReason(["11"]));
-  assert.equal(promotion({ session_id: SID, stop_hook_active: true }, h), null);
+  assert.equal(bind(h, "rec-1"), null);
+  assert.equal(record(handback(HIT, { tool_use_id: undefined }), h), null);
+  fs.writeFileSync(path.join(stateDir(h), `${SID}.promote`), "11,2\n");
+  fs.writeFileSync(path.join(stateDir(h), `${SID}.promote.1.abcd`), "10,2\n");
+  assert.equal(finish(h), promotionReason(["2", "10", "11"]));
+  assert.equal(record(handback(HIT, { tool_use_id: undefined }), h), null);
+  assert.equal(finish(h), null);
   for (const value of [null, "text", [SID], { session_id: 7 }]) assert.equal(promotion(value, h), null);
 });
 
@@ -272,7 +316,7 @@ test("observation-stop: the observation block and a pending promotion merge into
   assert.equal(fs.existsSync(file), false);
 });
 
-test("dispatch-contract-guard records the brief of an allowed claude-obs dispatch, and only then", () => {
+test("dispatch-contract-guard leaves no session-wide brief after an allowed claude-obs dispatch", () => {
   const sid = randomUUID();
   const file = path.join(CHECKOUT_STATE, `${sid}.brief`);
   planted.push(file);
@@ -281,5 +325,99 @@ test("dispatch-contract-guard records the brief of an allowed claude-obs dispatc
   assert.match(denied, /OBS_BRIEF_FORMAT/);
   assert.equal(fs.existsSync(file), false, "a denied dispatch records nothing");
   spawnHook("dispatch-contract-guard.mts", dispatch(`Session id: ${sid}\n- relayed: the operator\n- measured: \`node x.test.mts\` -> 12 pass`));
-  assert.equal(fs.readFileSync(file, "utf8"), "measured=2 findings=2\n");
+  assert.equal(fs.existsSync(file), false, "only a confirmed Agent event can bind the brief");
+});
+
+test("an abandoned legacy session brief cannot assign the other child's measured position", () => {
+  const h = home();
+  brief(h, "measured=2 findings=2\n");
+  const first = "OBS-RESULT: wrote 1 21\n21 finding=1 evidence=assumed First finding";
+  const second = "OBS-RESULT: wrote 1 32\n32 finding=2 evidence=assumed Second finding";
+  assert.equal(record(handback(first, { agent_id: "cross-a" }), h), null);
+  assert.equal(record(handback(second, { agent_id: "cross-b" }), h), null);
+  assert.equal(promotion({ session_id: SID }, h), null);
+});
+
+test("an overlong page ID is refused once and remains visibly unreadable after delivery", () => {
+  const id = "1234567890123456789012345678901";
+  for (const normalPage of [true, false]) {
+    const h = home();
+    const status = normalPage ? `wrote 2 21,${id}\n21 finding=1 evidence=confirmed A finding` : `wrote 1 ${id}`;
+    const event = handback(`OBS-RESULT: ${status}`);
+    assert.equal(gate(event, h)?.hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(gate(event, h), null);
+    const warning = record(event, h)?.systemMessage ?? "";
+    assert.match(warning, /a listed page has an unreadable identifier/);
+    assert.ok(!warning.includes(id));
+    assert.equal(bind(h, "rec-1"), null);
+    assert.equal(finish(h), null);
+  }
+});
+
+test("resumed child handbacks keep the original binding and each distinct receipt promotes once", async () => {
+  const h = home();
+  assert.equal(bind(h, "stop-1"), null);
+  const second = "OBS-RESULT: wrote 1 22\n22 finding=1 evidence=assumed Resumed finding";
+  const firstEvent = handback(HIT, { agent_id: "stop-1", tool_use_id: "toolu_original" });
+  const secondStop = stopFields({ agent_transcript_path: handbackTranscript(second, true, "toolu_resumed") });
+  assert.equal(record(firstEvent, h), null);
+  assert.equal(finish(h), promotionReason(["11"]));
+  assert.equal(await stop(secondStop, { home: h, waitMs: 0 }), null);
+  assert.equal(finish(h), promotionReason(["22"]));
+  assert.equal(record(firstEvent, h), null);
+  assert.equal(await stop(secondStop, { home: h, waitMs: 0 }), null);
+  assert.equal(finish(h), null);
+});
+
+test("a missing run cache is quiet and an unreadable cache gives a fixed notice", () => {
+  const h = home();
+  const warnings: string[] = [];
+  assert.equal(finish(h, warnings), null);
+  assert.deepEqual(warnings, []);
+  fs.mkdirSync(path.dirname(stateDir(h)), { recursive: true });
+  fs.writeFileSync(stateDir(h), "not a cache directory");
+  assert.equal(finish(h, warnings), null);
+  assert.deepEqual(warnings, ["Kherep obs-promotion: the child result cache is unavailable; check the handback by hand."]);
+});
+
+test("failed receipt and warning marker claims warn without promoting and existing claims stay quiet", (t) => {
+  for (const marker of [".consumed", ".warned"]) {
+    const h = home();
+    if (marker === ".consumed") assert.equal(bind(h, "rec-1"), null);
+    assert.equal(record(handback(HIT), h), null);
+    const dir = stateDir(h);
+    const result = fs.readdirSync(dir).find((name) => name.endsWith(".result"));
+    assert.ok(result);
+    const target = path.join(dir, result.replace(/\.result$/, marker));
+    const original = fs.openSync;
+    const open = t.mock.method(fs, "openSync", (file: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+      if (file === target && flags === "wx") throw Object.assign(new Error("synthetic cache denial"), { code: "EACCES" });
+      return original(file, flags, mode);
+    });
+    const warnings: string[] = [];
+    try {
+      assert.equal(finish(h, warnings), null);
+      assert.deepEqual(warnings, ["Kherep obs-promotion: the child result cache is unavailable; check the handback by hand."]);
+      assert.equal(fs.existsSync(target), false);
+    } finally {
+      open.mock.restore();
+    }
+    warnings.length = 0;
+    if (marker === ".warned") {
+      assert.equal(finish(h, warnings), null);
+      assert.match(warnings.shift() ?? "", /could not be matched to its Agent dispatch/);
+      assert.equal(finish(h, warnings), null);
+      assert.equal(bind(h, "rec-1"), null);
+    }
+    assert.equal(finish(h), promotionReason(["11"]));
+    assert.equal(finish(h, warnings), null);
+    assert.deepEqual(warnings, []);
+  }
+});
+
+test("a successful legacy Task event can bind the same documented response shape", () => {
+  const h = home();
+  assert.equal(bind(h, "rec-1", MEASURED, "completed", { tool_name: "Task" }), null);
+  assert.equal(record(handback(HIT), h), null);
+  assert.equal(finish(h), promotionReason(["11"]));
 });

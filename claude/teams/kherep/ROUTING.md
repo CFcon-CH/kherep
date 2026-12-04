@@ -169,27 +169,23 @@ An empty result is a valid result. A turn that produced nothing new is written a
 and a result without that line, as a failure it reports to the user in the same turn; it is never
 read as a valid empty result. On Claude the check point is the SubagentStop hook
 `obs-result-check` together with the PostToolUse hook `obs-handback-record` and the PreToolUse gate
-`obs-handback-gate`: the gate refuses the first malformed handback of an agent id once, so
-`claude-obs` sends a corrected one, and within that one refusal, when the session's brief has a
-`measured:` finding, also a `wrote` handback whose page lines the promotion join cannot read; a report handed back through SubagentHandback is checked by the
-recorder and a malformed line is reported to the operator; a final
-message without a handback is sent back to `claude-obs` once with a fixed instruction; both warn the
-operator when the line is still malformed or reads `failed`, and quote nothing.
+`obs-handback-gate`. The gate gives each child one correction for a malformed status line or a
+`wrote` handback missing readable metadata for any listed page. Send the corrected lines with
+the same page list and create no further pages. The recorder checks delivered handbacks. The
+stop hook can ask for one correction to a malformed final message when there was no handback.
+Both report a remaining malformed line or a `failed` status without quoting the message.
 
-Promotion trigger (#731 PR-B). After an allowed observation dispatch the dispatch guard records
-the brief's `measured:` positions and finding count for the session, integers only, as
-`<session_id>.brief` in `.cache/obs-result-check/` beside the directory that holds the hook. The
-result names each page's finding position and evidence label: on Claude the page line
-`<id> finding=<n|-> evidence=<label> <title>`, on Codex the optional worker line
-`OBS-EVIDENCE: <id>:<n|->:<label>[,...]` after the receipt. The result check joins the two; a page
-filed `assumed` for a finding the brief marked `measured:` goes to `<session_id>.promote`, and the
-parent Stop hook consumes it and continues the turn once with a fixed instruction: run the
-Confluence broker evidence verb for each page with this turn's measurement, or state in the final
-message why it cannot be promoted. A marker alone never promotes a page. Labels that cannot be
-read against a measured brief, or a result without a session id or without a recorded brief whose
-pages could be a hit, give an operator warning naming the page ids, never a block. Each result is
-joined once, each join writes its own pending file, and the Stop hook claims every pending file of
-the session by renaming it before it reads it.
+Promotion trigger (#731 PR-B). Claude's `PostToolUse` hook on `Agent` and the legacy `Task` name binds the brief's
+`measured:` positions and finding count to the parent session id, parent tool-use id and the
+child id reported by the tool. The bound brief and the child's normalized `wrote` page metadata
+can arrive in either order. The parent Stop joins only the matching pair. For a page filed
+`assumed` for a finding the brief marked `measured:`, it continues the turn once with a fixed
+instruction to run the Confluence broker evidence verb with this turn's measurement or state
+why it cannot be promoted. A marker alone never promotes a page. Unreadable labels against a
+measured brief produce a warning naming the page ids. If a relevant result is still unbound
+when Stop runs, it can give a warning and the pair can be joined at a later parent Stop.
+Start a fresh Agent for a new observation brief. A resumed child keeps its original brief and
+each distinct delivered receipt can be joined once.
 
 Observations are stored in the Confluence knowledge space configured for this host, read from
 `<runtime-home>/kherep/confluence.json` and resolved at install time. A host without that file, or

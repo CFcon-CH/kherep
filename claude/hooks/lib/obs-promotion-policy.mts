@@ -49,10 +49,14 @@ export function parseBrief(text: string): BriefRecord | null {
 }
 
 // The page ids of a Claude `OBS-RESULT: wrote <n> <ids>` status line, the first non-empty line.
-export function claudeIds(message: string): string[] {
+export function claudeListedIds(message: string): string[] {
   const first = message.split(/\r?\n/).find((line) => line.trim()) ?? "";
   const match = WROTE_LINE.exec(first.trim());
-  return match ? match[1]!.split(/[\s,]+/).filter(Boolean).slice(1).filter((id) => PAGE_ID.test(id)) : [];
+  return match ? match[1]!.split(/[\s,]+/).filter(Boolean).slice(1) : [];
+}
+
+export function claudeIds(message: string): string[] {
+  return claudeListedIds(message).filter((id) => PAGE_ID.test(id));
 }
 
 // The Claude page lines after the status line; the first line of an id wins.

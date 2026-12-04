@@ -12,15 +12,18 @@ import { recognizeHistoricalManagedConfig } from "./historical-managed-artifacts
 import { configureMemoryNotify } from "./memory-provider.mts";
 import { reanchorSplitManagedBlock, UnknownManagedFragmentError, type Reanchored } from "./managed-block-split.mts";
 import { managedNodePaths, withManagedNodePaths } from "./node-path.mts";
+import { OBSERVATION_SERVER } from "./observation-projection.mts";
 import { managedOutboxRoots, projectOutboxWritableRoot } from "./outbox-writable-root.mts";
 import { managedFragmentFamily, retiredCentralBrainFragments, retireUnmanagedCentralBrainTable } from "./retired-central-brain.mts";
 import type { RetiredCentralBrainRender } from "./retired-central-brain.mts";
 import { enableHooks, setMarkedBlock, setTopLevelSetting, topLevelSetting } from "./text-merge.mts";
 import { restoreToolApprovals } from "./tool-approval-tables.mts";
 import { hasTomlStringReference, rewriteExactTomlStringArgs } from "./toml-args.mts";
+import { scanDocument } from "./toml-block-structure.mts";
 
 const MCP_TABLE_HEADER = /^[^\S\n\r\u2028\u2029]*\[\s*mcp_servers\s*\./m;
 const UNMATCHED_MCP = "Refusing to retain unmatched MCP tables in the managed block";
+const OBSERVATION_TABLE = `mcp_servers.${OBSERVATION_SERVER}`;
 export interface ConfigUpgradeOptions {
   startMarker: string;
   endMarker: string;
@@ -78,6 +81,18 @@ interface PluginSet {
   predecessorPlugins: Record<string, PluginMcpServer>;
 }
 
+function wouldReassignObservationPayload(config: string, offset: number, candidate: string, replacement: string): boolean {
+  if (!candidate.includes(`[${OBSERVATION_TABLE}]`)) return false;
+  const end = offset + candidate.length;
+  const publisher = scanDocument(config.replace(/^\uFEFF/, " ")).tables.find(({ address, span }) =>
+    address === OBSERVATION_TABLE && span.start >= offset && span.start < end && span.end > end);
+  if (!publisher) return false;
+  // TOML leaves ordinary keys attached to the preceding table even past a marker comment.
+  const carry = config.slice(end, publisher.span.end);
+  return carry.split("\n").some((line) => line.trim() && !line.trimStart().startsWith("#"))
+    && !scanDocument(replacement).tables.some(({ address }) => address === OBSERVATION_TABLE);
+}
+
 export function replaceExactManagedFragment(
   config: string,
   startMarker: string,
@@ -102,11 +117,12 @@ export function replaceExactManagedFragment(
       throw new Error("Refusing to replace an ambiguous exact known managed fragment");
     }
     const remainder = body.slice(0, currentOffset) + body.slice(currentOffset + next.length);
-    if (MCP_TABLE_HEADER.test(remainder)) throw unmatched();
-    return config;
+    if (!MCP_TABLE_HEADER.test(remainder)) return config;
+    // A shorter render can be the prefix of a complete, exactly known predecessor.
   }
 
   for (const candidate of candidates) {
+    if (currentOffset >= 0 && !candidate.startsWith(next)) continue;
     const offset = body.indexOf(candidate);
     if (offset < 0) continue;
     if (body.indexOf(candidate, offset + candidate.length) >= 0) {
@@ -115,8 +131,10 @@ export function replaceExactManagedFragment(
     const remainder = body.slice(0, offset) + body.slice(offset + candidate.length);
     if (MCP_TABLE_HEADER.test(remainder)) throw unmatched();
     const absolute = bodyStart + offset;
+    if (wouldReassignObservationPayload(config, absolute, candidate, next)) throw unmatched();
     return config.slice(0, absolute) + next + config.slice(absolute + candidate.length);
   }
+  if (currentOffset >= 0) throw unmatched();
   throw new UnknownManagedFragmentError([next, ...candidates]);
 }
 
@@ -171,9 +189,6 @@ export function preserveConfigUpgrade(
   options: ConfigUpgradeOptions,
 ): ConfigUpgradeResult {
   const hadManagedBlock = config.includes(options.startMarker);
-  const managedWasCurrent = hadManagedBlock && config
-    .slice(config.indexOf(options.startMarker), config.indexOf(options.endMarker))
-    .includes(options.managedReplacement.trim());
   const migratedMcpServers: string[] = [];
   let next = config;
   for (const name of new Set(options.mcpServerNames)) {
@@ -190,13 +205,13 @@ export function preserveConfigUpgrade(
   )) {
     throw new Error("Retired bridge reference remains in an unknown unmanaged MCP table");
   }
-  next = replaceExactManagedFragment(
+  const upgraded = replaceExactManagedFragment(
     next, options.startMarker, options.endMarker,
     options.knownManagedFragments, options.managedReplacement,
   );
   return {
-    config: next,
-    managedFragment: !hadManagedBlock ? "created" : managedWasCurrent ? "current" : "replaced",
+    config: upgraded,
+    managedFragment: !hadManagedBlock ? "created" : upgraded === next ? "current" : "replaced",
     migratedMcpServers,
   };
 }
@@ -248,6 +263,13 @@ export function prepareManagedConfig(config: string, options: ManagedConfigOptio
 
 function markers(options: ManagedConfigOptions): { start: string; end: string } {
   return { start: options.startMarker, end: options.endMarker };
+}
+
+function hasUnmanagedObservationPublisher(config: string, options: ManagedConfigOptions): boolean {
+  const text = config.replace(/^\uFEFF/, "");
+  const start = text.indexOf(options.startMarker), end = text.indexOf(options.endMarker, start);
+  return scanDocument(text).tables.some(({ address, span }) => address === OBSERVATION_TABLE
+    && (span.start < start || span.start >= end));
 }
 
 // `original` is the config as read, before a re-anchor, for the receipt.
@@ -400,11 +422,14 @@ function prepareAnchoredConfig(config: string, options: ManagedConfigOptions, or
       parityConfig.renderLegacyJavaScriptPrefix(predecessorRenderOptions),
     ].concat(historical);
   };
+  // Keep both publisher shapes recognizable, while external ownership controls only the new render.
+  const observationPublisher = options.observationPublisher && hasUnmanagedObservationPublisher(next, options)
+    ? undefined : options.observationPublisher;
   const upgrade = preserveConfigUpgrade(next, {
     startMarker: options.startMarker,
     endMarker: options.endMarker,
     knownManagedFragments: withManagedNodePaths(pluginSets.flatMap(knownFragments), options.node, previousNodes),
-    managedReplacement: parityConfig.render(currentRenderOptions),
+    managedReplacement: parityConfig.render({ ...currentRenderOptions, observationPublisher }),
     mcpServerNames: registryProjections.map(({ name }) => name),
     retiredBridge,
     currentBridge: options.registryBridge,
