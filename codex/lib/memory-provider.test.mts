@@ -187,14 +187,17 @@ test('macOS Computer Use wrapper detaches an owned predecessor that names a Node
  const wrapper = '/Users/example/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient';
  const oldNode = '/opt/homebrew/Cellar/node/25.8.1_1/bin/node';
  const hook = '/Users/example/.codex/hooks/kherep-maestro/codex-memory-notify.js';
- const previous = JSON.stringify([oldNode, hook]).replace(/\//g, '\/');
+ const previous = JSON.stringify([oldNode, hook]).replaceAll("/", String.raw`\/`);
  const source = `notify = ${JSON.stringify([wrapper, 'turn-ended', '--previous-notify', previous])}\nmodel = "keep"\n`;
+ assert.ok(source.includes(String.raw`\\/opt\\/homebrew`));
+ assert.deepEqual(JSON.parse(previous), [oldNode, hook]);
  const expected = `notify = ${JSON.stringify([wrapper, 'turn-ended'])}\nmodel = "keep"\n`;
  assert.equal(configureMemoryNotify(source, '/opt/homebrew/bin/node', hook, [oldNode]), expected);
  // Without the old path in the list, nothing matches and the line stays byte-exact.
  assert.equal(configureMemoryNotify(source, '/opt/homebrew/bin/node', hook), source);
  // A different binary with the same arguments is not the wrapper.
- const other = source.replace('SkyComputerUseClient\"', 'OtherClient\"');
+ const other = source.replace('SkyComputerUseClient"', 'OtherClient"');
+ assert.notEqual(other, source);
  assert.equal(configureMemoryNotify(other, '/opt/homebrew/bin/node', hook, [oldNode]), other);
 });
 

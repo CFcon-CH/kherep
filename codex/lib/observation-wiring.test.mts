@@ -1,8 +1,26 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
-import { render, command, contextCommand, hookGroup } from './parity-config.mts';
+import { render, renderPreviousHookCommands, command, contextCommand, hookGroup } from './parity-config.mts';
 import { observationWiring } from './observation-wiring.mts';
+
+
+test("binds and compares exceptional paths using the exact live POSIX and Windows pairs", () => {
+    const distinctiveHome = path.resolve("/synthetic/l'été $literal (fixture)");
+    const boundOptions = { ...options, contextHook: path.join(distinctiveHome, "hooks", "kherep-maestro-context.mts"),
+        hookDir: path.join(distinctiveHome, "hooks", "kherep-maestro") };
+    const current = frame(render(boundOptions));
+    const expected = frame(render({ ...boundOptions, contextWorkspace: workspace }));
+    const lease = observationWiring(current, distinctiveHome, node, workspace);
+    assert.equal(lease.contextEdits.length, 4);
+    const edited = [...lease.contextEdits].reverse().reduce((text, entry) =>
+        text.slice(0, entry.start) + entry.after + text.slice(entry.end), current);
+    assert.equal(edited, expected);
+    assert.deepEqual(observationWiring(edited, distinctiveHome, node, workspace).contextEdits, []);
+    const old = frame(renderPreviousHookCommands(boundOptions));
+    assert.notEqual(old, current);
+    assert.throws(() => observationWiring(old, distinctiveHome, node, workspace), /context-wiring-drift/);
+});
 
 const home = path.resolve('/synthetic/codex'), workspace = path.resolve('/synthetic/workspace');
 const node = process.execPath, contextHook = path.join(home, 'hooks', 'kherep-maestro-context.mts');

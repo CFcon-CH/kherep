@@ -3,6 +3,7 @@
 // group, the managed stdio table with its approval prompt, and the upgrade from
 // each block form an earlier installer wrote.
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 
 import {
@@ -48,6 +49,18 @@ test("the guard is the last entry of the MCP group, and no PreToolUse key moves"
 
 test("every historical renderer predates the guard", () => {
   for (const [name, value] of Object.entries(parity)) {
+    if (name === "renderPreviousHookCommands") {
+      const config = parity.renderPreviousHookCommands(renderOptions);
+      const group = preGroups(config).find(([header]) => header!.includes("|mcp__.*"));
+      assert.ok(group, "the MCP PreToolUse group is present");
+      const command = parity.command(renderOptions.node, path.join(renderOptions.hookDir, "codex-hook-adapter.mts"),
+        path.join(renderOptions.hookDir, "atlassian-destructive-guard.mts"), "pre", "--runtime", "codex");
+      const last = group.at(-1)!;
+      assert.equal(/^command = (".*")$/m.exec(last)?.[1], JSON.stringify(command));
+      assert.equal(/^commandWindows = (".*")$/m.exec(last)?.[1], JSON.stringify(`& ${command}`));
+      assert.equal(config.match(/atlassian-destructive-guard/g)?.length, 2);
+      continue;
+    }
     // Issue #507, part 4. The block right before the adapted guards already had the guard.
     // Issue #538. So had the block right before the adapted messaging intent entry.
     if (!["renderBeforeShellDispatcher", "renderBeforeAdaptedDirectGuards", "renderBeforeAdaptedIntentHook", "renderBeforeSelfAssignment"].includes(name)

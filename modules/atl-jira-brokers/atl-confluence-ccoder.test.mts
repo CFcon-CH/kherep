@@ -74,7 +74,7 @@ function harness(options: { env?: Record<string, string | undefined>; api?: (cal
     async readBodyBytes(file) { return file === BODY_FILE ? Buffer.from(OBS_BODY) : fs.promises.readFile(file); },
     async fetch(url, requestOptions) {
       calls.push({ url, options: requestOptions });
-      if (url.startsWith("https://auth.atlassian.com")) {
+      if (url === "https://auth.atlassian.com/oauth/token") {
         return response(200, { access_token: ACCESS_TOKEN, expires_in: 3600 });
       }
       if (url.endsWith("/_edge/tenant_info")) return response(200, { cloudId: CLOUD_ID });

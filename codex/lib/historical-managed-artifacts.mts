@@ -7,7 +7,11 @@ export interface TrustedHookRoots { node: string; contextHook: string; hookDir: 
 type Family = "baseline" | "previous-nudges" | "javascript";
 
 function encodedArgument(value: string): string {
-  return JSON.stringify(value.replace(/"/g, '\\"')).slice(1, -1);
+  // The legacy command inserted a backslash before each quote before the
+  // entire value was JSON-encoded. This is historical matching, not quoting
+  // for a shell.
+  const legacyQuote = JSON.stringify('\\"').slice(1, -1);
+  return value.split('"').map(segment => JSON.stringify(segment).slice(1, -1)).join(legacyQuote);
 }
 
 // Only installer-owned arguments are normalized; every other artifact byte matters.

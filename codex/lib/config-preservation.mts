@@ -368,8 +368,9 @@ function prepareAnchoredConfig(config: string, options: ManagedConfigOptions, or
       next, { ...currentRenderOptions, recallHooks: false, contextWorkspace: undefined, pluginMcpServers: plugins }, legacyRenderOptions, predecessorRenderOptions,
     );
     return [
-      ...[...currentVariants, ...beforeRecall].flatMap(value => [parityConfig.render(value),
-        ...(options.contextWorkspace === undefined ? [] : [parityConfig.render({ ...value, contextWorkspace: options.contextWorkspace })])]),
+      ...[...currentVariants, ...beforeRecall]
+        .flatMap(value => [value, ...(options.contextWorkspace === undefined ? [] : [{ ...value, contextWorkspace: options.contextWorkspace }])])
+        .flatMap(value => [parityConfig.render(value), parityConfig.renderPreviousHookCommands(value)]),
       ...[...beforeRecall, ...beforeControlPlaneWindowsVariants].flatMap((value) =>
         [parityConfig.renderBeforeShellDispatcher(value), parityConfig.renderBeforeAdaptedDirectGuards(value),
           parityConfig.renderBeforeAdaptedIntentHook(value), parityConfig.renderBeforeSelfAssignment(value),
@@ -380,11 +381,19 @@ function prepareAnchoredConfig(config: string, options: ManagedConfigOptions, or
       ...[...beforeRecall, ...beforeControlPlaneWindowsVariants,
         beforeWindowsCommands, beforeControlPlane].flatMap((current) => {
         const previousStop = { ...current, observationStopHook: false };
+        const previous = [current, previousStop, { ...current, observationStopHook: true },
+          { ...current, observationStopHook: undefined }].flatMap(value => {
+          const retired = options.retiredCentralBrain;
+          return [value, ...(!retired ? [] : [[], [retired.server]].map(servers => ({
+            ...value, memoryProvider: "central-brain" as const, nativeHooks: retired.nativeHooks,
+            mcpServers: [...value.mcpServers, ...servers],
+          })))].map(parityConfig.renderPreviousHookCommands);
+        });
         return [...managedFragmentFamily(current, previousStop),
-          ...retiredCentralBrainFragments(current, previousStop, options.retiredCentralBrain)];
+          ...retiredCentralBrainFragments(current, previousStop, options.retiredCentralBrain), ...previous];
       }).flatMap((fragment) => [fragment, parityConfig.withLegacySharedGuards(fragment)]),
-      parityConfig.render(currentLegacyOptions),
-      parityConfig.render(legacyRenderOptions),
+      parityConfig.renderPreviousHookCommands(currentLegacyOptions),
+      parityConfig.renderPreviousHookCommands(legacyRenderOptions),
       parityConfig.renderPreviousNudges({ ...predecessorRenderOptions, registryBridge: options.registryBridge }),
       parityConfig.renderPreviousNudgesPrefix({ ...predecessorRenderOptions, registryBridge: options.registryBridge }),
       parityConfig.renderLegacyJavaScript(predecessorRenderOptions),

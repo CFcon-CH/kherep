@@ -9,6 +9,20 @@ import { copyAdapter } from "./hook-adapter.fixture.mts";
 import { declareCopy } from "../../bootstrap/coverage-copy-fixture.mts";
 
 const GUARDS = ["commit-guard", "deploy-guard", "main-checkout-guard", "module-label-guard"];
+const GUARD_SOURCE = String.raw`import fs from "node:fs";
+import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
+const guard = basename(fileURLToPath(import.meta.url), ".mts");
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+fs.appendFileSync(new URL("./trace.jsonl", import.meta.url), JSON.stringify({ guard, payload }) + "\n");
+`;
+const ATTRIBUTION_SOURCE = String.raw`import fs from "node:fs";
+export function handleAttributionHook(payload, runtime) {
+  fs.appendFileSync(new URL("./trace.jsonl", import.meta.url),
+    JSON.stringify({ guard: "attribution", payload, runtime }) + "\n");
+}
+`;
+
 function fixture(t: import("node:test").TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "shell-dispatch-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -17,11 +31,9 @@ function fixture(t: import("node:test").TestContext) {
   copyAdapter(root);
   const trace = path.join(root, "trace.jsonl");
   fs.writeFileSync(trace, "");
-  for (const guard of GUARDS) fs.writeFileSync(path.join(root, `${guard}.mts`), `import fs from 'node:fs';
-const payload=JSON.parse(fs.readFileSync(0,'utf8'));
-fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({guard:${JSON.stringify(guard)},payload})+'\\n');`);
+  for (const guard of GUARDS) fs.writeFileSync(path.join(root, guard + ".mts"), GUARD_SOURCE);
   const attribution = path.join(root, "attribution-hook.mts");
-  fs.writeFileSync(attribution, `import fs from 'node:fs'; export function handleAttributionHook(payload,runtime){fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({guard:'attribution',payload,runtime})+'\\n');}`);
+  fs.writeFileSync(attribution, ATTRIBUTION_SOURCE);
   fs.writeFileSync(path.join(root, "config.mts"), "export const nodePaths=()=>({});");
   const run = (payload: unknown = { tool_name: "shell_command", tool_input: { command: "git status" } }, target = attribution) => spawnSync(process.execPath,
     [path.join(root, "shell-checks.mts"), target, "--runtime", "codex"], {
