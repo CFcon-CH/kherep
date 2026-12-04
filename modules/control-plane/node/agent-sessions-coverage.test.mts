@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { AGENT_RETENTION_MS, agentStatusesAll, listAllAgentSessions } from "./agent-sessions.mts";
+import { AGENT_RETENTION_MS, agentStatusesAll, listAllAgentSessions, registerAgentSession } from "./agent-sessions.mts";
 import { nodePaths, type NodePaths } from "./config.mts";
 
 // Issue #1156 coverage: the error paths of the two "all runtimes" readers —
@@ -70,4 +70,23 @@ test("listAllAgentSessions keeps a record inside the retention window but outsid
   writeRecord(file, NOW - 2 * 60 * 60_000); // two hours old: retained, not active
   assert.deepEqual(listAllAgentSessions(paths, NOW, 60 * 60_000), []);
   assert.ok(fs.existsSync(file), "a retained record must survive a narrow active window");
+});
+
+test("registerAgentSession propagates a readdir failure that is not absence", (t) => {
+  if (process.platform === "win32") return; // Windows has no POSIX read bit to take away
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-agent-reg-eacc-"));
+  const paths = nodePaths(root);
+  registerAgentSession(paths, "unsloth", NOW); // creates the runtime directory
+  const [runtimeDir] = fs.readdirSync(paths.agentSessions);
+  const dir = path.join(paths.agentSessions, runtimeDir);
+  t.after(() => {
+    fs.chmodSync(dir, 0o700);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  // Take the read bit away: ensureDir still succeeds because the directory
+  // exists, but readdirSync now fails with EACCES, which must propagate --
+  // a failed read is not an empty node.
+  fs.chmodSync(dir, 0o300);
+  assert.throws(() => registerAgentSession(paths, "unsloth", NOW),
+    (error: NodeJS.ErrnoException) => error.code === "EACCES");
 });
