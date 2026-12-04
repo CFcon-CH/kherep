@@ -44,11 +44,15 @@ function box(report: string | null, ageHours = 1): Box {
 // The context the hook emitted ("" when silent) and the spawns it asked for.
 function run(b: Box, env: Record<string, string | undefined> = {}, input = JSON.stringify({ cwd: WORKSPACE })) {
   const root = path.dirname(b.home);
-  const full: Record<string, string | undefined> = { ...process.env, CLAUDE_HOME: b.home, HOME: root, USERPROFILE: root,
+  const full: Record<string, string | undefined> = { SystemRoot: process.env.SystemRoot, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE,
+    CLAUDE_HOME: b.home, HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root,
     KHEREP_WORKSPACE: WORKSPACE, KHEREP_SMOKE_AUTOREFRESH: "1", KHEREP_BASH: process.execPath, KHEREP_EDGE_SPAWN: b.spawns, ...env };
   for (const key of Object.keys(full)) if (full[key] === undefined) delete full[key];
-  const r = spawnSync(process.execPath, ["--import", PRELOAD, HOOK], { input, encoding: "utf8", env: full, windowsHide: true });
+  const r = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", PRELOAD, HOOK],
+    { input, encoding: "utf8", env: full, windowsHide: true, timeout: 10_000 });
+  assert.ifError(r.error);
   assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, "");
   const context = r.stdout.trim() ? String(JSON.parse(r.stdout).hookSpecificOutput.additionalContext) : "";
   const spawned = fs.existsSync(b.spawns) ? fs.readFileSync(b.spawns, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]) : [];
   return { context, spawned };
@@ -106,6 +110,25 @@ test("a spawn that throws is no started run, and no lock is written", () => {
   const { context } = run(b, { KHEREP_EDGE_SPAWN: "throw" });
   assert.match(context, /no report has ever been written/);
   assert.doesNotMatch(context, STARTED);
+  assert.equal(fs.existsSync(lock(b)), false);
+});
+
+test("a missing interpreter leaves the manual hint and writes no refresh lock", () => {
+  const b = box(null);
+  const { context } = run(b, { KHEREP_BASH: path.join(path.dirname(b.home), "missing-bash.exe"), KHEREP_EDGE_SPAWN: undefined });
+  assert.deepEqual({
+    manual: /Run `bash kherep\/bootstrap\/smoke-test\.sh`/.test(context),
+    started: STARTED.test(context),
+    lock: fs.existsSync(lock(b)) ? fs.readFileSync(lock(b), "utf8") : undefined,
+  }, { manual: true, started: false, lock: undefined });
+});
+
+test("a spawn event with an invalid PID leaves the manual hint and writes no refresh lock", () => {
+  const b = box(null);
+  const { context, spawned } = run(b, { KHEREP_EDGE_SPAWN_PID: "-1" });
+  assert.match(context, /Run `bash kherep\/bootstrap\/smoke-test\.sh`/);
+  assert.doesNotMatch(context, STARTED);
+  assert.equal(spawned.length, 1);
   assert.equal(fs.existsSync(lock(b)), false);
 });
 

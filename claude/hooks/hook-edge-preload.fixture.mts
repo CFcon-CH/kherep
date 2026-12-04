@@ -7,6 +7,7 @@
 //                         contains path throws an error with code, or does nothing for "NOOP"
 //   KHEREP_EDGE_SPAWN     child_process.spawn starts nothing: it appends [command, ...args]
 //                         as one JSON line to this file, or throws EACCES for "throw"
+//   KHEREP_EDGE_SPAWN_PID overrides the PID of a synthetic spawned child
 //   KHEREP_EDGE_STDIN_TEXT  stdin is switched to text, so the byte reader refuses it
 //   KHEREP_EDGE_KILL      process.kill throws an error with this code (EPERM, ESRCH)
 //   KHEREP_EDGE_STDOUT    JSON { times, code?, name? }: the first `times` stdout writes throw
@@ -16,6 +17,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const PRELOAD = `import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const env = process.env;
@@ -34,7 +36,10 @@ if (env.KHEREP_EDGE_SPAWN) {
   childProcess.spawn = (command, args) => {
     if (env.KHEREP_EDGE_SPAWN === "throw") throw Object.assign(new Error("edge spawn"), { code: "EACCES" });
     fs.appendFileSync(env.KHEREP_EDGE_SPAWN, JSON.stringify([command, ...args]) + "\\n");
-    return { pid: 4194304, unref() {}, on() { return this; } };
+    const child = Object.assign(new EventEmitter(), { pid: Number(env.KHEREP_EDGE_SPAWN_PID ?? 4194304), unref() {} });
+    // The launched child has no exit/close event during this test.
+    process.nextTick(() => child.emit("spawn"));
+    return child;
   };
 }
 if (env.KHEREP_EDGE_STDIN_TEXT) process.stdin.setEncoding("utf8");

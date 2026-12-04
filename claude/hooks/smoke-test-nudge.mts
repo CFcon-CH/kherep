@@ -24,10 +24,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 
-import { isKherepScope, joinPathLike, productEnv, type ScopePayload } from "./lib/workspace-scope.mts";
-import { checkoutFor } from "./lib/orchestra-checkout.mts";
+import { readNudgeReport, startNudgeRefresh } from "./lib/nudge-refresh.mts";
+import { productEnv, type ScopePayload } from "./lib/workspace-scope.mts";
 
 // A full run costs minutes, so a daily limit is the ceiling that still keeps a
 // dead guard from surviving a working day unnoticed (the incident lasted 19h).
@@ -97,65 +96,20 @@ function refreshInFlight(): boolean {
   }
 }
 
-function smokeScriptFor(payload: ScopePayload | null): string {
-  const root = checkoutFor(payload, process.env.CLAUDE_HOME || path.join(os.homedir(), ".claude"));
-  if (!root) return "";
-  const script = joinPathLike(root, "bootstrap/smoke-test.sh");
-  return fs.existsSync(script) ? script : "";
-}
-
-// A bare "bash" resolves to the WSL stub in WindowsApps, which cannot read the
-// Windows paths the script is given. Git Bash is the interpreter this repo's
-// scripts are written for, so prefer it explicitly and fall back to PATH.
-const GIT_BASH_CANDIDATES = [
-  "C:/Program Files/Git/bin/bash.exe",
-  "C:/Program Files (x86)/Git/bin/bash.exe",
-];
-
-function resolveBash(): string {
-  const configured = productEnv(process.env, "BASH");
-  if (configured) return configured;
-  if (process.platform !== "win32") return "bash";
-  const local = process.env.LOCALAPPDATA
-    ? [`${process.env.LOCALAPPDATA.replace(/\\/g, "/")}/Programs/Git/bin/bash.exe`]
-    : [];
-  for (const candidate of [...GIT_BASH_CANDIDATES, ...local]) {
-    try {
-      if (fs.existsSync(candidate)) return candidate;
-    } catch {
-      /* keep looking */
-    }
-  }
-  return "bash";
-}
-
-// Detached: the caller must not wait minutes, and the run must survive this
-// process exiting. Output goes to the report file, so stdio is discarded.
-function spawnRefresh(payload: ScopePayload | null): boolean {
+async function spawnRefresh(payload: ScopePayload | null): Promise<boolean> {
   if (productEnv(process.env, "SMOKE_AUTOREFRESH") === "0") return false;
   if (refreshInFlight()) return false;
-  const script = smokeScriptFor(payload);
-  if (!script) return false;
+  const pid = await startNudgeRefresh(payload, "bootstrap/smoke-test.sh");
+  if (pid === null) return false;
+  // The process that made the spawn decision records the lock as soon as the
+  // start is confirmed. Waiting for the child would leave a window for another run.
   try {
-    const child = spawn(resolveBash(), [script], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    child.unref();
-    // The lock is written HERE, by the process that made the spawn decision, and
-    // as the first thing after it. Leaving it to the child would reintroduce the
-    // window in which a run exists and nothing records it.
-    try {
-      fs.mkdirSync(cacheDir(), { recursive: true });
-      fs.writeFileSync(lockPath(), String(child.pid), "utf8");
-    } catch {
-      /* an unwritable lock weakens the guard, it must never fail the run */
-    }
-    return true;
+    fs.mkdirSync(cacheDir(), { recursive: true });
+    fs.writeFileSync(lockPath(), String(pid), "utf8");
   } catch {
-    return false;
+    /* an unwritable lock weakens the guard, it must never fail the run */
   }
+  return true;
 }
 
 // Only the closing summary decides the verdict. Everything above it is free-form
@@ -212,20 +166,12 @@ const RUN_STARTED =
   "in the report for the next session start.";
 
 async function main(): Promise<void> {
-  let data: ScopePayload | null = {};
-  try {
-    data = JSON.parse((await (await import("./lib/stdin-reader.mts")).readStdinBytes({ maxBytes: null })).toString("utf8") || "{}") as ScopePayload | null;
-  } catch {
-    return;
-  }
-  if (!isKherepScope(data)) return;
-
-  const file = reportPath();
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(file);
-  } catch {
-    const started = spawnRefresh(data);
+  const bytes = await (await import("./lib/stdin-reader.mts")).readStdinBytes({ maxBytes: null });
+  const snapshot = readNudgeReport(bytes, reportPath);
+  if (!snapshot) return;
+  const { payload: data } = snapshot;
+  if (snapshot.kind === "missing") {
+    const started = await spawnRefresh(data);
     emit(
       "ORCHESTRA SMOKE-TEST: no report has ever been written. The install layout, the wired hooks and " +
         `the per-repo git hook coverage are unverified on this box. ${started ? RUN_STARTED : RUN_HINT}`
@@ -233,17 +179,11 @@ async function main(): Promise<void> {
     return;
   }
 
-  const ageHours = (Date.now() - stat.mtimeMs) / 3_600_000;
-  let report = "";
-  try {
-    report = fs.readFileSync(file, "utf8");
-  } catch {
-    return;
-  }
+  const { ageHours, file, report } = snapshot;
 
   const verdict = verdictOf(report);
   if (!verdict) {
-    const started = spawnRefresh(data);
+    const started = await spawnRefresh(data);
     emit(
       `ORCHESTRA SMOKE-TEST: the last report (${Math.round(ageHours)}h ago) is incomplete because it has no ` +
         "terminal SMOKE PASS or SMOKE FAIL marker, so the run aborted midway. Its partial results are not " +
@@ -257,7 +197,7 @@ async function main(): Promise<void> {
 
   // A fresh failing report already reflects reality, so a rerun would change
   // nothing - only staleness earns a refresh. Findings need a human.
-  const started = stale ? spawnRefresh(data) : false;
+  const started = stale && await spawnRefresh(data);
   const age = ageHours < 48 ? `${Math.round(ageHours)}h` : `${Math.round(ageHours / 24)}d`;
 
   if (verdict === "fail") {
