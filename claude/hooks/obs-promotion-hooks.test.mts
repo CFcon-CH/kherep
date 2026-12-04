@@ -90,12 +90,13 @@ test("a result missing its binding at one Stop stays pending; replays are silent
 test("the binder requires the documented Agent event, status, parent key, child and session", () => {
   const h = home();
   for (const [status, extra] of [
-    ["completed", { hook_event_name: "PreToolUse" }], ["completed", { tool_name: "Task" }],
-    ["completed", { tool_input: { subagent_type: "other", prompt: MEASURED } }], ["failed", {}],
+    ["completed", { hook_event_name: "PreToolUse" }], ["completed", { tool_name: "Other" }],
+    ["completed", { tool_input: { subagent_type: "other", prompt: MEASURED } }],
   ] as const) assert.equal(bind(h, "rec-1", MEASURED, status, extra), null);
   for (const extra of [
     { tool_use_id: undefined }, { session_id: undefined }, { tool_input: { subagent_type: "claude-obs" } },
-    { tool_response: { status: "completed", agent_id: "rec-1" } },
+    { tool_response: { status: "completed", agent_id: "rec-1" } }, { tool_response: { status: "unexpected" } },
+    { tool_input: { subagent_type: "claude-obs", prompt: "No marked findings" } },
   ]) assert.match(bind(h, "rec-1", MEASURED, "completed", extra)?.systemMessage ?? "", /could not be bound to its child/);
   assert.equal(fs.existsSync(stateDir(h)), false);
 });
@@ -366,4 +367,57 @@ test("resumed child handbacks keep the original binding and each distinct receip
   assert.equal(record(firstEvent, h), null);
   assert.equal(await stop(secondStop, { home: h, waitMs: 0 }), null);
   assert.equal(finish(h), null);
+});
+
+test("a missing run cache is quiet and an unreadable cache gives a fixed notice", () => {
+  const h = home();
+  const warnings: string[] = [];
+  assert.equal(finish(h, warnings), null);
+  assert.deepEqual(warnings, []);
+  fs.mkdirSync(path.dirname(stateDir(h)), { recursive: true });
+  fs.writeFileSync(stateDir(h), "not a cache directory");
+  assert.equal(finish(h, warnings), null);
+  assert.deepEqual(warnings, ["Kherep obs-promotion: the child result cache is unavailable; check the handback by hand."]);
+});
+
+test("failed receipt and warning marker claims warn without promoting and existing claims stay quiet", (t) => {
+  for (const marker of [".consumed", ".warned"]) {
+    const h = home();
+    if (marker === ".consumed") assert.equal(bind(h, "rec-1"), null);
+    assert.equal(record(handback(HIT), h), null);
+    const dir = stateDir(h);
+    const result = fs.readdirSync(dir).find((name) => name.endsWith(".result"));
+    assert.ok(result);
+    const target = path.join(dir, result.replace(/\.result$/, marker));
+    const original = fs.openSync;
+    const open = t.mock.method(fs, "openSync", (file: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+      if (file === target && flags === "wx") throw Object.assign(new Error("synthetic cache denial"), { code: "EACCES" });
+      return original(file, flags, mode);
+    });
+    const warnings: string[] = [];
+    try {
+      assert.equal(finish(h, warnings), null);
+      assert.deepEqual(warnings, ["Kherep obs-promotion: the child result cache is unavailable; check the handback by hand."]);
+      assert.equal(fs.existsSync(target), false);
+    } finally {
+      open.mock.restore();
+    }
+    warnings.length = 0;
+    if (marker === ".warned") {
+      assert.equal(finish(h, warnings), null);
+      assert.match(warnings.shift() ?? "", /could not be matched to its Agent dispatch/);
+      assert.equal(finish(h, warnings), null);
+      assert.equal(bind(h, "rec-1"), null);
+    }
+    assert.equal(finish(h), promotionReason(["11"]));
+    assert.equal(finish(h, warnings), null);
+    assert.deepEqual(warnings, []);
+  }
+});
+
+test("a successful legacy Task event can bind the same documented response shape", () => {
+  const h = home();
+  assert.equal(bind(h, "rec-1", MEASURED, "completed", { tool_name: "Task" }), null);
+  assert.equal(record(handback(HIT), h), null);
+  assert.equal(finish(h), promotionReason(["11"]));
 });

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { observationBriefIssue } from "./lib/obs-brief-policy.mts";
 import { homeOf, prune } from "./lib/obs-handback-state.mts";
 import { briefRecord } from "./lib/obs-promotion-policy.mts";
 import { bindRun } from "./lib/obs-run-binding.mts";
@@ -16,13 +17,14 @@ function object(value: unknown): Record<string, unknown> | null {
 
 export function decide(value: unknown, home: string): { systemMessage: string } | null {
   const event = object(value);
-  if (event?.hook_event_name !== "PostToolUse" || event.tool_name !== "Agent") return null;
+  if (event?.hook_event_name !== "PostToolUse" || (event.tool_name !== "Agent" && event.tool_name !== "Task")) return null;
   const input = object(event.tool_input);
   if (input?.subagent_type !== "claude-obs") return null;
   const result = object(event.tool_response);
-  if (result?.status !== "completed" && result?.status !== "async_launched") return null;
+  if (result?.status !== "completed" && result?.status !== "async_launched") return { systemMessage: UNBOUND };
   prune(home);
-  if (typeof input.prompt !== "string" || !bindRun(home, event.session_id, result.agentId, event.tool_use_id, briefRecord(input.prompt))) {
+  if (typeof input.prompt !== "string" || observationBriefIssue(input.prompt)
+    || !bindRun(home, event.session_id, result.agentId, event.tool_use_id, briefRecord(input.prompt))) {
     return { systemMessage: UNBOUND };
   }
   return null;
@@ -38,7 +40,7 @@ async function main(): Promise<void> {
   }
 }
 
-// Match the invoked or real path, including Node versions without import.meta.main.
+// Match the invoked and resolved paths for compatibility with older Node versions.
 function isMainModule(): boolean {
   const entry = process.argv[1] || "";
   try {

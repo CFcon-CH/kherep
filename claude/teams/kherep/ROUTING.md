@@ -175,7 +175,7 @@ the same page list and create no further pages. The recorder checks delivered ha
 stop hook can ask for one correction to a malformed final message when there was no handback.
 Both report a remaining malformed line or a `failed` status without quoting the message.
 
-Promotion trigger (#731 PR-B). Claude's `PostToolUse` hook on `Agent` binds the brief's
+Promotion trigger (#731 PR-B). Claude's `PostToolUse` hook on `Agent` and the legacy `Task` name binds the brief's
 `measured:` positions and finding count to the parent session id, parent tool-use id and the
 child id reported by the tool. The bound brief and the child's normalized `wrote` page metadata
 can arrive in either order. The parent Stop joins only the matching pair. For a page filed

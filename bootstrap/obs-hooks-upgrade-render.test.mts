@@ -32,7 +32,7 @@ const PREVIOUS_STOP_ENTRY: Hook = {
 function previousTemplate(): unknown {
   const settings = JSON.parse(fs.readFileSync(SOURCE, "utf8")) as { hooks: Hooks };
   settings.hooks.PreToolUse = settings.hooks.PreToolUse!.filter((group) => group.matcher !== "SubagentHandback");
-  settings.hooks.PostToolUse = settings.hooks.PostToolUse!.filter((group) => group.matcher !== "SubagentHandback" && group.matcher !== "Agent");
+  settings.hooks.PostToolUse = settings.hooks.PostToolUse!.filter((group) => group.matcher !== "SubagentHandback" && group.matcher !== "Agent|Task");
   const stop = settings.hooks.SubagentStop!.find((group) => group.matcher === "claude-obs")!;
   stop.hooks = [PREVIOUS_STOP_ENTRY];
   return settings;
@@ -75,8 +75,8 @@ test("an upgrade from the previous template keeps exactly one entry of each obse
       assert.deepEqual(wired(before, "obs-handback-record.mts"), [], `${profile}: the previous template has no recorder`);
       assert.deepEqual(wired(before, "obs-handback-gate.mts"), [], `${profile}: the previous template has no gate`);
       assert.deepEqual(wired(after, "obs-result-check.mts"), [{ event: "SubagentStop", matcher: "claude-obs" }], profile);
-      assert.deepEqual(wired(after, "obs-agent-bind.mts"), [{ event: "PostToolUse", matcher: "Agent" }], profile);
-      const bind = after.PostToolUse!.find((group) => group.matcher === "Agent")!.hooks;
+      assert.deepEqual(wired(after, "obs-agent-bind.mts"), [{ event: "PostToolUse", matcher: "Agent|Task" }], profile);
+      const bind = after.PostToolUse!.find((group) => group.matcher === "Agent|Task")!.hooks;
       assert.equal(bind.length, 1, profile);
       assert.match(bind[0]!.command ?? "", /hook-runtime\/entry\.mts" reader "[^"\n]+\/hooks\/obs-agent-bind\.mts"$/);
       assert.equal(bind[0]!.timeout, 10, profile);
@@ -89,7 +89,7 @@ test("an upgrade from the previous template keeps exactly one entry of each obse
   }
 });
 
-test("the rendered Agent entry runs through the staged runtime and creates the binding receipt", (t) => {
+test("the rendered Agent and Task entry runs through the staged runtime and creates binding receipts", (t) => {
   const root = path.resolve(import.meta.dirname, "..");
   const manifest = new Set(fs.readFileSync(path.join(root, "bootstrap/manifest/files.txt"), "utf8").split(/\r?\n/));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "obs-agent-bind-install-"));
@@ -101,8 +101,8 @@ test("the rendered Agent entry runs through the staged runtime and creates the b
   quietly(() => renderSettings([process.platform === "win32" ? "win" : "mac", "/example/Kherep", "/example/credentials",
     home, SOURCE, project, "-", "-", user, path.join(home, "project.rendered.json")]));
   const settings = JSON.parse(fs.readFileSync(user, "utf8")) as { hooks: Hooks };
-  assert.deepEqual(wired(settings.hooks, "obs-agent-bind.mts"), [{ event: "PostToolUse", matcher: "Agent" }]);
-  const command = settings.hooks.PostToolUse!.find((group) => group.matcher === "Agent")!.hooks[0]!.command;
+  assert.deepEqual(wired(settings.hooks, "obs-agent-bind.mts"), [{ event: "PostToolUse", matcher: "Agent|Task" }]);
+  const command = settings.hooks.PostToolUse!.find((group) => group.matcher === "Agent|Task")!.hooks[0]!.command;
   const parsed = /^node "([^"\n]+)" (reader) "([^"\n]+)"$/.exec(command ?? "");
   assert.ok(parsed, "the rendered invocation has the runtime entry, reader mode and hook as separate arguments");
   const [, entry, mode, target] = parsed;
@@ -135,8 +135,10 @@ test("the rendered Agent entry runs through the staged runtime and creates the b
     input, encoding: "utf8", windowsHide: true,
     env: { SYSTEMROOT: process.env.SYSTEMROOT, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE },
   });
-  const run = invoke(JSON.stringify(event));
-  assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""]);
+  for (const tool_name of ["Agent", "Task"]) {
+    const run = invoke(JSON.stringify({ ...event, tool_name, session_id: `session-fixture-${tool_name.toLowerCase()}` }));
+    assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""]);
+  }
   const bad = invoke("{");
   assert.deepEqual([bad.status, bad.stderr], [0, ""]);
   const rejected = { systemMessage: "Kherep obs-promotion: the Agent dispatch could not be bound to its child; check the handback by hand." };
@@ -144,8 +146,11 @@ test("the rendered Agent entry runs through the staged runtime and creates the b
   const unbound = invoke(JSON.stringify({ ...event, tool_response: { status: "completed" } }));
   assert.deepEqual([unbound.status, JSON.parse(unbound.stdout), unbound.stderr], [0, rejected, ""]);
   const state = path.join(home, ".cache", "obs-result-check");
-  const [bound, ...extra] = fs.readdirSync(state);
-  assert.match(bound ?? "", /^session-fixture\.run\.[a-f0-9]{64}\.bind$/);
-  assert.deepEqual(extra, []);
-  assert.equal(fs.readFileSync(path.join(state, bound!), "utf8"), "toolu_agent_fixture\nmeasured=1 findings=1\n");
+  const bound = fs.readdirSync(state).sort();
+  assert.equal(bound.length, 2);
+  for (const [index, tool] of ["agent", "task"].entries()) {
+    const file = bound[index]!;
+    assert.match(file, new RegExp(`^session-fixture-${tool}\\.run\\.[a-f0-9]{64}\\.bind$`));
+    assert.equal(fs.readFileSync(path.join(state, file), "utf8"), "toolu_agent_fixture\nmeasured=1 findings=1\n");
+  }
 });
