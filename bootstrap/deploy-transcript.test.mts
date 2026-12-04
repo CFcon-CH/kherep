@@ -4,7 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { humanText, transcriptLines } from "../claude/hooks/lib/deploy-transcript.mts";
+import { humanText, transcriptTail } from "../claude/hooks/lib/deploy-transcript.mts";
+
+// One window of 1 MiB, larger than every fixture here; the tail tests are in deploy-transcript-tail.test.mts.
+const read = (selector: unknown, hooks: string) => transcriptTail(selector, hooks, 1024 * 1024);
+// A refused read: no lines, and the fixed reason that tells it apart from an empty transcript.
+function refused(selector: unknown, hooks: string, reason: string): void {
+  assert.deepEqual(read(selector, hooks), { lines: [], start: 0, size: 0, error: reason });
+}
 
 function fixture(t: test.TestContext) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "deploy-transcript-library-779-")));
@@ -21,31 +28,31 @@ function fixture(t: test.TestContext) {
 
 test("reads nonempty transcript lines from the installation's projects directory", (t) => {
   const f = fixture(t);
-  assert.deepEqual(transcriptLines(f.transcript, f.hooks), ["first", "second"]);
+  assert.deepEqual(read(f.transcript, f.hooks), { lines: ["first", "second"], start: 0, size: 16 });
 });
 
 test("rejects selectors that are not absolute strings or contain NUL", (t) => {
   const f = fixture(t);
   for (const selector of [undefined, null, 1, {}, "relative.jsonl", `${f.transcript}\0`]) {
-    assert.deepEqual(transcriptLines(selector, f.hooks), []);
+    refused(selector, f.hooks, "invalid transcript path");
   }
 });
 
 test("rejects an installation directory not named hooks", (t) => {
   const f = fixture(t);
-  assert.deepEqual(transcriptLines(f.transcript, f.project), []);
+  refused(f.transcript, f.project, "untrusted hooks directory");
 });
 
 test("rejects a missing hooks directory", (t) => {
   const f = fixture(t);
-  assert.deepEqual(transcriptLines(f.transcript, path.join(f.root, "missing", "hooks")), []);
+  refused(f.transcript, path.join(f.root, "missing", "hooks"), "transcript not readable");
 });
 
 test("rejects a projects root that is a regular file", (t) => {
   const f = fixture(t);
   fs.rmSync(f.projects, { recursive: true });
   fs.writeFileSync(f.projects, "synthetic");
-  assert.deepEqual(transcriptLines(f.transcript, f.hooks), []);
+  refused(f.transcript, f.hooks, "untrusted projects root");
 });
 
 test("rejects a symlinked projects root", (t) => {
@@ -58,18 +65,18 @@ test("rejects a symlinked projects root", (t) => {
     if ((error as NodeJS.ErrnoException).code === "EPERM") return t.skip("symlink creation unavailable");
     throw error;
   }
-  assert.deepEqual(transcriptLines(f.transcript, f.hooks), []);
+  refused(f.transcript, f.hooks, "untrusted projects root");
 });
 
 test("rejects a missing projects root", (t) => {
   const f = fixture(t);
   fs.rmSync(f.projects, { recursive: true });
-  assert.deepEqual(transcriptLines(f.transcript, f.hooks), []);
+  refused(f.transcript, f.hooks, "transcript not readable");
 });
 
 test("rejects a transcript selector naming the projects root itself", (t) => {
   const f = fixture(t);
-  assert.deepEqual(transcriptLines(f.projects, f.hooks), []);
+  refused(f.projects, f.hooks, "transcript outside projects root");
 });
 
 test("rejects a transcript outside projects, including a sibling with the same prefix", (t) => {
@@ -79,18 +86,18 @@ test("rejects a transcript outside projects, including a sibling with the same p
   const outside = path.join(sibling, "synthetic.jsonl");
   fs.writeFileSync(outside, "outside");
   for (const selector of [f.root, outside]) {
-    assert.deepEqual(transcriptLines(selector, f.hooks), []);
+    refused(selector, f.hooks, "transcript outside projects root");
   }
 });
 
 test("rejects a missing transcript", (t) => {
   const f = fixture(t);
-  assert.deepEqual(transcriptLines(path.join(f.project, "missing.jsonl"), f.hooks), []);
+  refused(path.join(f.project, "missing.jsonl"), f.hooks, "transcript not readable");
 });
 
 test("rejects a directory transcript", (t) => {
   const f = fixture(t);
-  assert.deepEqual(transcriptLines(f.project, f.hooks), []);
+  refused(f.project, f.hooks, "transcript is not a regular file");
 });
 
 test("rejects a leaf symlink even when its target is inside projects", (t) => {
@@ -102,7 +109,7 @@ test("rejects a leaf symlink even when its target is inside projects", (t) => {
     if ((error as NodeJS.ErrnoException).code === "EPERM") return t.skip("symlink creation unavailable");
     throw error;
   }
-  assert.deepEqual(transcriptLines(link, f.hooks), []);
+  refused(link, f.hooks, "transcript is not a regular file");
 });
 
 test("rejects a file replaced between lstat and open", (t) => {
@@ -114,7 +121,7 @@ test("rejects a file replaced between lstat and open", (t) => {
     fs.renameSync(replacement, f.transcript);
     return open(file, flags);
   });
-  assert.deepEqual(transcriptLines(f.transcript, f.hooks), []);
+  refused(f.transcript, f.hooks, "transcript changed during open");
 });
 
 test("rejects a descriptor whose device changed after open", (t) => {
@@ -125,22 +132,36 @@ test("rejects a descriptor whose device changed after open", (t) => {
     opened.dev += 1;
     return opened;
   });
-  assert.deepEqual(transcriptLines(f.transcript, f.hooks), []);
+  refused(f.transcript, f.hooks, "transcript changed during open");
 });
 
 test("rejects a descriptor that is no longer a regular file", (t) => {
   const f = fixture(t);
   const directory = fs.statSync(f.project);
   t.mock.method(fs, "fstatSync", () => directory);
-  assert.deepEqual(transcriptLines(f.transcript, f.hooks), []);
+  refused(f.transcript, f.hooks, "transcript changed during open");
 });
 
 test("closes the descriptor when reading fails", (t) => {
   const f = fixture(t);
   const close = t.mock.method(fs, "closeSync");
-  t.mock.method(fs, "readFileSync", () => { throw new Error("synthetic read failure"); });
-  assert.deepEqual(transcriptLines(f.transcript, f.hooks), []);
+  t.mock.method(fs, "readSync", () => { throw new Error("synthetic read failure"); });
+  refused(f.transcript, f.hooks, "transcript not readable");
   assert.equal(close.mock.callCount(), 1);
+});
+
+test("closes the descriptor and reports a transcript that shrank during the read", (t) => {
+  const f = fixture(t);
+  const close = t.mock.method(fs, "closeSync");
+  t.mock.method(fs, "readSync", () => 0);
+  refused(f.transcript, f.hooks, "transcript shrank during read");
+  assert.equal(close.mock.callCount(), 1);
+});
+
+test("an empty transcript is no failure", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(f.transcript, "");
+  assert.deepEqual(read(f.transcript, f.hooks), { lines: [], start: 0, size: 0 });
 });
 
 test("preserves ordinary human text", () => {
