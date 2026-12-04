@@ -1,6 +1,6 @@
 /** Validate the observation-owned native hook entries without rewriting other groups. */
 import path from 'node:path';
-import { command, contextCommand, hookGroup } from './parity-config.mts';
+import { contextHookCommands, hookCommands, hookGroup } from './parity-config.mts';
 import { managedNodePaths } from './node-path.mts';
 import { isToolApprovalTable } from './tool-approval-tables.mts';
 import { scanDocument, structure, type ScannedTable, type Span } from './toml-block-structure.mts';
@@ -33,9 +33,8 @@ export function observationWiring(config: string, home: string, node: string, wo
     const variants = nodes.flatMap(executable => [true, false].flatMap(windows =>
         [undefined, workspace].map(binding => ({ executable, windows, binding }))));
     const selected = variants.find(({ executable, windows, binding }) => entries.every((entry, index) => {
-        const cmd = contextCommand(executable, context, binding);
-        const expected = scanDocument(hookGroup(events[index], '', [{ command: cmd,
-            ...(windows ? { commandWindows: `& ${cmd}` } : {}),
+        const commands = contextHookCommands(executable, context, binding, windows);
+        const expected = scanDocument(hookGroup(events[index], '', [{ ...commands,
             status: events[index] === 'SessionStart' ? 'Loading Kherep Maestro' : 'Applying evidence-first routing' }])).tables[1].payload;
         return JSON.stringify(expected) === JSON.stringify(entry.payload);
     }));
@@ -43,9 +42,11 @@ export function observationWiring(config: string, home: string, node: string, wo
     const selectedNode = selected.executable;
     const contextEdits: ContextCommandEdit[] = [];
     if (selected.binding === undefined) for (const entry of entries) {
-        const old = contextCommand(selectedNode, context), next = contextCommand(selectedNode, context, workspace);
-        for (const [key, prefix] of [['command', ''], ...(selected.windows ? [['commandWindows', '& ']] : [])]) {
-            const before = `${key} = ${JSON.stringify(prefix + old)}`, after = `${key} = ${JSON.stringify(prefix + next)}`;
+        const old = contextHookCommands(selectedNode, context, undefined, selected.windows);
+        const next = contextHookCommands(selectedNode, context, workspace, selected.windows);
+        for (const key of ['command', 'commandWindows'] as const) {
+            if (old[key] === undefined) continue;
+            const before = `${key} = ${JSON.stringify(old[key])}`, after = `${key} = ${JSON.stringify(next[key])}`;
             const text = config.slice(entry.span.start, entry.span.end);
             const offset = text.indexOf(before);
             if (offset < 0 || text.indexOf(before, offset + before.length) >= 0) throw new Error('observation-context-wiring-drift');
@@ -62,10 +63,8 @@ export function observationWiring(config: string, home: string, node: string, wo
     const next = doc.tables.find(t => t.span.start > group.span.start && !(t.path[0] === 'hooks' && t.path[1] === 'SubagentStop' && t.path.length > 2));
     const fragment = config.slice(group.span.start, Math.min(next?.span.start ?? end, end)).trim();
     const executable = selectedNode!;
-    const resultVariants = [true, false].map(windows => {
-        const cmd = command(executable, path.join(hookDir, 'codex-obs-result-check.mts'));
-        return hookGroup('SubagentStop', 'codex-obs', [{ command: cmd, ...(windows ? { commandWindows: `& ${cmd}` } : {}) }]);
-    });
+    const resultVariants = [true, false].map(windows =>
+        hookGroup('SubagentStop', 'codex-obs', [hookCommands([executable, path.join(hookDir, 'codex-obs-result-check.mts')], windows)]));
     if (!resultVariants.includes(fragment))
         throw new Error('observation-result-wiring-drift');
     // Issue #921: a tool approval table the Codex app wrote is the operator's, not drift.

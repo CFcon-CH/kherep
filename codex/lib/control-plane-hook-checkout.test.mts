@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { prepareManagedConfig } from "./config-preservation.mts";
 import type { McpProjection, McpServerSpec } from "./contracts.mts";
 import { legacyForm } from "./legacy-control-plane-form.mts";
-import { command, hookGroup, render } from "./parity-config.mts";
+import { hasExactExternalDeliverHooks } from "./control-plane-hook-path.mts";
+import { command, ENTRY_NODE_FLAG, hookCommands, hookGroup, render, type HookSpec } from "./parity-config.mts";
 
 // Issues #70 and #503. Every installer before the stable entry point wrote the
 // checkout or source pin it ran from into the Control Plane hook commands. An
@@ -87,6 +88,26 @@ const A = options(CHECKOUT_A);
 const B = options(CHECKOUT_B);
 const renderA = { ...A, mcpServers: A.registryProjections as McpServerSpec[] };
 const renderB = { ...B, mcpServers: B.registryProjections as McpServerSpec[] };
+
+test("recognizes exact live external delivery pairs and their known predecessor", () => {
+  const node = String.raw`C:\Synthetic\node.exe`;
+  const entry = String.raw`C:\Synthetic\a $literal's directory\codex-control-plane-hook.mts`;
+  const argv = [node, ENTRY_NODE_FLAG, entry, "deliver", "--runtime", "codex"];
+  const groups = (spec: HookSpec) => [
+    hookGroup("SessionStart", "startup|resume|clear|compact", [spec]),
+    hookGroup("UserPromptSubmit", "", [spec]),
+    hookGroup("Stop", "", [spec]),
+  ].join("\n\n");
+  const live = groups(hookCommands(argv));
+  const oldCommand = command(...argv);
+  const prior = groups({ command: oldCommand, commandWindows: "& " + oldCommand });
+  assert.notEqual(live, prior);
+  for (const exact of [live, prior]) {
+    assert.equal(hasExactExternalDeliverHooks(exact, node, entry, undefined, START, END), true);
+    assert.equal(hasExactExternalDeliverHooks(exact.replace("startup|resume|clear|compact", "startup"), node, entry, undefined, START, END), false);
+  }
+});
+
 const fragmentB = render(renderB).trim();
 
 const TRUST = ["[hooks.state]", "", '[hooks.state."fixture:stop:0:0"]', 'trusted_hash = "sha256:fixture"', ""].join("\n");

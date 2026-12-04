@@ -61,7 +61,7 @@ function harness(options: Options = {}) {
     },
     async fetch(url, requestOptions) {
       calls.push({ url, options: requestOptions });
-      if (url.startsWith("https://auth.atlassian.com")) {
+      if (url === "https://auth.atlassian.com/oauth/token") {
         const body = JSON.parse(String(requestOptions?.body ?? "{}")) as { client_secret?: string };
         return options.token
           ? options.token(body)

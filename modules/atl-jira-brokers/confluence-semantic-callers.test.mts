@@ -102,7 +102,7 @@ function cli(credEnv: string, env: Record<string, string>) {
   const injected: Injected = {
     env: { KHEREP_ATL_SITE: "https://wiki.example.com", [credEnv]: "/creds", SystemRoot: process.env.SystemRoot ?? "", ...env },
     readFile: async () => "Client ID: client-id-for-tests\nSecret: secret-for-tests-1234\n",
-    fetch: async (url) => (url.startsWith("https://auth.atlassian.com") ? { status: 200, ok: true, async json() { return { access_token: "t", expires_in: 3600 }; }, async text() { return ""; } }
+    fetch: async (url) => (url === "https://auth.atlassian.com/oauth/token" ? { status: 200, ok: true, async json() { return { access_token: "t", expires_in: 3600 }; }, async text() { return ""; } }
       : url.endsWith("/_edge/tenant_info") ? { status: 200, ok: true, async json() { return { cloudId: "c" }; }, async text() { return ""; } } : api(url)),
     log: (l) => out.push(l), logError: (l) => err.push(l), now: () => 1_000_000,
   };

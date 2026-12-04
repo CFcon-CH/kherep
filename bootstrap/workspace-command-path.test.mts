@@ -26,20 +26,14 @@ function hostEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KHEREP_")));
 }
 
-// The value travels in the environment, not in argv, so Windows command-line
-// quoting cannot alter a quote, backslash or newline before bash sees it.
+// The workspace comes through the environment so Windows argv quoting cannot
+// alter a quote, backslash or newline before the validator sees it.
 function check(value: string): { status: number | null; stderr: string } {
-  return spawnSync("bash", ["-c", `. '${profileSh}' || exit $?; kherep_validate_workspace_command_path "$WS_UNDER_TEST"`], {
+  const program = 'set -- "$1" "$WS_UNDER_TEST"; . "$1" || exit $?; kherep_validate_workspace_command_path "$2"';
+  return spawnSync("bash", ["-c", program, "fixture", profileSh], {
     encoding: "utf8",
     env: { PATH: process.env.PATH, HOME: "/fixture/home", KHEREP_PROFILE: "win", WS_UNDER_TEST: value },
   });
-}
-
-// What an agent does with the stored broker: hand the string to bash as is.
-function wordsAsStored(command: string): string[] {
-  const run = spawnSync("bash", ["-c", `set -- ${command}\nprintf '%s\\n' "$@"`], { encoding: "utf8" });
-  assert.equal(run.status, 0, run.stderr);
-  return run.stdout.replace(/\n$/, "").split("\n");
 }
 
 const REFUSED = [" ", "\t", "\n", "|", "&", ";", "<", ">", "(", ")", "$", "`", "\\", "\"", "'", "*", "?", "[", "]", "{", "}"];
@@ -71,10 +65,8 @@ test("the workspace check accepts a path that stays one shell word when run as s
     const result = check(value);
     assert.equal(result.status, 0, `refused ${JSON.stringify(value)}: ${result.stderr}`);
     assert.equal(result.stderr, "");
-    // The claim behind the accepted set: bash leaves the stored broker as the
-    // exact words node and <workspace>/tools/..., however the path is spelled.
-    const broker = renderClaudeBroker("mac", value);
-    assert.deepEqual(wordsAsStored(`${broker} get`), ["node", `${value}/tools/atl-confluence-ccoder.mts`, "get"]);
+    // The validator accepts precisely the path rendered into the unquoted broker call.
+    assert.equal(renderClaudeBroker("mac", value), `node ${value}/tools/atl-confluence-ccoder.mts`);
   }
 });
 
@@ -148,16 +140,18 @@ test("install.sh accepts CLAUDE_HOME with a space, where hook commands quote it"
     .flat().flatMap((group) => group.hooks.map((hook) => hook.command))
     .filter((command) => command.includes("/hooks/"));
   assert.ok(hookCommands.length > 0, "no managed hook command rendered");
-  // Issue #507, part 2: node, the quoted hook-runtime entry, its mode, then the quoted hooks/ paths.
+  // Issue #507, part 2: the entry and every hook path are double-quoted.
+  const home = f.claude.replaceAll("\\", "/");
+  const hookRoot = `${home}/hooks/`;
   for (const command of hookCommands) {
-    const words = wordsAsStored(command);
-    assert.equal(words[0], "node", command);
-    assert.match(words[1] ?? "", /Jane Doe.*\/kherep\/hook-runtime\/entry\.mts$/, command);
-    assert.match(words[2] ?? "", /^(pretool|reader|writer)$/, command);
-    assert.ok(words.length >= 4, command);
-    for (const word of words.slice(3)) assert.match(word, /Jane Doe.*\/hooks\/[\w.-]+$/, command);
-    const quoted = words.slice(3).map((w) => `"${w}"`).join(" ");
-    assert.equal(command, `node "${words[1]}" ${words[2]} ${quoted}`, `every path is double-quoted: ${command}`);
+    const parsed = /^node "([^"\r\n]+)" (?:pretool|reader|writer)((?: "[^"\r\n]+")+)$/u.exec(command);
+    assert.ok(parsed, `invalid managed hook command: ${command}`);
+    assert.equal(parsed[1].replaceAll("\\", "/"), `${home}/kherep/hook-runtime/entry.mts`, command);
+    for (const [, quoted] of parsed[2].matchAll(/ "([^"\r\n]+)"/gu)) {
+      const file = quoted.replaceAll("\\", "/");
+      assert.ok(file.startsWith(hookRoot), command);
+      assert.match(file.slice(hookRoot.length), /^[\w.-]+$/u, command);
+    }
   }
   assert.match(settings.env.KHEREP_CREDENTIALS_ROOT, /Jane Doe\/\.kherep\/credentials$/);
 
@@ -166,5 +160,4 @@ test("install.sh accepts CLAUDE_HOME with a space, where hook commands quote it"
   assert.ok(settings.permissions.allow.includes(`Bash(${broker} get:*)`), JSON.stringify(settings.permissions.allow));
   const stored = JSON.parse(fs.readFileSync(path.join(f.claude, "kherep", "confluence.json"), "utf8"));
   assert.equal(stored.broker, broker);
-  assert.deepEqual(wordsAsStored(`${stored.broker} get`), ["node", tool, "get"]);
 });

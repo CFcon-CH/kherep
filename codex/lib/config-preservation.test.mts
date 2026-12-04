@@ -8,7 +8,7 @@ import {
   replaceExactManagedFragment,
 } from "./config-preservation.mts";
 import type { McpProjection } from "./contracts.mts";
-import { render, renderPreviousNudges } from "./parity-config.mts";
+import { render, renderPreviousHookCommands, renderPreviousNudges } from "./parity-config.mts";
 import { retiredCentralBrainRender } from "./retired-central-brain.mts";
 
 const START = "# >>> Kherep Codex Maestro >>>";
@@ -27,6 +27,30 @@ const MANAGED_OPTIONS = {
   registryBridge: "/codex/orchestra/registry-http-bridge.mts",
   registryRuntime: "/codex/orchestra/supergateway-secret-wrapper.mts",
 };
+
+
+test("replaces the exact complete previous quoting projection once", () => {
+  const options = {
+    ...MANAGED_OPTIONS, registryProjections: [],
+    hookDir: "/synthetic/l'été (fixture) $literal/hooks",
+    contextHook: "/synthetic/l'été (fixture) $literal/context.mts",
+  };
+  const values = { ...options, mcpServers: [] };
+  const previous = renderPreviousHookCommands(values);
+  const currentBody = render(values);
+  assert.notEqual(previous, currentBody);
+  const installed = prepareManagedConfig('model_reasoning_effort = "medium"\n', options).config;
+  assert.ok(installed.includes(currentBody.trim()));
+  const old = installed.replace(currentBody.trim(), previous.trim());
+  const upgraded = prepareManagedConfig(old, options);
+  assert.equal(upgraded.managedFragment, "replaced");
+  assert.equal(upgraded.config, installed);
+  const recheck = prepareManagedConfig(upgraded.config, options);
+  assert.equal(recheck.managedFragment, "current");
+  assert.equal(recheck.config, upgraded.config);
+  assert.throws(() => prepareManagedConfig(old.replace("Loading Kherep Maestro", "Loading kherep Maestro"), options),
+    /exact known managed fragment/);
+});
 
 test("exports pure config preservation operations", () => {
   assert.equal(typeof preservationApi.replaceExactManagedFragment, "function");

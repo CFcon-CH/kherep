@@ -1,31 +1,90 @@
 import childProcess from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { codexCommand } from "../../modules/control-plane/node/codex-binary.mts";
 import { fullyQualifiedPath, requireTrustedExecutable, type ExecutableLookup } from "../../claude/hooks/lib/trusted-executable.mts";
 
-function quoteWindowsArgument(value: string) {
-  if (/^[A-Za-z0-9_./:@+-]+$/.test(value)) return value;
-  return `"${value.replace(/"/g, '""')}"`;
+const EXECUTABLE = "KHEREP_CODEX_EXECUTABLE";
+const OPERAND = "KHEREP_CODEX_OPERAND";
+const CMD_UNSAFE = /[\u0000-\u001f\u007f-\u009f"%!^&|<>*?]/u;
+
+interface CodexInvocation {
+  command: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+  windowsVerbatimArguments?: true;
+}
+
+function localDrivePath(value: string | undefined): value is string {
+  return typeof value === "string" && /^[A-Za-z]:[\\/]/u.test(value)
+    && !CMD_UNSAFE.test(value.slice(2)) && !value.slice(2).includes(":")
+    && !value.split(/[\\/]/u).some(part => part === "." || part === "..");
+}
+
+function packagedCommand(args: string[]): { source: string; operand?: string } {
+  if (Array.isArray(args) && args.every(value => typeof value === "string")) {
+    if (args.length === 1 && args[0] === "--version") {
+      return { source: '""%KHEREP_CODEX_EXECUTABLE%" --version"' };
+    }
+    if (args.length === 4 && args[0] === "plugin" && args[1] === "marketplace" && args[2] === "list" && args[3] === "--json") {
+      return { source: '""%KHEREP_CODEX_EXECUTABLE%" plugin marketplace list --json"' };
+    }
+    if (args.length === 5 && args[0] === "plugin" && args[1] === "marketplace" && args[4] === "--json") {
+      const operand = args[3];
+      if (args[2] === "remove" && operand === "kherep") {
+        return { source: '""%KHEREP_CODEX_EXECUTABLE%" plugin marketplace remove "%KHEREP_CODEX_OPERAND%" --json"', operand };
+      }
+      if (args[2] === "add" && operand.startsWith("./")) {
+        const name = operand.slice(2);
+        if (name && !/[\\/:]|[ .]$/u.test(name) && !CMD_UNSAFE.test(name)) {
+          return { source: '""%KHEREP_CODEX_EXECUTABLE%" plugin marketplace add "%KHEREP_CODEX_OPERAND%" --json"', operand };
+        }
+      }
+    }
+    if (args.length === 3 && args[0] === "plugin" && args[1] === "add" && args[2] === "kherep-maestro@kherep") {
+      return { source: '""%KHEREP_CODEX_EXECUTABLE%" plugin add "%KHEREP_CODEX_OPERAND%""', operand: args[2] };
+    }
+  }
+  throw new Error("Unsupported packaged Codex command or operand");
 }
 
 export function resolveCodexCommand(options: ExecutableLookup = {}) {
   return requireTrustedExecutable("codex", { ...options, preferNative: true });
 }
 
-export function codexInvocation(command: string, args: string[], platform: string = process.platform,
-  comSpec = process.env.ComSpec || "", systemRoot = process.env.SystemRoot || process.env.WINDIR || "") {
+export function codexInvocation(command: string, args: string[], platform: NodeJS.Platform = process.platform,
+  environment: NodeJS.ProcessEnv = process.env, launcherExists?: (file: string) => boolean): CodexInvocation {
   if (platform !== "win32") return { command, args };
-  if (!fullyQualifiedPath(command, platform)) throw new Error("Codex executable must have an absolute path");
-  const extension = path.win32.extname(command).toLowerCase();
-  if ([".exe", ".com"].includes(extension) && !/[\\/]WindowsApps[\\/]/i.test(command)) {
-    return { command, args };
+  if (typeof command !== "string" || !fullyQualifiedPath(command, platform)) {
+    throw new Error("Codex executable must have an absolute path");
   }
-  const commandLine = [command, ...args].map(quoteWindowsArgument).join(" ");
-  const shell = comSpec || path.win32.join(systemRoot, "System32", "cmd.exe");
-  if (!fullyQualifiedPath(shell, platform)) throw new Error("Codex shell must have an absolute path");
+  const extension = path.win32.extname(command).toLowerCase();
+  if (extension === ".cmd") {
+    const launch = codexCommand(command, args, platform, launcherExists);
+    return { command: launch.file, args: launch.args };
+  }
+  if (extension !== ".exe" && extension !== ".com") throw new Error("Unsupported Codex executable type on Windows");
+  if (!/[\\/]WindowsApps[\\/]/iu.test(command)) return { command, args };
+  if (extension !== ".exe" || !localDrivePath(command)) throw new Error("Unsupported packaged Codex executable path");
+
+  // SystemRoot is the OS-supplied Windows directory. Do not resolve cmd from
+  // PATH, ComSpec, or WINDIR. /s removes the outer quotes around the fixed
+  // program and leaves the quoted references intact. /v:off disables delayed
+  // expansion, and only validated values enter the dedicated environment slots.
+  const systemRoot = environment.SystemRoot;
+  if (!localDrivePath(systemRoot)) throw new Error("Codex requires a local absolute SystemRoot on Windows");
+  const { source, operand } = packagedCommand(args);
+  const env = Object.fromEntries(Object.entries(environment).filter(([name]) => {
+    const key = name.toUpperCase();
+    return key !== EXECUTABLE && key !== OPERAND;
+  }));
+  env[EXECUTABLE] = command;
+  if (operand !== undefined) env[OPERAND] = operand;
   return {
-    command: shell,
-    args: ["/d", "/s", "/c", commandLine],
+    command: path.win32.join(systemRoot, "System32", "cmd.exe"),
+    args: ["/d", "/v:off", "/s", "/c", source],
+    env,
+    windowsVerbatimArguments: true,
   };
 }
 
@@ -55,11 +114,14 @@ export function codexOutput(stdout: string | null | undefined, stderr: string | 
 
 export function runCodex(args: string[], options: { cwd?: string; codexHome?: string; stdoutOnly?: boolean } = {}) {
   const command = resolveCodexCommand({ cwd: options.cwd });
-  const invocation = codexInvocation(command, args);
+  const environment = codexEnvironment(options.codexHome);
+  const invocation = codexInvocation(command, args, process.platform, environment);
   const result = childProcess.spawnSync(invocation.command, invocation.args, {
     cwd: options.cwd,
     encoding: "utf8",
-    env: codexEnvironment(options.codexHome),
+    env: invocation.env ?? environment,
+    shell: false,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     stdio: [process.platform === "win32" ? "inherit" : "ignore", "pipe", "pipe"],
     windowsHide: process.platform === "win32",
   });
