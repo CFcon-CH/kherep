@@ -6,6 +6,7 @@
 // a deny for PreToolUse, never an allow, and a plain failure for other events.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { after, describe, test } from "node:test";
@@ -46,6 +47,50 @@ test("the entry builds the same admission argument as the coordinator", async ()
   const { preloadArg: entryArg } = await import(ENTRY_AS_MODULE) as typeof import("../kherep/hook-runtime/entry.mts");
   const config = { v: 1, mode: "reader" as const, root: "/x/hooks", target: "/x/hooks/a.mts", deadline: 123 };
   assert.equal(entryArg("file:///c.mts", config), coordinatorArg("file:///c.mts", config));
+});
+
+test("P-D a writer must hold the lock to repair and can release it twice", async () => {
+  const home = runtimeHome();
+  const main = path.join(home.hooks, "live-hook-integrity.mts");
+  const target = path.join(home.hooks, "inert.txt");
+  const before = "synthetic original\n";
+  const wanted = "synthetic repair\n";
+  fs.writeFileSync(target, before);
+  fs.writeFileSync(main, `
+import fs from "node:fs";
+const cap = globalThis[Symbol.for("kherep.hook-runtime")];
+const target = new URL("./inert.txt", import.meta.url);
+const bytes = Buffer.from(${JSON.stringify(wanted)});
+const alreadyHeld = await cap.begin();
+cap.end();
+cap.end();
+const holdingAfterEnd = cap.holding();
+const refused = await cap.repair("inert.txt", bytes);
+const afterRefusal = fs.readFileSync(target, "utf8");
+const reacquired = await cap.begin();
+const repaired = await cap.repair("inert.txt", bytes);
+const holdingAfterRepair = cap.holding();
+cap.end();
+process.stdout.write(JSON.stringify({ alreadyHeld, holdingAfterEnd, refused, afterRefusal, reacquired,
+  repaired, holdingAfterRepair }));
+`);
+  const run = entry("writer", main, [], "{}", 40_000, {
+    HOME: home.root, USERPROFILE: home.root, CLAUDE_HOME: home.root,
+    TMP: home.root, TEMP: home.root, TMPDIR: home.root,
+    SystemRoot: process.env.SystemRoot, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), {
+    alreadyHeld: "",
+    holdingAfterEnd: false,
+    refused: { proven: false, why: "no exclusive hold on the hooks directory" },
+    afterRefusal: before,
+    reacquired: "",
+    repaired: { proven: true, sha: createHash("sha256").update(wanted).digest("hex") },
+    holdingAfterRepair: true,
+  });
+  assert.equal(fs.readFileSync(target, "utf8"), wanted);
+  assert.equal(await writerFree(home), true);
 });
 
 test("R1: a main and its static import run only after the writer released", async () => {
