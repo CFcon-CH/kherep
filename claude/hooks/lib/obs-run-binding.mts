@@ -13,6 +13,7 @@ import {
 const PAGE_ID = /^\d{1,30}$/;
 const RESULT_LINE = /^(\d{1,30})(?::([1-9]\d{0,3}|-):(confirmed|assumed|refuted|superseded))?$/;
 const INVALID_PAGE_ID = "Kherep obs-promotion: a listed page has an unreadable identifier; check the handback by hand.";
+const CACHE_UNAVAILABLE = "Kherep obs-promotion: the child result cache is unavailable; check the handback by hand.";
 const UNBOUND = "Kherep obs-promotion: a child result could not be matched to its Agent dispatch; check the handback by hand.";
 
 function digest(value: string): string {
@@ -32,13 +33,25 @@ function has(file: string): boolean {
   try { fs.lstatSync(file); return true; } catch (error) { if (missing(error)) return false; throw error; }
 }
 
-function claim(file: string): boolean {
+function claim(file: string): "created" | "exists" | "failed" {
+  let fd: number;
   try {
-    fs.closeSync(fs.openSync(file, "wx", 0o600));
-    return true;
-  } catch {
-    return false;
+    fd = fs.openSync(file, "wx", 0o600);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EEXIST" ? "exists" : "failed";
   }
+  try {
+    fs.closeSync(fd);
+    return "created";
+  } catch {
+    return "failed";
+  }
+}
+
+function warnUnbound(base: string, warnings: Set<string>): void {
+  const outcome = claim(`${base}.warned`);
+  if (outcome === "created") warnings.add(UNBOUND);
+  if (outcome === "failed") warnings.add(CACHE_UNAVAILABLE);
 }
 
 function stage(base: string, slot: "bind" | "result", bytes: string): boolean {
@@ -115,7 +128,11 @@ export function consumeRuns(home: string, session: string): { hits: string[]; wa
   const dir = stateDir(home);
   const hits: string[] = [], warnings = new Set<string>();
   let names: Set<string>;
-  try { names = new Set(fs.readdirSync(dir)); } catch { return { hits, warnings: [] }; }
+  try {
+    names = new Set(fs.readdirSync(dir));
+  } catch (error) {
+    return { hits, warnings: missing(error) ? [] : [CACHE_UNAVAILABLE] };
+  }
   const pending = new RegExp(`^(${session}\\.run\\.[0-9a-f]{64})\\.([0-9a-f]{64})\\.result$`);
   for (const name of names) {
     const match = pending.exec(name);
@@ -130,26 +147,28 @@ export function consumeRuns(home: string, session: string): { hits: string[]; wa
       const result = readResult(fs.readFileSync(path.join(dir, name), "utf8"), receipt!);
       const conflicted = conflicts.some(has);
       if (!result || conflicted || !names.has(bindName)) {
-        if ((!result || conflicted || unjoinable(result.ids, result.pages).length) && claim(`${base}.warned`)) warnings.add(UNBOUND);
+        if (!result || conflicted || unjoinable(result.ids, result.pages).length) warnUnbound(base, warnings);
         continue;
       }
       const raw = fs.readFileSync(path.join(dir, bindName), "utf8");
       const separator = raw.indexOf("\n");
       const brief = validToolUseId(raw.slice(0, separator)) && parseBrief(raw.slice(separator + 1));
       if (!brief) {
-        if (claim(`${base}.warned`)) warnings.add(UNBOUND);
+        warnUnbound(base, warnings);
         continue;
       }
-      if (!claim(consumed)) continue;
+      const outcome = claim(consumed);
+      if (outcome === "failed") warnings.add(CACHE_UNAVAILABLE);
+      if (outcome !== "created") continue;
       if (conflicts.some(has)) {
-        if (claim(`${base}.warned`)) warnings.add(UNBOUND);
+        warnUnbound(base, warnings);
         continue;
       }
       const joined = joinPromotion(brief, result.ids, result.pages);
       hits.push(...joined.hits);
       if (joined.unreadable.length) warnings.add(unreadableWarning(joined.unreadable));
     } catch {
-      if (claim(`${base}.warned`)) warnings.add(UNBOUND);
+      warnUnbound(base, warnings);
     }
   }
   return { hits, warnings: [...warnings] };

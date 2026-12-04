@@ -60,7 +60,7 @@ test("both routes keep the promotion trigger and document their own binding", ()
     assert.ok(section.startsWith("Promotion trigger"));
     for (const pattern of [/continues the turn once/, /evidence verb/, /A marker alone never promotes a page/]) assert.match(section, pattern);
   }
-  for (const pattern of [/PostToolUse.*Agent/, /parent session id/, /parent tool-use id/, /child id/, /in either order/,
+  for (const pattern of [/PostToolUse.*Agent.*Task/, /parent session id/, /parent tool-use id/, /child id/, /in either order/,
     /warning naming the page ids/, /later parent Stop/]) assert.match(claude, pattern);
   for (const pattern of [/<session_id>\.brief/, /<session_id>\.promote/, /OBS-EVIDENCE/,
     /warning naming the page ids, never a block/, /claims every pending file of\s+the session by renaming it/]) assert.match(codex, pattern);
