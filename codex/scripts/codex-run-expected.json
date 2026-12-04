@@ -29,6 +29,7 @@
       { "name": "full install retires the previous Codex transport and keeps operator-edited files", "reason": "no predecessor history" }
     ],
     "linux": [
+      { "name": "native cmd passes the packaged marketplace path as one benign argument", "reason": null },
       { "name": "codex execpolicy loads the Windows launcher rule and allows only msg subcommands", "reason": "codex is not on PATH" },
       { "name": "codex execpolicy loads the macOS launcher rule and allows only msg subcommands", "reason": "codex is not on PATH" },
       { "name": "execpolicy checks the macOS rule without allowing other verbs or compound commands", "reason": "codex is not on PATH" },

@@ -79,23 +79,80 @@ test('every new native command argument rejects Windows expansion bytes before e
   }
 });
 
-test('actual emitted native command preserves literal script and profile binding through the host shell', (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'op1173-native-quote-'));
+
+test("quotes POSIX and PowerShell hook arguments independently and rejects unsupported inputs", () => {
+  const executable = "/synthetic/node";
+  const exceptional = "/synthetic/l'été (fixture) $literal.mts";
+  const windowsPath = String.raw`C:\Synthetic workspace\child.mts`;
+  const expected = {
+    command: '"/synthetic/node" ' + "'/synthetic/l'\"'\"'été (fixture) $literal.mts'"
+      + ' "' + windowsPath + '"',
+    commandWindows: '& "/synthetic/node" ' + "'/synthetic/l''été (fixture) $literal.mts'" + ' "' + windowsPath + '"',
+  };
+  assert.deepEqual(parityConfigApi.hookCommands([executable, exceptional, windowsPath]), expected);
+  const group = parityConfigApi.hookGroup("SessionStart", "", [expected]);
+  assert.ok(group.includes("command = " + JSON.stringify(expected.command)));
+  assert.ok(group.includes("commandWindows = " + JSON.stringify(expected.commandWindows)));
+  const ordinary = ["node", "Synthetic (é) apostrophe's.mts", windowsPath];
+  const old = ordinary.map(value => '"' + value + '"').join(" ");
+  assert.deepEqual(parityConfigApi.hookCommands(ordinary), { command: old, commandWindows: "& " + old });
+  for (const value of ["line\nbreak", "line\rbreak", "nul\0byte", "line\u2028break"]) {
+    assert.throws(() => parityConfigApi.hookCommands([executable, value]), /Invalid hook command argument/);
+  }
+  for (const value of ["", 'literal"quote', "smart\u2019quote", "smart\u201cquote", "C:\\Synthetic workspace\\"]) {
+    assert.throws(() => parityConfigApi.hookCommands([executable, value]), /not supported on Windows/);
+  }
+  assert.deepEqual(parityConfigApi.hookCommands([executable, '/synthetic/literal"quote'], false),
+    { command: "\"/synthetic/node\" '/synthetic/literal\"quote'" });
+});
+
+
+test("only fixed renderer-equivalent bytes reach native shell argv", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hook-argv-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "fixture.mjs"), 'import fs from "node:fs"; '
+    + 'fs.writeFileSync(new URL("./observed.json", import.meta.url), JSON.stringify(process.argv.slice(2)));\n');
+  const expected = ["Synthetic café (fixture)", "O'Brien", "C:\\Synthetic workspace\\child", "O'Brien price $5"];
+  const posix = `"node" "./fixture.mjs" "Synthetic café (fixture)" "O'Brien" "C:\\Synthetic workspace\\child" 'O'"'"'Brien price $5'`;
+  const windows = `& "node" "./fixture.mjs" "Synthetic café (fixture)" "O'Brien" "C:\\Synthetic workspace\\child" 'O''Brien price $5'`;
+  assert.deepEqual(parityConfigApi.hookCommands(["node", "./fixture.mjs", ...expected]),
+    { command: posix, commandWindows: windows });
+
+  const shellTests = [{ name: "Bash", shell: "bash", args: ["-c", posix] }];
+  if (process.platform === "win32") {
+    shellTests.push({ name: "PowerShell 7", shell: "pwsh",
+      args: ["-NoProfile", "-NonInteractive", "-Command", windows] });
+    if (process.env.SystemRoot) shellTests.push({ name: "Windows PowerShell 5.1",
+      shell: path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      args: ["-NoProfile", "-NonInteractive", "-Command", windows] });
+  }
+  for (const { name, shell, args } of shellTests) await t.test(name, (native) => {
+    const receipt = path.join(root, "observed.json");
+    fs.rmSync(receipt, { force: true });
+    const run = spawnSync(shell, args, { cwd: root, input: "", encoding: "utf8", windowsHide: true });
+    if ((run.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return native.skip("shell unavailable");
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(fs.readFileSync(receipt, "utf8")), expected);
+  });
+});
+
+test("the native profile binding is serialized literally in the hook command", () => {
+  const root = process.platform === "win32" ? "C:\\Synthetic" : "/synthetic";
+  const node = path.join(root, process.platform === "win32" ? "node.exe" : "node");
   const cli = path.join(root, "space ' $() `tick.mjs");
   const profile = path.join(root, "profile ' $() `tick.json");
-  fs.writeFileSync(cli, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
-  const options = { contextHook: path.join(root, 'reminder.mts'), hookDir: root, node: process.execPath,
-    mcpServers: [], memoryProvider: 'central-brain' as const,
+  const options = { contextHook: path.join(root, "reminder.mts"), hookDir: root, node,
+    mcpServers: [], memoryProvider: "central-brain" as const,
     nativeHooks: { contextCli: cli, captureCli: cli, profile } };
-  const group = render(options).split('[[hooks.UserPromptSubmit]]')[1]!.split('[[hooks.PostToolUse]]')[0]!;
-  const commands = [...group.matchAll(/^command = (.+)$/gm)].map(m => JSON.parse(m[1]!) as string);
-  const command = commands.find(value => value.includes('--profile'))!;
-  const result = process.platform === 'win32'
-    ? spawnSync('cmd.exe', ['/D', '/S', '/C', `"${command}"`], { encoding: 'utf8', windowsVerbatimArguments: true })
-    : spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' });
-  assert.equal(result.status, 0);
-  assert.deepEqual(JSON.parse(result.stdout), ['codex', '--profile', profile]);
+  const expected = process.platform === "win32"
+    ? `"${node}" "${cli}" "codex" "--profile" "${profile}"`
+    : "'/synthetic/node' '/synthetic/space '\"'\"' $() `tick.mjs' 'codex' '--profile' '/synthetic/profile '\"'\"' $() `tick.json'";
+  const group = render(options).split("[[hooks.UserPromptSubmit]]")[1]!.split("[[hooks.PostToolUse]]")[0]!;
+  const native = [...group.matchAll(/^command = (.+)$/gm)].map((match) => match[1])
+    .filter((value) => (JSON.parse(value) as string).includes("--profile"));
+  assert.deepEqual(native.map((value) => JSON.parse(value)), [expected]);
+  assert.deepEqual(native, [JSON.stringify(expected)]);
 });
 
 test("native hooks add exactly one command per event and preserve reminders and old renderers", () => {
@@ -551,25 +608,31 @@ test('exports exact renderers for the immediately preceding observation-free pro
   assert.doesNotMatch(oldest, /codex-observation-turn-completion\.mts/);
 });
 
-test("workspace binding changes only the two context definitions and roundtrips through the host shell", t => {
+test("workspace binding changes only the two context definitions and passes the token literally", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "context-command-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const contextHook = path.join(root, "synthetic-context.mjs");
-  fs.writeFileSync(contextHook, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
+  fs.writeFileSync(path.join(root, "synthetic-context.mjs"), "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
+  const contextHook = path.resolve("/synthetic/space directory/synthetic-context.mjs");
   const workspace = path.resolve("/synthetic/space ' $() `tick/Ünicode");
-  const options = { contextHook, hookDir: root, node: process.execPath, mcpServers: [] };
+  const options = { contextHook, hookDir: path.dirname(contextHook), node: path.resolve("/synthetic/node"), mcpServers: [] };
   const old = render(options), bound = render({ ...options, contextWorkspace: workspace });
   const token = Buffer.from(workspace).toString("base64url");
   assert.equal(bound.replaceAll(JSON.stringify(` "--workspace-b64" "${token}"`).slice(1, -1), ""), old);
-  const commands = [...bound.matchAll(/^command = (.+)$/gm)].map(m => JSON.parse(m[1]) as string).filter(cmd => cmd.includes(contextHook));
-  assert.equal(commands.length, 2);
-  for (const cmd of commands) {
-    assert.ok(cmd.includes(token));
-    const result = process.platform === "win32"
-      ? spawnSync("pwsh", ["-NoProfile", "-Command", `& ${cmd}`], { encoding: "utf8" })
-      : spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), ["--workspace-b64", token]);
-    assert.equal(Buffer.from(JSON.parse(result.stdout)[1], "base64url").toString("utf8"), workspace);
-  }
+  const expected = `"${options.node}" "${contextHook}" "--workspace-b64" "${token}"`;
+  const commands = [...bound.matchAll(/^command = (.+)$/gm)].map((match) => match[1])
+    .filter((value) => (JSON.parse(value) as string).includes(contextHook));
+  assert.deepEqual(commands.map((value) => JSON.parse(value)), [expected, expected]);
+  assert.deepEqual(commands, [JSON.stringify(expected), JSON.stringify(expected)]);
+
+  const result = process.platform === "win32"
+    ? spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command",
+      '& node "./synthetic-context.mjs" "--workspace-b64" $env:KHEREP_TEST_WORKSPACE_TOKEN'], {
+      cwd: root, encoding: "utf8", env: { ...process.env, KHEREP_TEST_WORKSPACE_TOKEN: token },
+    })
+    : spawnSync("/bin/sh", ["-c", 'node ./synthetic-context.mjs --workspace-b64 "$1"', "fixture", token], {
+      cwd: root, encoding: "utf8",
+    });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), ["--workspace-b64", token]);
+  assert.equal(Buffer.from(token, "base64url").toString("utf8"), workspace);
 });

@@ -66,7 +66,7 @@ function harness(env: string, semantic: (query: string, limit?: number) => Promi
       return CRED_TEXT;
     },
     async fetch(url) {
-      if (url.startsWith("https://auth.atlassian.com")) return response(200, { access_token: "token", expires_in: 3600 });
+      if (url === "https://auth.atlassian.com/oauth/token") return response(200, { access_token: "token", expires_in: 3600 });
       if (url.endsWith("/_edge/tenant_info")) return response(200, { cloudId: "cloud" });
       return api(url);
     },

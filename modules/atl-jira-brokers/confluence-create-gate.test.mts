@@ -34,7 +34,7 @@ function harness(bytes: Uint8Array, env: Record<string, string>) {
     async readBodyBytes(file) { assert.equal(file, FILE); reads++; byteReads++; return bytes; },
     async fetch(url, options) {
       fetches.push(url);
-      if (url.startsWith("https://auth.atlassian.com")) return response(200, { access_token: "t", expires_in: 3600 });
+      if (url === "https://auth.atlassian.com/oauth/token") return response(200, { access_token: "t", expires_in: 3600 });
       if (url.endsWith("/_edge/tenant_info")) return response(200, { cloudId: "c" });
       if (url.includes("/spaces?keys=")) return response(200, { results: [{ id: "9001", key: "KB" }] });
       if (options?.method === "POST" && url.endsWith("/wiki/api/v2/pages")) { posts.push(String(options.body)); return response(200, PAGE); }

@@ -22,6 +22,11 @@ test("a supported read-only tool boundary has one independent native PostToolUse
 
 test("every historical renderer stays free of the new busy consumer", () => {
   for (const [name, value] of Object.entries(parity)) {
+    if (name === "renderPreviousHookCommands") {
+      assert.equal(busyGroups(parity.renderPreviousHookCommands(renderOptions)).length, 1);
+      assert.equal(busyGroups(parity.renderPreviousHookCommands({ ...renderOptions, omitDeliveryHooks: true })).length, 1);
+      continue;
+    }
     // Issue #376. The block right before the destructive guard already had the busy hint.
     if (/^render(Before|Previous|Legacy)/.test(name)
         // Issue #538: so had the block right before the adapted messaging intent entry.

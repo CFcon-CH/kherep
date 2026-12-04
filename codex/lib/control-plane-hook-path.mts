@@ -1,4 +1,4 @@
-import { command, CONTROL_PLANE_ENTRY, ENTRY_NODE_FLAG, hookGroup } from "./parity-config.mts";
+import { command, CONTROL_PLANE_ENTRY, ENTRY_NODE_FLAG, hookCommands, hookGroup } from "./parity-config.mts";
 
 // Issues #70, #325 and #503. Blocks written before issue #503 ran the deliver
 // and attribution hooks from the checkout or source pin the installer ran from,
@@ -47,11 +47,15 @@ export function hasExactExternalDeliverHooks(
   if (start >= 0 && end < start) return false;
   const external = start < 0 ? config
     : config.slice(0, start) + config.slice(end + endMarker.length);
-  const bound = [command(node, ENTRY_NODE_FLAG, entry, "deliver", "--runtime", "codex"),
-    ...(controlPlaneHook ? [command(node, controlPlaneHook, "--runtime", "codex")] : [])];
+  const bound = [[node, ENTRY_NODE_FLAG, entry, "deliver", "--runtime", "codex"],
+    ...(controlPlaneHook ? [[node, controlPlaneHook, "--runtime", "codex"]] : [])];
+  const forms = bound.flatMap((argv) => {
+    const legacy = command(...argv);
+    return [hookCommands(argv), { command: legacy, commandWindows: `& ${legacy}` }];
+  });
   const groups = hookGroups(external);
   return DELIVER_EVENTS.every(([event, matcher]) => {
-    const expected = new Set(bound.map((value) => hookGroup(event, matcher, [{ command: value, commandWindows: `& ${value}` }])));
+    const expected = new Set(forms.map((form) => hookGroup(event, matcher, [form])));
     return groups.filter((group) => expected.has(group)).length === 1;
   });
 }

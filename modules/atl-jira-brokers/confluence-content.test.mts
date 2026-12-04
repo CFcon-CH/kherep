@@ -62,7 +62,7 @@ function statusSession(status: number, body: unknown): ConfluenceSession {
     credEnv: "KHEREP_ATL_CRED_FILE_CLAUDE",
     async readFile() { return CRED_TEXT; },
     async fetch(url) {
-      if (url.startsWith("https://auth.atlassian.com")) {
+      if (url === "https://auth.atlassian.com/oauth/token") {
         return { status: 200, ok: true, async json() { return { access_token: "t", expires_in: 3600 }; }, async text() { return "{}"; } };
       }
       if (url.endsWith("/_edge/tenant_info")) {

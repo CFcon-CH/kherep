@@ -282,6 +282,7 @@ test("the real expectation has exactly the win32 and linux lists in the entry sh
 // skips, and the Windows-only Terra readiness fixture's platform skip.
 test("the Linux MCP transport run has no retired PowerShell broker-shell skip", (t) => {
   const observed: [string, string | null][] = [
+    ["native cmd passes the packaged marketplace path as one benign argument", null],
     ["codex execpolicy loads the Windows launcher rule and allows only msg subcommands", "codex is not on PATH"],
     ["codex execpolicy loads the macOS launcher rule and allows only msg subcommands", "codex is not on PATH"],
     ["execpolicy checks the macOS rule without allowing other verbs or compound commands", "codex is not on PATH"],
@@ -302,11 +303,11 @@ test("the Linux MCP transport run has no retired PowerShell broker-shell skip", 
   for (const [index, [name, reason]] of observed.entries())
     lines.push(`ok ${803 + index} - ${name} # SKIP${reason ? ` ${reason}` : ""}\n  ---\n  type: 'test'\n  ...`);
   const tap = path.join(tempRepo(t, "node --test"), "hosted-linux.tap");
-  fs.writeFileSync(tap, ["TAP version 13", ...lines, "1..817", "# tests 817", "# suites 0", "# pass 802",
-    "# fail 0", "# cancelled 0", "# skipped 15", "# todo 0", "# duration_ms 1", ""].join("\n"));
+  fs.writeFileSync(tap, ["TAP version 13", ...lines, "1..818", "# tests 818", "# suites 0", "# pass 802",
+    "# fail 0", "# cancelled 0", "# skipped 16", "# todo 0", "# duration_ms 1", ""].join("\n"));
   const result = cli(["check", tap, "--platform", "linux"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stdout, "codex-run-guard: linux tests=817 skipped=15 todo=0 ok\n");
+  assert.equal(result.stdout, "codex-run-guard: linux tests=818 skipped=16 todo=0 ok\n");
 });
 
 test("a summary that contradicts its records is red at C8, with no observed block and no hint (issue #578)", () => {

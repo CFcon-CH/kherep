@@ -77,6 +77,15 @@ test("T1c exactly the three guard entries differ; group count, matchers and entr
 
 test("T1d every other historical renderer renders no adapted direct guard", () => {
   for (const [name, value] of Object.entries(parity)) {
+    // The immediate quoting predecessor already contains the current guard layout.
+    if (name === "renderPreviousHookCommands") {
+      const entries = preEntries(parity.renderPreviousHookCommands(OPTIONS));
+      for (const [index, command] of ADAPTED.entries()) {
+        assert.equal(entries.filter(entry => entry.includes(`command = ${command}`)).length, 1, command);
+        assert.ok(!entries.some(entry => entry.includes(`command = ${DIRECT[index]}`)), DIRECT[index]);
+      }
+      continue;
+    }
     // Issue #538: the predecessor of the adapted intent entry already has the adapted guards.
     if (name === "renderBeforeAdaptedDirectGuards" || name === "renderBeforeAdaptedIntentHook" || name === "renderBeforeSelfAssignment" || !/^render(Before|Previous|Legacy)/.test(name) || typeof value !== "function") continue;
     const config = (value as typeof parity.render)(OPTIONS);
