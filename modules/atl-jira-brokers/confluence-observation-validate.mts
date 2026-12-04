@@ -8,17 +8,25 @@ import type { NeighbourCliContext } from './confluence-neighbour-cli.mts';
 const xmlChar = (n: number): boolean => n === 9 || n === 10 || n === 13 || (n >= 0x20 && n <= 0xd7ff)
   || (n >= 0xe000 && n <= 0xfffd) || (n >= 0x10000 && n <= 0x10ffff);
 
+function hasInvalidCharacterReference(span: string): boolean {
+  for (const [, digits] of span.matchAll(/&#(?:(x[0-9a-fA-F]+|[0-9]+);)?/g)) {
+    if (!digits) return true;
+    const n = digits[0] === "x" ? Number.parseInt(digits.slice(1), 16) : Number(digits);
+    if (!xmlChar(n)) return true;
+  }
+  return false;
+}
+
 function characterProblem(value: string): string | null {
   if ([...value].some(character => !xmlChar(character.codePointAt(0)!))) return "Body contains an XML-illegal character.";
-  const active = value.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<\?[^]*?\?>/g, "");
-  let invalidReference = false;
-  const withoutReferences = active.replace(/&#(x[0-9a-fA-F]+|[0-9]+);/g, (_, digits: string) => {
-    const n = digits[0] === "x" ? Number.parseInt(digits.slice(1), 16) : Number(digits);
-    if (!xmlChar(n)) invalidReference = true;
-    return "";
-  });
-  if (invalidReference || withoutReferences.includes("&#")) return "Body contains an invalid XML character reference.";
-  return null;
+  const invalidReference = "Body contains an invalid XML character reference.";
+  // Check the original spans without joining text across opaque regions.
+  let cursor = 0;
+  for (const region of value.matchAll(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<\?[^]*?\?>/g)) {
+    if (hasInvalidCharacterReference(value.slice(cursor, region.index))) return invalidReference;
+    cursor = region.index + region[0].length;
+  }
+  return hasInvalidCharacterReference(value.slice(cursor)) ? invalidReference : null;
 }
 
 function labelsProblem(labels: string[], evidence: string[]): string | null {

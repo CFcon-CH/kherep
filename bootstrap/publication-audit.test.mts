@@ -153,7 +153,8 @@ test('scans staged bytes even when working-tree size and mtime are unchanged', (
 
 const reviewPath = 'bootstrap/publication-reviews.json';
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
-const syntheticContact = ['author', 'upstream.example.edu'].join('@');
+const fixtureContact = (local: string) => [local, 'upstream.example.edu'].join('@');
+const syntheticContact = fixtureContact('author');
 type Pair = { file: string; category: string };
 type ReviewReport = { files: number; scanned: number; indexed: number; issues: Pair[]; reviewed?: Pair[]; complete?: boolean };
 async function reviewedFixture(t: test.TestContext, bytes: string | Buffer = syntheticContact, records?: unknown) {
@@ -190,12 +191,16 @@ for (const variant of ['byte', 'crlf', 'clean', 'rename', 'copy', 'index-only', 
     else if (variant === 'copy') fs.copyFileSync(path.join(f.root, 'fixture.md'), path.join(f.root, 'copy.md'));
     else if (variant === 'no-index') execFileSync('git', ['-C', f.root, 'rm', '--cached', 'fixture.md']);
     else {
-      const changed = variant === 'crlf' ? original.replace('\n', '\r\n') : variant === 'clean' ? 'neutral documentation\n' : original.replace('author', 'writer');
+      const changed = variant === 'crlf' ? syntheticContact + '\r\n'
+        : variant === 'clean' ? 'neutral documentation\n' : fixtureContact('writer') + '\n';
       const stamp = fs.statSync(path.join(f.root, 'fixture.md'));
       f.write(changed);
       if (variant === 'index-only') { f.stage(); f.write(original); }
       else if (variant !== 'wt-only' && variant !== 'same-size-mtime') f.stage();
-      if (variant === 'same-size-mtime') fs.utimesSync(path.join(f.root, 'fixture.md'), stamp.atime, stamp.mtime);
+      if (variant === 'same-size-mtime') {
+        assert.equal(Buffer.byteLength(changed), Buffer.byteLength(original));
+        fs.utimesSync(path.join(f.root, 'fixture.md'), stamp.atime, stamp.mtime);
+      }
     }
     const report = f.audit();
     if (variant === 'copy') { assert.deepEqual(report.issues, [{ file: 'copy.md', category: 'email-review' }]); assert.equal(report.reviewed?.length, 1); }

@@ -117,14 +117,21 @@ test("workspaceRoot: the git top-level of the working directory, else the direct
 
 test("spawnModel: prompt on stdin; on timeout the whole tree is killed and no grandchild survives", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "kherep-kill-test-"));
-  mkdirSync(path.join(dir, "cwd"));
-  const echo = await spawnModel()({ file: process.execPath, args: ["-e", "process.stdin.pipe(process.stdout)"], env: { ...process.env } as Record<string, string>, cwd: path.join(dir, "cwd"), stdin: "-q data", timeoutMs: 20_000 });
+  const cwd = path.join(dir, "cwd");
+  mkdirSync(cwd);
+  const echo = await spawnModel()({ file: process.execPath, args: ["-e", "process.stdin.pipe(process.stdout)"], env: { ...process.env } as Record<string, string>, cwd, stdin: "-q data", timeoutMs: 20_000 });
   assert.deepEqual([echo.code, echo.stdout, echo.timedOut], [0, "-q data", false]);
-  const pidFile = path.join(dir, "grandchild.pid");
-  const parentScript = `const {spawn}=require("node:child_process");const g=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});require("node:fs").writeFileSync(${JSON.stringify(pidFile)},String(g.pid));setInterval(()=>{},1000);`;
-  const slow = await spawnModel()({ file: process.execPath, args: ["-e", parentScript], env: { ...process.env } as Record<string, string>, cwd: path.join(dir, "cwd"), stdin: "", timeoutMs: 1500 });
+  const pidFile = path.join(cwd, "grandchild.pid");
+  const parentScript = `
+    const { spawn } = require("node:child_process");
+    const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    require("node:fs").writeFileSync("grandchild.pid", String(grandchild.pid));
+    setInterval(() => {}, 1000);
+  `;
+  const slow = await spawnModel()({ file: process.execPath, args: ["-e", parentScript], env: { ...process.env } as Record<string, string>, cwd, stdin: "", timeoutMs: 1500 });
   assert.equal(slow.timedOut, true);
   const pid = Number((await import("node:fs")).readFileSync(pidFile, "utf8"));
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, "the fixture recorded a child PID");
   let alive = true;
   for (let i = 0; i < 40 && alive; i += 1) {
     await new Promise((r) => setTimeout(r, 100));

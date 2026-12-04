@@ -13,15 +13,15 @@ const ISSUER = "https://auth.openai.com", JWKS = `${ISSUER}/.well-known/jwks.jso
 const DIRECT = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const DISCOVERY = { issuer: ISSUER, authorization_endpoint: `${ISSUER}/api/accounts/authorize`, token_endpoint: `${ISSUER}/api/accounts/oauth/token`,
   jwks_uri: JWKS, id_token_signing_alg_values_supported: ["RS256"] };
-const strong = generateKeyPairSync("rsa", { modulusLength: 2048 }), weak = generateKeyPairSync("rsa", { modulusLength: 1024 });
-const jwk = (pair = strong, extra: object = {}) => ({ ...pair.publicKey.export({ format: "jwk" }), kid: "one", ...extra });
+const strong = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const jwk = (extra: object = {}) => ({ ...strong.publicKey.export({ format: "jwk" }), kid: "one", ...extra });
 const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const atHash = createHash("sha256").update("synthetic-access").digest().subarray(0, 16).toString("base64url");
 
-function idToken(nonce: string, o: { header?: object; claims?: object; key?: KeyObject } = {}): string {
+function idToken(nonce: string, o: { header?: object; claims?: object } = {}): string {
   const head = part({ alg: "RS256", kid: "one", ...o.header });
   const body = part({ iss: ISSUER, sub: "synthetic-subject", aud: [CLIENT], iat: SEC - 60, exp: SEC + 600, nonce, ...o.claims });
-  return `${head}.${body}.${sign("sha256", Buffer.from(`${head}.${body}`), o.key ?? strong.privateKey).toString("base64url")}`;
+  return `${head}.${body}.${sign("sha256", Buffer.from(`${head}.${body}`), strong.privateKey).toString("base64url")}`;
 }
 
 interface Controls {
@@ -71,10 +71,9 @@ test("every ID token header, key and claim check refuses, and no grant is saved"
   for (const controls of [
     { token: () => "abc.def" }, { token: () => "a+b.c.d" }, { token: () => `${part({ alg: "RS256" }).slice(1)}x.e30.e30` },
     { token: header({ alg: "HS256" }) }, { token: header({ kid: undefined }) }, { token: header({ kid: "" }) }, { token: header({ crit: ["b64"] }) },
-    keys({ keys: {} }), keys({ keys: [jwk(), jwk()] }), keys({ keys: [] }), keys({ keys: [jwk(strong, { kty: "EC" })] }),
-    keys({ keys: [jwk(strong, { use: "enc" })] }), keys({ keys: [jwk(strong, { alg: "RS512" })] }),
-    keys({ keys: [jwk(strong, { key_ops: "verify" })] }), keys({ keys: [jwk(strong, { key_ops: ["sign"] })] }),
-    { jwks: { keys: [jwk(weak)] }, token: (nonce: string) => idToken(nonce, { key: weak.privateKey }) },
+    keys({ keys: {} }), keys({ keys: [jwk(), jwk()] }), keys({ keys: [] }), keys({ keys: [jwk({ kty: "EC" })] }),
+    keys({ keys: [jwk({ use: "enc" })] }), keys({ keys: [jwk({ alg: "RS512" })] }),
+    keys({ keys: [jwk({ key_ops: "verify" })] }), keys({ keys: [jwk({ key_ops: ["sign"] })] }),
     { token: claims({ aud: [CLIENT, "oaiapp_other"] }) }, { token: claims({ aud: "oaiapp_other" }) }, { token: claims({ azp: "oaiapp_other" }) },
     { token: claims({ sub: "has space" }) }, { token: claims({ exp: SEC + 0.5 }) }, { token: claims({ iat: undefined }) },
     { token: claims({ iat: SEC + 60 }) }, { token: claims({ iat: SEC + 4, exp: SEC + 3 }) }, { token: claims({ nbf: 1.5 }) },
@@ -85,10 +84,35 @@ test("every ID token header, key and claim check refuses, and no grant is saved"
   }
 });
 
+test("a reported modulus below the minimum refuses an otherwise valid token without saving a grant", async (t) => {
+  const f = fixture();
+  assert.equal(strong.publicKey.asymmetricKeyDetails?.modulusLength, 2048);
+  let owner = Object.getPrototypeOf(strong.publicKey) as KeyObject | null;
+  while (owner && !Object.getOwnPropertyDescriptor(owner, "asymmetricKeyDetails")) {
+    owner = Object.getPrototypeOf(owner) as KeyObject | null;
+  }
+  assert.ok(owner);
+  const detailsGetter = Object.getOwnPropertyDescriptor(owner, "asymmetricKeyDetails")?.get;
+  assert.ok(detailsGetter);
+  const metadata = t.mock.getter(owner, "asymmetricKeyDetails", function (this: KeyObject) {
+    const details = detailsGetter.call(this) as KeyObject["asymmetricKeyDetails"];
+    return this.type === "public" && this.equals(strong.publicKey) ? { ...details, modulusLength: 2047 } : details;
+  });
+  try {
+    await assert.rejects(authorizeCodexTransport(f.deps()), /Codex authorization: invalid ID token/);
+    assert.equal(f.saved()?.credential, undefined);
+    assert.equal(metadata.mock.callCount(), 1);
+  } finally {
+    metadata.mock.restore();
+  }
+  await authorizeCodexTransport(f.deps());
+  assert.equal(f.saved()?.credential?.subject, "synthetic-subject");
+});
+
 test("a token with every optional claim and key field valid binds the account", async () => {
   const f = fixture();
   const controls = {
-    jwks: { keys: [jwk(strong, { use: "sig", alg: "RS256", key_ops: ["verify"] }), jwk(strong, { kid: "two" })] },
+    jwks: { keys: [jwk({ use: "sig", alg: "RS256", key_ops: ["verify"] }), jwk({ kid: "two" })] },
     token: (nonce: string) => idToken(nonce, { claims: { aud: CLIENT, azp: CLIENT, nbf: SEC - 10, at_hash: atHash } }),
   };
   await authorizeCodexTransport(f.deps(controls));

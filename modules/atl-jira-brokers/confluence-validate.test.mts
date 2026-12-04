@@ -25,6 +25,14 @@ test("validator preserves markup token boundaries and quoted attributes", () => 
   }
 });
 
+test("validator preserves ordinary character references around complete opaque markup", () => {
+  for (const region of ["<!-- Literal example: &#number; -->", "<![CDATA[Literal example: &#number;]]>",
+    "<?note Literal example: &#number;?>"]) {
+    const storage = body + '<p title="Option &#65;">caf&#233;' + region + '&#x3A9; &amp; tea</p>';
+    assert.equal(observationProblem(storage, labels), null);
+  }
+});
+
 test("validator scans adversarial 100 KB and 1 MB markup with linear scaling", (t) => {
   const moduleUrl = new URL("./confluence-observation-validate.mts", import.meta.url).href;
   for (const kind of ["name", "quotes"]) {
