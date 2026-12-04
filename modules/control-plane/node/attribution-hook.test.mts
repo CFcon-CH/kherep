@@ -159,6 +159,28 @@ test("the hook entry point exits 0 without stdout on any input", () => {
   }
 });
 
+test("text-mode stdin reports a fixed diagnostic before attempting attribution", () => {
+  const hook = path.join(import.meta.dirname, "attribution-hook.mts");
+  const config = path.join(root, "text-mode-config");
+  const preload = "data:text/javascript," + encodeURIComponent(`
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+process.stdin.setEncoding("utf8");
+childProcess.spawnSync = () => { throw new Error("unexpected synthetic child invocation"); };
+syncBuiltinESMExports();
+`);
+  const run = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", preload, hook, "--runtime", "codex"], {
+    input: JSON.stringify(post(root, "gh pr create", {})), encoding: "utf8", timeout: 10_000, windowsHide: true,
+    env: { KHEREP_CONFIG_DIR: config, KHEREP_WORKSPACE: root,
+      SystemRoot: process.env.SystemRoot, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE },
+  });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "");
+  assert.equal(run.stderr, "kherep attribution-hook: stdin reader unavailable\n");
+  assert.equal(fs.existsSync(config), false);
+});
+
 // Issue #780, PR-A: the GitHub App broker opens PRs without gh.
 const BROKER = "printf '%s' \"$REQUEST\" | node tools/github-broker/github-claude.mts";
 const receipt = (fields: Record<string, unknown>) => JSON.stringify({ ok: true, operationId: "550e8400-e29b-41d4-a716-446655440000",

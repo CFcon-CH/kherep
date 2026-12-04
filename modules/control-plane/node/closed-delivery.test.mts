@@ -6,10 +6,10 @@ import test from "node:test";
 import { rememberMode, takeTurn, TURN_SPACING_MS, TURNS_PER_HOUR } from "./autonomy.mts";
 import { deliverToClosed } from "./closed-delivery.mts";
 import { startIntercom } from "./closed-resume.mts";
-import { ACCEPT_ALL, audits, closedNode, closedSince, deliver, endedIntercom, PEER, SESSION, turnDone, type Node } from "./closed-fixture.mts";
+import { ACCEPT_ALL, audits, closedNode, closedSince, deliver, endedIntercom, missListings, PEER, SESSION, turnDone, type Node } from "./closed-fixture.mts";
 import { fakeCodexBin } from "./codex-fixture.mts";
 import { recordingSessions, writeDirectory } from "./exchange.mts";
-import { getMessage, getMessageProgress } from "./inbox.mts";
+import { getMessage, getMessageProgress, storeMessage } from "./inbox.mts";
 import { readKnownSessions } from "./known-sessions.mts";
 import { loadPolicy } from "./policy.mts";
 import type { ExecOptions } from "./sessions.mts";
@@ -153,6 +153,28 @@ test("a stale listing decides nothing", async (t) => {
   node.tick(10 * 60_000);
   await deliverToClosed(node.deps());
   assert.equal(claudeRuns(node).length, 0);
+});
+
+test("a message received at the listing timestamp waits for a newer observation", async t => {
+  const node = closedNode(t);
+  const id = taskId(311);
+  storeMessage(node.paths.inbox, {
+    messageId: id, from: { nodeId: "operator", session: "synthetic" }, toSession: SESSION,
+    text: "synthetic boundary message", createdAt: new Date(T0).toISOString(),
+  }, T0);
+  await deliverToClosed(node.deps());
+  assert.deepEqual(audits(node), []);
+  assert.equal(getMessage(node.paths.inbox, id)?.closedAttempt, undefined);
+
+  node.tick(1);
+  missListings(node, 1, T0 + 1);
+  await deliverToClosed(node.deps());
+  assert.deepEqual(audits(node).map(({ outcome, reason }) => [outcome, reason]),
+    [["refused", "an operator message goes to no intercom session"]]);
+  const waiting = getMessage(node.paths.inbox, id);
+  assert.equal(waiting?.state, "accepted");
+  assert.equal(waiting?.delivery, undefined);
+  assert.deepEqual([claudeRuns(node), listTasks(node.paths)], [[], []]);
 });
 
 test("an operator message goes to no intercom session", async (t) => {

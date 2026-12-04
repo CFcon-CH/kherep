@@ -12,7 +12,7 @@ import { relayNode } from "./codex-fork-relay-fixture.mts";
 import { markRelayDue } from "./codex-fork-relay.mts";
 import { FAST } from "./codex-fork-run-fixture.mts";
 import { resetMcpCache } from "./codex-mcp.mts";
-import { getOutbox, getSent, recordSent } from "./exchange.mts";
+import { DIRECTORY_INTERVAL_MS, getOutbox, getSent, recordSent } from "./exchange.mts";
 import { getMessage, markAnswered, markOffered, writeJsonAtomic } from "./inbox.mts";
 import { getProxied } from "./inbox-proxied.mts";
 import { unnoticedNotices } from "./sent-notices.mts";
@@ -142,6 +142,29 @@ test("an attempt with another policy fingerprint is held as policy-changed", (t)
   n.seed(id, { policyFingerprint: "c".repeat(64) });
   n.sweep();
   assert.deepEqual([n.outbox(), held(n, "policy-changed").length], [[], 1]);
+});
+
+test("an unreadable attempt snapshot defers the relay without spending a turn", t => {
+  const n = relayNode(t);
+  const id = n.add();
+  n.seed(id);
+  const file = path.join(forkAttemptsPath(n.paths, FORK_OWNER), `${id}.json`);
+  const partial = '{"version":1';
+  fs.writeFileSync(file, partial);
+  const stat = t.mock.method(fs, "lstatSync");
+  const reads = () => stat.mock.calls.filter(call => call.arguments[0] === file).length;
+  n.sweep();
+  assert.equal(reads(), 1);
+  n.tick(DIRECTORY_INTERVAL_MS - 1);
+  n.sweep();
+  assert.equal(reads(), 1, "no second read before the next sweep is due");
+  n.tick(1);
+  n.sweep();
+  assert.equal(reads(), 2);
+  assert.equal(fs.readFileSync(file, "utf8"), partial);
+  assert.equal(getMessage(n.paths.inbox, id)?.state, "accepted");
+  assert.equal(getProxied(n.paths.inbox, id), null);
+  assert.deepEqual([n.outbox(), n.app.runs, n.turns()], [[], [], []]);
 });
 
 test("an old completed attempt with every guard passing is relayed once: no helper, no turn", async (t) => {

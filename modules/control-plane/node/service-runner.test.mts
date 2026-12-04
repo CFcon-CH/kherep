@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 
-import { parseServiceRunnerArgs, timestamped } from "./service-runner.mts";
+import { parseServiceRunnerArgs, stopOnSignals, timestamped } from "./service-runner.mts";
 
 test("the service runner accepts only an exact absolute managed binding", () => {
   const config = path.resolve("config");
@@ -29,4 +30,30 @@ test("a daemon log line passes through with an ISO timestamp in front", () => {
   timestamped((line) => lines.push(line))("kherep-node: connected as synthetic-node");
   assert.equal(lines.length, 1);
   assert.match(lines[0], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z kherep-node: connected as synthetic-node$/);
+});
+
+test("the service runner CLI refuses unknown options before reading a service binding", () => {
+  const entry = path.join(import.meta.dirname, "service-runner.mts");
+  const run = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", entry, "--unexpected"],
+    { encoding: "utf8", timeout: 10_000, windowsHide: true,
+      env: { SystemRoot: process.env.SystemRoot, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } });
+  assert.ifError(run.error);
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout, "");
+  assert.match(run.stderr, /^\d{4}-\d{2}-\d{2}T[^ ]+Z kherep-node service: usage: service-runner --config-dir <absolute> --service-name <name> \[--task-path <path>\] --workspace <absolute>\n$/);
+});
+
+test("the service runner registers shutdown callbacks for the three supported signals", t => {
+  const callbacks = new Map<string, () => void>();
+  const mocked = t.mock.method(process, "once", (signal: string, callback: () => void) => {
+    callbacks.set(signal, callback);
+    return process;
+  });
+  let stops = 0;
+  try { stopOnSignals({ stop: () => { stops++; } }); }
+  finally { mocked.mock.restore(); }
+  assert.deepEqual([...callbacks.keys()], ["SIGINT", "SIGTERM", "SIGHUP"]);
+  assert.equal(stops, 0);
+  for (const callback of callbacks.values()) callback();
+  assert.equal(stops, 3);
 });
