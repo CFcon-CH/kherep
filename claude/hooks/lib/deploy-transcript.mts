@@ -25,14 +25,16 @@ export function transcriptTail(transcriptPath: unknown, hooksDirectory: string, 
     if (fs.realpathSync.native(projects) !== projects || !fs.statSync(projects).isDirectory()) return refuse('untrusted projects root');
     const file = fs.realpathSync.native(transcriptPath);
     if (!file.startsWith(`${projects}${path.sep}`)) return refuse('transcript outside projects root');
-    const before = fs.lstatSync(transcriptPath);
+    const before = fs.lstatSync(transcriptPath, { bigint: true });
     if (!before.isFile()) return refuse('transcript is not a regular file');
     const fd = fs.openSync(file, 'r');
     try {
-      const opened = fs.fstatSync(fd);
+      const opened = fs.fstatSync(fd, { bigint: true });
       if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) return refuse('transcript changed during open');
-      const start = Math.max(0, opened.size - maxBytes);
-      const bytes = Buffer.alloc(opened.size - start);
+      const size = Number(opened.size);
+      if (!Number.isSafeInteger(size) || size < 0) return refuse('transcript not readable');
+      const start = Math.max(0, size - maxBytes);
+      const bytes = Buffer.alloc(size - start);
       for (let at = 0; at < bytes.length;) {
         const read = fs.readSync(fd, bytes, at, bytes.length - at, start + at);
         if (read === 0) return refuse('transcript shrank during read');
@@ -42,8 +44,8 @@ export function transcriptTail(transcriptPath: unknown, hooksDirectory: string, 
       // UTF-8 sequence: everything up to and including the first newline byte is dropped.
       // 0x0a never occurs inside a multibyte UTF-8 sequence.
       const cut = start > 0 ? bytes.indexOf(0x0a) : -1;
-      if (start > 0 && cut < 0) return { lines: [], start, size: opened.size };
-      return { lines: bytes.toString('utf8', cut + 1).split(/\r?\n/).filter(Boolean), start, size: opened.size };
+      if (start > 0 && cut < 0) return { lines: [], start, size };
+      return { lines: bytes.toString('utf8', cut + 1).split(/\r?\n/).filter(Boolean), start, size };
     } finally { fs.closeSync(fd); }
   } catch { return refuse('transcript not readable'); }
 }

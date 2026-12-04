@@ -31,6 +31,21 @@ test("reads nonempty transcript lines from the installation's projects directory
   assert.deepEqual(read(f.transcript, f.hooks), { lines: ["first", "second"], start: 0, size: 16 });
 });
 
+test("a bounded transcript read requests lossless metadata from both file stats", (t) => {
+  const f = fixture(t);
+  const lstat = t.mock.method(fs, "lstatSync");
+  const fstat = t.mock.method(fs, "fstatSync");
+  assert.deepEqual(transcriptTail(f.transcript, f.hooks, 10), { lines: ["second"], start: 6, size: 16 });
+  assert.deepEqual(lstat.mock.calls.map((call) => call.arguments[1]), [{ bigint: true }]);
+  assert.deepEqual(fstat.mock.calls.map((call) => call.arguments[1]), [{ bigint: true }]);
+});
+
+test("an unterminated tail window keeps its byte bounds and yields no lines", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(f.transcript, "first\nsecond");
+  assert.deepEqual(transcriptTail(f.transcript, f.hooks, 3), { lines: [], start: 9, size: 12 });
+});
+
 test("rejects selectors that are not absolute strings or contain NUL", (t) => {
   const f = fixture(t);
   for (const selector of [undefined, null, 1, {}, "relative.jsonl", `${f.transcript}\0`]) {
@@ -128,8 +143,8 @@ test("rejects a descriptor whose device changed after open", (t) => {
   const f = fixture(t);
   const fstat = fs.fstatSync;
   t.mock.method(fs, "fstatSync", (fd: number) => {
-    const opened = fstat(fd);
-    opened.dev += 1;
+    const opened = fstat(fd, { bigint: true });
+    opened.dev += 1n;
     return opened;
   });
   refused(f.transcript, f.hooks, "transcript changed during open");
@@ -137,9 +152,27 @@ test("rejects a descriptor whose device changed after open", (t) => {
 
 test("rejects a descriptor that is no longer a regular file", (t) => {
   const f = fixture(t);
-  const directory = fs.statSync(f.project);
+  const directory = fs.statSync(f.project, { bigint: true });
   t.mock.method(fs, "fstatSync", () => directory);
   refused(f.transcript, f.hooks, "transcript changed during open");
+});
+
+test("refuses an unsupported transcript size before reading and closes the descriptor", (t) => {
+  const f = fixture(t);
+  const fstat = fs.fstatSync;
+  const close = t.mock.method(fs, "closeSync");
+  const readBytes = t.mock.method(fs, "readSync");
+  let size = -1n;
+  t.mock.method(fs, "fstatSync", (fd: number) => {
+    const opened = fstat(fd, { bigint: true });
+    opened.size = size;
+    return opened;
+  });
+  refused(f.transcript, f.hooks, "transcript not readable");
+  size = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
+  refused(f.transcript, f.hooks, "transcript not readable");
+  assert.equal(readBytes.mock.callCount(), 0);
+  assert.equal(close.mock.callCount(), 2);
 });
 
 test("closes the descriptor when reading fails", (t) => {
