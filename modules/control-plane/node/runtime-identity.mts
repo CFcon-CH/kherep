@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-import { BIONIC_SESSION_ENV, isBionicSessionId } from "./bionic-sessions.mts";
+import { AGENT_SESSION_ENV, BIONIC_RUNTIME, BIONIC_SESSION_ENV, isAgentSessionId, isBionicSessionId } from "./agent-sessions.mts";
 import { isCodexSessionId } from "./codex-sessions.mts";
 import { windowsArgv } from "./headless-mode.mts";
 import { parsePsTable, parseWindowsTable, type ProcessTable } from "./launch-mode.mts";
@@ -28,6 +28,13 @@ import { parsePsTable, parseWindowsTable, type ProcessTable } from "./launch-mod
 //   own marker, checked first; with any other marker present it is a nesting
 //   the process ancestry cannot order, so the answer is the fixed refusal.
 //   The registry record, not the variable, is the identity (msg-resolve.mts).
+// - KHEREP_AGENT_SESSION_ID (issue #1156): a session of any registered agent
+//   runtime sets it inline per command, never exported, naming the session it
+//   registered through `kherep-node msg agent register --runtime <label>`
+//   (agent-sessions.mts). Like the Bionic marker it is checked first, and with
+//   any other marker - including KHEREP_BIONIC_SESSION_ID - it is a nesting the
+//   process ancestry cannot order, so the answer is the fixed refusal. The
+//   runtime label comes from the record, not the variable.
 // - CLAUDE_PID: Claude Code's own pid in its subprocesses; only the nested case
 //   reads it, and Claude wins there only below a recognised codex program.
 
@@ -37,11 +44,11 @@ export const NESTED_MAX_ANCESTORS = 12;
 // As launch-mode.mts lists processes.
 const LIST_TIMEOUT_MS = 10_000;
 
-export type Runtime = "claude" | "codex" | "bionic";
-export type IdentitySource = "CLAUDE_CODE_SESSION_ID" | "KHEREP_SESSION_ID" | "CODEX_THREAD_ID" | "KHEREP_BIONIC_SESSION_ID";
+export type Runtime = "claude" | "codex" | "bionic" | "agent";
+export type IdentitySource = "CLAUDE_CODE_SESSION_ID" | "KHEREP_SESSION_ID" | "CODEX_THREAD_ID" | "KHEREP_BIONIC_SESSION_ID" | "KHEREP_AGENT_SESSION_ID";
 export type RuntimeIdentity =
   | { ok: true; runtime: Runtime; id: string; source: IdentitySource }
-  | { ok: false; code: "none" | "nested-undecided" | "task-thread-mismatch" | "bad-thread-id" | "bad-bionic-id"; error: string };
+  | { ok: false; code: "none" | "nested-undecided" | "task-thread-mismatch" | "bad-thread-id" | "bad-bionic-id" | "bad-agent-id"; error: string };
 
 export interface IdentityDeps {
   pid?: number;
@@ -53,7 +60,7 @@ export interface IdentityDeps {
 }
 
 export const NO_SESSION = "cannot tell which session this is: none of CLAUDE_CODE_SESSION_ID (Claude Code), CODEX_THREAD_ID (Codex), "
-  + "KHEREP_SESSION_ID (the node's Codex runs) or KHEREP_BIONIC_SESSION_ID (Bionic) is set; a Codex session may pass --from <its full session id>";
+  + "KHEREP_SESSION_ID (the node's Codex runs), KHEREP_BIONIC_SESSION_ID (Bionic) or KHEREP_AGENT_SESSION_ID (a registered agent runtime) is set; a Codex session may pass --from <its full session id>";
 export const NESTED_RUNTIME = "cannot tell which runtime runs this command: both a Claude Code session (CLAUDE_CODE_SESSION_ID) "
   + "and a Codex thread (CODEX_THREAD_ID) are in the environment and the available process ancestry does not establish their nesting. "
   + "For msg commands in this state, --from requires the full id of a Codex session a Kherep hook recorded within 12 hours; "
@@ -63,6 +70,7 @@ export const TASK_THREAD_MISMATCH = "KHEREP_SESSION_ID names a node task whose C
   + "a Codex started inside a node task's shell is another session and cannot send as the task";
 export const BAD_THREAD_ID = "CODEX_THREAD_ID is not a plain session id; nothing was sent";
 export const BAD_BIONIC_ID = "KHEREP_BIONIC_SESSION_ID is not a plain session id; nothing was sent";
+export const BAD_AGENT_ID = "KHEREP_AGENT_SESSION_ID is not a plain session id; nothing was sent";
 
 // One process listing, read synchronously so that the callers stay synchronous;
 // null when it cannot be taken. On macOS and Linux the table holds each
@@ -127,13 +135,24 @@ function nearestRuntime(env: NodeJS.ProcessEnv, deps: IdentityDeps): Runtime | n
 
 export function runtimeIdentity(env: NodeJS.ProcessEnv, deps: IdentityDeps = {}): RuntimeIdentity {
   const bionicId = env[BIONIC_SESSION_ENV] || undefined;
+  const agentId = env[AGENT_SESSION_ENV] || undefined;
   const claudeId = env.CLAUDE_CODE_SESSION_ID || undefined;
   const codexThread = env[CODEX_THREAD_ENV] || undefined;
   const nodeRun = env.KHEREP_SESSION_ID || undefined;
+  // Issue #1156: both inline markers are checked before the ancestry walk, and
+  // both together are an undecidable nesting: the marker of one runtime never
+  // falls back to the other runtime's variable.
+  if (bionicId && agentId) return { ok: false, code: "nested-undecided", error: NESTED_RUNTIME };
   if (bionicId) {
-    if (claudeId || codexThread || nodeRun) return { ok: false, code: "nested-undecided", error: NESTED_RUNTIME };
+    if (claudeId || codexThread || nodeRun || agentId) return { ok: false, code: "nested-undecided", error: NESTED_RUNTIME };
     if (!isBionicSessionId(bionicId)) return { ok: false, code: "bad-bionic-id", error: BAD_BIONIC_ID };
     return { ok: true, runtime: "bionic", id: bionicId, source: "KHEREP_BIONIC_SESSION_ID" };
+  }
+  if (agentId) {
+    if (claudeId || codexThread || nodeRun) return { ok: false, code: "nested-undecided", error: NESTED_RUNTIME };
+    if (!isAgentSessionId(agentId)) return { ok: false, code: "bad-agent-id", error: BAD_AGENT_ID };
+    // The runtime label comes from the record, not the variable (agent-sessions.mts).
+    return { ok: true, runtime: "agent", id: agentId, source: "KHEREP_AGENT_SESSION_ID" };
   }
   if (!claudeId && !codexThread && !nodeRun) return { ok: false, code: "none", error: NO_SESSION };
   let runtime: Runtime | null = claudeId ? "claude" : "codex";

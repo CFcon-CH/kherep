@@ -6,6 +6,7 @@ import { readDirectory, requestDirectory } from "./exchange.mts";
 import type { Io } from "./msg-cli.mts";
 import { intakeLine, NOT_DRAINING_NOTE } from "./msg-intake.mts";
 import { BIONIC_SESSION_ENV } from "./bionic-sessions.mts";
+import { AGENT_SESSION_ENV } from "./agent-sessions.mts";
 import { CODEX_THREAD_ENV, currentSession, DIRECTORY_STALE_MS, KHEREP_SESSION_ENV, senderSession, SESSION_ENV } from "./msg-resolve.mts";
 
 // kherep-node msg sessions and the directory read that every msg verb shares.
@@ -88,7 +89,7 @@ export function sessions(io: Io, from?: string): number {
         + event + (task ? "  [background task]" : ""));
     }
   }
-  io.out(`(* marks this session${me ? "" : `; none of ${SESSION_ENV}, ${CODEX_THREAD_ENV}, ${KHEREP_SESSION_ENV} or ${BIONIC_SESSION_ENV} names this session `
+  io.out(`(* marks this session${me ? "" : `; none of ${SESSION_ENV}, ${CODEX_THREAD_ENV}, ${KHEREP_SESSION_ENV}, ${BIONIC_SESSION_ENV} or ${AGENT_SESSION_ENV} names this session `
     + "and no --from was given, so none is marked"})`);
   if (background) {
     io.out("([background task] runs as a Control Plane task, not as a desktop app chat, and the desktop apps may not list it; "
