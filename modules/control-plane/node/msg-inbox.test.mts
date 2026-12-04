@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { readBionicSession, registerBionicSession } from "./bionic-sessions.mts";
 import { recordCodexSession } from "./codex-sessions.mts";
 import { nodePaths, type NodePaths } from "./config.mts";
 import { writeLocalSessions } from "./exchange.mts";
@@ -204,7 +205,7 @@ test("Codex inbox needs a verified sender: a recent hook record and no other nod
   const out: string[] = [];
   const err: string[] = [];
   assert.equal(await runMsg(["inbox"], { paths, env: {}, now: () => NOW, out: line => out.push(line), err: line => err.push(line) }), 1);
-  assert.match(err.join("\n"), /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\) or KHEREP_SESSION_ID .* may pass --from <its full session id>/);
+  assert.match(err.join("\n"), /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\), KHEREP_SESSION_ID .* or KHEREP_BIONIC_SESSION_ID \(Bionic\) is set; a Codex session may pass --from <its full session id>/);
 });
 
 test("msg inbox without --from inside a Codex thread lists that thread's messages (issue #471)", async (t) => {
@@ -219,4 +220,24 @@ test("msg inbox without --from inside a Codex thread lists that thread's message
     processTable: codexUnderClaude }), 0, err.join("\n"));
   assert.match(out.join("\n"), /\| for the thread/);
   assert.doesNotMatch(out.join("\n"), /for the Claude session/);
+});
+
+test("a Bionic inbox owner lists only its own messages and the poll refreshes its record (ADAPTER-001)", async (t) => {
+  const paths = setup(t);
+  const record = registerBionicSession(paths, NOW - 60_000);
+  storeMessage(paths.inbox, { messageId: MESSAGE, from: { nodeId: PEER, session: "claude-peer" }, toSession: record.sessionId,
+    text: "for the Bionic session", createdAt: new Date(NOW).toISOString() }, NOW);
+  storeMessage(paths.inbox, { messageId: SECOND, from: { nodeId: PEER, session: "claude-peer" }, toSession: "someone-else",
+    text: "for another session", createdAt: new Date(NOW).toISOString() }, NOW);
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runMsg(["inbox", "--all"], {
+    paths, env: { KHEREP_BIONIC_SESSION_ID: record.sessionId }, now: () => NOW,
+    out: line => out.push(line), err: line => err.push(line),
+  });
+  assert.equal(code, 0, err.join("\n"));
+  assert.match(out.join("\n"), /for the Bionic session/);
+  assert.doesNotMatch(out.join("\n"), /for another session/);
+  // Heartbeat on use: the poll refreshed the record, so the session stays listed.
+  assert.equal(readBionicSession(paths, record.sessionId)?.lastSeen, new Date(NOW).toISOString());
 });

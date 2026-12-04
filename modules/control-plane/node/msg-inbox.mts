@@ -4,6 +4,7 @@ import { CONTROL_NOTICE_SENDER, isControlPlaneNotice } from "./control-notice.mt
 import { isMessageId, isMessageText } from "../protocol-messages.mts";
 import { readInboxRecord } from "./inbox-storage.mts";
 import { acknowledgeCodexOffer } from "./codex-inbox-ack.mts";
+import { heartbeatBionicSession } from "./bionic-sessions.mts";
 import { codexSessionRefs, listCodexSessions, readCodexSession } from "./codex-sessions.mts";
 import { CODEX_CONTEXT_BYTES, CODEX_ESCALATION_NOTE } from "./deliver-codex.mts";
 import { appendPackageRecall } from "./codex-package-recall.mts";
@@ -51,7 +52,10 @@ export async function inbox(io: InboxIo, values: MsgArgs["values"], selectors: s
     const identity = sessionIdentity(io.paths, io.env, io);
     if (!identity.ok) return fail(identity.error);
     const id = identity.id;
-    owner = { sessionId: id, runtime: identity.runtime === "claude" ? "claude-code" : "codex" };
+    // ADAPTER-001: an active Bionic inbox poll refreshes its record, so a
+    // session that keeps listening stays listed without a separate heartbeat.
+    if (identity.runtime === "bionic") heartbeatBionicSession(io.paths, id, io.now());
+    owner = { sessionId: id, runtime: identity.runtime === "claude" ? "claude-code" : identity.runtime === "bionic" ? "bionic" : "codex" };
     refs = [id];
     try {
       const sessions = readJson<{ sessions?: LocalSession[] }>(io.paths.sessions)?.sessions;
