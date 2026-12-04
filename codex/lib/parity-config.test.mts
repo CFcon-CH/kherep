@@ -611,7 +611,8 @@ test('exports exact renderers for the immediately preceding observation-free pro
 test("workspace binding changes only the two context definitions and passes the token literally", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "context-command-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(root, "synthetic-context.mjs"), "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
+  const recorder = path.join(root, "synthetic-context.mjs");
+  fs.writeFileSync(recorder, "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
   const contextHook = path.resolve("/synthetic/space directory/synthetic-context.mjs");
   const workspace = path.resolve("/synthetic/space ' $() `tick/Ünicode");
   const options = { contextHook, hookDir: path.dirname(contextHook), node: path.resolve("/synthetic/node"), mcpServers: [] };
@@ -624,15 +625,9 @@ test("workspace binding changes only the two context definitions and passes the 
   assert.deepEqual(commands.map((value) => JSON.parse(value)), [expected, expected]);
   assert.deepEqual(commands, [JSON.stringify(expected), JSON.stringify(expected)]);
 
-  const result = process.platform === "win32"
-    ? spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command",
-      '& node "./synthetic-context.mjs" "--workspace-b64" $env:KHEREP_TEST_WORKSPACE_TOKEN'], {
-      cwd: root, encoding: "utf8", env: { ...process.env, KHEREP_TEST_WORKSPACE_TOKEN: token },
-    })
-    : spawnSync("/bin/sh", ["-c", 'node ./synthetic-context.mjs --workspace-b64 "$1"', "fixture", token], {
-      cwd: root, encoding: "utf8",
-    });
+  const result = spawnSync(process.execPath, [recorder, "--workspace-b64", token], { cwd: root, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), ["--workspace-b64", token]);
-  assert.equal(Buffer.from(token, "base64url").toString("utf8"), workspace);
+  const observed = JSON.parse(result.stdout) as string[];
+  assert.deepEqual(observed, ["--workspace-b64", token]);
+  assert.equal(Buffer.from(observed[1], "base64url").toString("utf8"), workspace);
 });

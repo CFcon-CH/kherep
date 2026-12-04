@@ -45,6 +45,6 @@ test('an approval table for kherep_observations is no drift inside or outside th
 test('any other kherep_observations subtable is still drift', t => {
     const f = generatedHome(t);
     for (const table of ['[mcp_servers.kherep_observations.env]\nCODEX_HOME = "synthetic"', `${APPROVAL}\nenabled = false`,
-        '[mcp_servers.kherep_observations.tools]\napproval_mode = "approve"', `[${APPROVAL.replace(']', ']]')}`])
+        '[mcp_servers.kherep_observations.tools]\napproval_mode = "approve"', '[[mcp_servers.kherep_observations.tools.publish_observations]]\napproval_mode = "approve"'])
         assert.throws(() => f.check(`${f.installed}\n${table}\n`), /observation-tool-table-drift/, table);
 });

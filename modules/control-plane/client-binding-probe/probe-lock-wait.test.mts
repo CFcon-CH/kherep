@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { createIntent } from "./binding.mts";
 import { LIVE_OWNER_WAIT_MS, LOCK_ATTEMPTS, probeLockFile } from "./probe-lock.mts";
@@ -16,11 +17,8 @@ import { LIVE_OWNER_WAIT_MS, LOCK_ATTEMPTS, probeLockFile } from "./probe-lock.m
 
 const T0 = Date.parse("2026-09-29T10:00:00.000Z");
 const INPUT = { sessionId: "raw-session", callId: "raw-call", syntheticNonce: "synthetic_nonce_0123456789" };
-const PROBE_LOCK = new URL("./probe-lock.mts", import.meta.url).href;
+const HOLDER = fileURLToPath(new URL("./probe-lock-holder.fixture.mts", import.meta.url));
 const RELEASE_AFTER = LOCK_ATTEMPTS + 10;
-const WAIT = (ms: number): string => `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms});`;
-// Holds until the parent creates the release file, at most `ms` (a safety limit).
-const HOLD = (release: string, ms: number): string => `{ const end = Date.now() + ${ms}; while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < end) ${WAIT(2)} }`;
 
 function state(t: test.TestContext): { dir: string; lock: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-probe-wait-"));
@@ -29,24 +27,10 @@ function state(t: test.TestContext): { dir: string; lock: string } {
   return { dir, lock: probeLockFile(dir, "create") };
 }
 
-// A child that holds the lock itself: its action reports "held" and waits.
-const lockHolder = (dir: string, ms: number): string =>
-  `import fs from "node:fs"; import { withProbeLock } from ${JSON.stringify(PROBE_LOCK)};
-   withProbeLock(${JSON.stringify(dir)}, "create", () => { fs.writeSync(1, "held"); ${HOLD(path.join(dir, "release"), ms)} });`;
-
-// A child that stalls as the reclaimer: it reports "held" and waits right after
-// the fsync of its owner record in the ".reclaim" gate, before it reclaims. The
-// descriptor leaves the set before the wait, so a reused number never stalls again.
-const gateHolder = (dir: string, ms: number): string =>
-  `import fs from "node:fs"; import { withProbeLock } from ${JSON.stringify(PROBE_LOCK)};
-   const gates = new Set(), open = fs.openSync, fsync = fs.fsyncSync;
-   fs.openSync = (file, flags, mode) => { const fd = open(file, flags, mode);
-     if (flags === "wx" && String(file).endsWith(".lock.reclaim")) gates.add(fd); return fd; };
-   fs.fsyncSync = (fd) => { fsync(fd); if (gates.has(fd)) { gates.delete(fd); fs.writeSync(1, "held"); ${HOLD(path.join(dir, "release"), ms)} } };
-   withProbeLock(${JSON.stringify(dir)}, "create", () => {});`;
-
-async function holding(t: test.TestContext, script: string) {
-  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+async function holding(t: test.TestContext, mode: "lock" | "gate", dir: string, ms: number) {
+  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", HOLDER, mode, dir, String(ms)], {
+    stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+  });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
   const exited = new Promise<number | null>((resolve) => { child.once("close", (code) => resolve(code)); });
@@ -85,7 +69,7 @@ test("a contender waits out a live reclaimer that holds the gate past the allowa
   const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   await new Promise((resolve) => dead.once("close", resolve));
   fs.writeFileSync(lock, record(dead.pid!));
-  const holder = await holding(t, gateHolder(dir, 30_000));
+  const holder = await holding(t, "gate", dir, 30_000);
   const opens = wxOpens(t, { dir, name: "create.lock.reclaim" });
   assert.match(createIntent(dir, INPUT, T0).requestId, /^[0-9a-f-]{36}$/);
   assert.ok(opens.filter((name) => name === "create.lock.reclaim").length > LOCK_ATTEMPTS, "the gate wait is not drawn from the allowance");
@@ -95,7 +79,7 @@ test("a contender waits out a live reclaimer that holds the gate past the allowa
 
 test("a contender waits out a live holder of the lock past the allowance", async (t) => {
   const { dir } = state(t);
-  const holder = await holding(t, lockHolder(dir, 30_000));
+  const holder = await holding(t, "lock", dir, 30_000);
   const opens = wxOpens(t, { dir, name: "create.lock" });
   assert.match(createIntent(dir, INPUT, T0).requestId, /^[0-9a-f-]{36}$/);
   assert.ok(opens.length > LOCK_ATTEMPTS, "the wait is not drawn from the allowance");
@@ -107,7 +91,7 @@ test("a contender waits out a live holder of the lock past the allowance", async
 // gives up, followed by a failure: the call then succeeds instead of throwing.
 test("a live owner that does not release fails closed once the wait is over", async (t) => {
   const { dir, lock } = state(t);
-  const holder = await holding(t, lockHolder(dir, 60_000));
+  const holder = await holding(t, "lock", dir, 60_000);
   const held = fs.readFileSync(lock, "utf8");
   const opens = wxOpens(t);
   // The first reading sets the end of the wait; every later one lies past it.
