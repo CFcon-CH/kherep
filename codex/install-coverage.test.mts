@@ -132,14 +132,16 @@ test("a capacity target changed after the receipt fails verification and rolls b
           fs.writeFileSync(config, tampered);
         },
       });
-    } catch (caught) { return caught as Error; }
+    } catch (caught) { return caught; }
     return assert.fail("install accepted a changed capacity target");
   })();
-  assert.notEqual(tampered, undefined);
-  assert.match(tampered!, /^max_depth = 1$/m);
-  assert.equal(error.message, "advisor-capacity-target-verification-failed");
-  // config.toml is not an ownership-checked target: the fresh home is rolled back whole.
-  assert.equal(fs.existsSync(config), false);
+  assert.ok(tampered !== undefined);
+  assert.match(tampered, /^max_depth = 1$/m);
+  assert.ok(error instanceof Error);
+  assert.equal(error.message, "install-rollback-ownership-conflict: 1 target(s) changed by another writer were left in place");
+  assert.ok(error.cause instanceof Error);
+  assert.equal(error.cause.message, "advisor-capacity-target-verification-failed");
+  assert.deepEqual(fs.readFileSync(config), Buffer.from(tampered, "utf8"));
   assert.equal(fs.existsSync(receipt), false);
 });
 
