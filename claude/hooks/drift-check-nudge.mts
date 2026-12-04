@@ -37,11 +37,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 
-import { isKherepScope, joinPathLike, productEnv, type ScopePayload } from "./lib/workspace-scope.mts";
-import { checkoutFor } from "./lib/orchestra-checkout.mts";
+import { readNudgeReport, startNudgeRefresh } from "./lib/nudge-refresh.mts";
+import { productEnv, type ScopePayload } from "./lib/workspace-scope.mts";
 
 // A day is short enough that a fix cannot quietly live only in ~/.claude across
 // a weekend, and long enough that a normal working day nudges at most once.
@@ -79,58 +77,10 @@ function refreshInFlight(): boolean {
   }
 }
 
-function driftScriptFor(payload: ScopePayload | null): string {
-  const root = checkoutFor(payload, process.env.CLAUDE_HOME || path.join(os.homedir(), ".claude"));
-  if (!root) return "";
-  const script = joinPathLike(root, "bootstrap/drift-check.sh");
-  return fs.existsSync(script) ? script : "";
-}
-
-// A bare "bash" resolves to the WSL stub in WindowsApps, which cannot read the
-// Windows paths the script is given. Git Bash is the interpreter this repo's
-// scripts are written for, so prefer it explicitly and fall back to PATH.
-const GIT_BASH_CANDIDATES = [
-  "C:/Program Files/Git/bin/bash.exe",
-  "C:/Program Files (x86)/Git/bin/bash.exe",
-];
-
-function resolveBash(): string {
-  const configured = productEnv(process.env, "BASH");
-  if (configured) return configured;
-  if (process.platform !== "win32") return "bash";
-  const local = process.env.LOCALAPPDATA
-    ? [`${process.env.LOCALAPPDATA.replace(/\\/g, "/")}/Programs/Git/bin/bash.exe`]
-    : [];
-  for (const candidate of [...GIT_BASH_CANDIDATES, ...local]) {
-    try {
-      if (fs.existsSync(candidate)) return candidate;
-    } catch {
-      /* keep looking */
-    }
-  }
-  return "bash";
-}
-
-// Detached: the caller must not wait ~2 minutes, and the run must survive this
-// process exiting. Output goes to the report file, so stdio is discarded.
 async function spawnRefresh(payload: ScopePayload | null): Promise<boolean> {
   if (productEnv(process.env, "DRIFT_AUTOREFRESH") === "0") return false;
   if (refreshInFlight()) return false;
-  const script = driftScriptFor(payload);
-  if (!script) return false;
-  try {
-    const child = spawn(resolveBash(), [script], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    await once(child, "spawn");
-    child.unref();
-    const pid = child.pid;
-    return pid !== undefined && Number.isSafeInteger(pid) && pid > 0;
-  } catch {
-    return false;
-  }
+  return (await startNudgeRefresh(payload, "bootstrap/drift-check.sh")) !== null;
 }
 
 // Per-file status lines from drift-check.sh: every label it prints except "ok",
@@ -173,19 +123,11 @@ const REFRESH_STARTED =
   `report for the next session start. ${RECONCILE_HINT}`;
 
 async function main(): Promise<void> {
-  let data: ScopePayload | null = {};
-  try {
-    data = JSON.parse((await (await import("./lib/stdin-reader.mts")).readStdinBytes({ maxBytes: null })).toString("utf8") || "{}") as ScopePayload | null;
-  } catch {
-    return;
-  }
-  if (!isKherepScope(data)) return;
-
-  const file = reportPath();
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(file);
-  } catch {
+  const bytes = await (await import("./lib/stdin-reader.mts")).readStdinBytes({ maxBytes: null });
+  const snapshot = readNudgeReport(bytes, reportPath);
+  if (!snapshot) return;
+  const { payload: data } = snapshot;
+  if (snapshot.kind === "missing") {
     const started = await spawnRefresh(data);
     emit(
       "ORCHESTRA DRIFT-CHECK: no report has ever been written. Repo kherep and the live " +
@@ -194,13 +136,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const ageHours = (Date.now() - stat.mtimeMs) / 3_600_000;
-  let report = "";
-  try {
-    report = fs.readFileSync(file, "utf8");
-  } catch {
-    return;
-  }
+  const { ageHours, report } = snapshot;
 
   if (!hasTerminalMarker(report)) {
     const started = await spawnRefresh(data);

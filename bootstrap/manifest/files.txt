@@ -139,6 +139,7 @@ hooks/lib/usage-window.test.mts
 hooks/lib/workspace-scope.mts
 hooks/lib/workspace-scope.test.mts
 hooks/lib/orchestra-checkout.mts
+hooks/lib/nudge-refresh.mts
 hooks/lib/hook-inventory.mts
 hooks/lib/hook-inventory.test.mts
 hooks/lib/hook-syntax.mts
