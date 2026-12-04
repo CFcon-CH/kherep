@@ -1,6 +1,7 @@
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
-import { digestMcpArguments, REMOTE_MCP_CAPABILITY, type McpAssignmentNative, type McpIntentClaim } from "../../protocol-mcp.mts";
+import { digestMcpArguments, REMOTE_MCP_CAPABILITY, type McpAssignmentNative, type McpIntentClaim, type McpIntentRegistration } from "../../protocol-mcp.mts";
 import { enroll, FACTS, newKey, registry } from "./helpers.mts";
 
 // Issue #965: McpRegistry refusals through the Registry RPC: a credential of
@@ -40,6 +41,36 @@ describe("McpRegistry refusals", () => {
       assignment: { slot: "codex-mac", turnId: "turn-1", native: { sessionId: SESSION, chatName: "Synthetic original",
         platform: "darwin", originalMain: true } as McpAssignmentNative } }))
       .toEqual({ ok: false, error: "Codex Mac assignment requires an eligible enrolled Mac node" });
+  });
+
+  it("P-E refuses to store a Codex Mac intent while its roster row is unavailable", async () => {
+    const { nodeId, version } = await mcpNode("darwin");
+    const slot = "codex-mac";
+    const intent: McpIntentRegistration = {
+      requestId: crypto.randomUUID(), runtime: "codex", sessionId: SESSION, threadId: SESSION,
+      callId: "call-roster", tool: "assign_self", argumentsDigest: await digestMcpArguments({ slot }),
+      assignment: { slot, turnId: "turn-roster", native: {
+        sessionId: SESSION, chatName: "Synthetic original", platform: "darwin", originalMain: true,
+      } },
+    };
+    const saved = await runInDurableObject(registry(), (_instance, state) => {
+      const sql = state.storage.sql;
+      const row = sql.exec("SELECT * FROM intercom_slots WHERE slot = ?", slot).one();
+      sql.exec("DELETE FROM intercom_slots WHERE slot = ?", row.slot);
+      return row;
+    });
+    try {
+      expect(await registry().registerMcpIntent(nodeId, intent)).toEqual({ ok: false, error: "Intercom roster unavailable" });
+      const intents = await runInDurableObject(registry(), (_instance, state) =>
+        state.storage.sql.exec("SELECT request_id FROM mcp_intents WHERE request_id = ?", intent.requestId).toArray());
+      expect(intents).toEqual([]);
+    } finally {
+      await runInDurableObject(registry(), (_instance, state) => {
+        state.storage.sql.exec(`INSERT INTO intercom_slots (slot, revision, node_id, runtime, session_id, chat_name)
+          VALUES (?, ?, ?, ?, ?, ?)`, saved.slot, saved.revision, saved.node_id, saved.runtime, saved.session_id, saved.chat_name);
+      });
+    }
+    expect(await registry().registerMcpIntent(nodeId, intent)).toMatchObject({ ok: true, requestId: intent.requestId, version });
   });
 
   it("refuses a Lead self-assignment claimed for a runtime other than Codex", async () => {

@@ -28,13 +28,13 @@ async function source() {
   return { nodeId: enrolled.nodeId, credential, key };
 }
 
-function mcpFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-  return handleMcp(new Request(input, init), enabledEnv);
+function mcpFetch(input: string | URL | Request, init?: RequestInit, nodeSessions = enabledEnv.NODE_SESSION): Promise<Response> {
+  return handleMcp(new Request(input, init), { ...enabledEnv, NODE_SESSION: nodeSessions });
 }
 
-async function client(token: string) {
+async function client(token: string, nodeSessions?: Env["NODE_SESSION"]) {
   const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-    authProvider: { token: async () => token }, fetch: mcpFetch,
+    authProvider: { token: async () => token }, fetch: (input, init) => mcpFetch(input, init, nodeSessions),
   });
   const instance = new Client({ name: "synthetic-codex", version: "1.0.0" });
   await instance.connect(transport);
@@ -249,6 +249,50 @@ describe("stateless remote MCP HTTP", () => {
     expect((await call()).structuredContent).toMatchObject({ ok: true, messageId: id, state: "queued" });
     expect((await registry().listMessages(sourceNode.nodeId, 10)).filter((message) => message.messageId === id)).toHaveLength(1);
     await instance.close();
+  });
+
+  it("P-E retries the same send after routing fails without duplicating its message", async () => {
+    const { nodeId, credential } = await source();
+    const targetNode = await target();
+    const id = crypto.randomUUID();
+    const args = { to: { nodeId: targetNode, session: "target-session" }, text: "synthetic uncertain send" };
+    const intent = await registry().registerMcpIntent(nodeId, { requestId: id, runtime: "codex", sessionId: "thread-source",
+      callId: "call-uncertain", tool: "send", argumentsDigest: await digestMcpArguments(args) });
+    expect(intent.ok).toBe(true);
+    const routingError = "synthetic routing detail";
+    let rejectedDeliveryTo: string | undefined;
+    const nodeSessions = {
+      idFromName: (name: string) => env.NODE_SESSION.idFromName(name),
+      get: (recipient: DurableObjectId) => ({
+        async pushFrame(type: string, body: Record<string, unknown>) {
+          if (type === "message.deliver" && body.messageId === id && rejectedDeliveryTo === undefined) {
+            rejectedDeliveryTo = recipient.toString();
+            throw new Error(routingError);
+          }
+          return true;
+        },
+      }),
+    } as unknown as Env["NODE_SESSION"];
+    const instance = await client(credential.token, nodeSessions);
+    const call = () => instance.callTool({ name: "send", arguments: { requestId: id, ...args },
+      _meta: { sessionId: "thread-source", threadId: "native-thread", callId: "call-uncertain" } });
+    const queued = [expect.objectContaining({ messageId: id, state: "queued", toNode: targetNode })];
+
+    try {
+      const first = await call();
+      const error = "message state is uncertain; retry the same native call";
+      expect(rejectedDeliveryTo).toBe(env.NODE_SESSION.idFromName(targetNode).toString());
+      expect(first).toMatchObject({ isError: true, content: [{ type: "text", text: error }], structuredContent: { ok: false, error } });
+      expect(JSON.stringify(first)).not.toContain(routingError);
+      const outcome = await runInDurableObject(registry(), (_instance, state) =>
+        state.storage.sql.exec("SELECT outcome FROM mcp_intents WHERE request_id = ?", id).one());
+      expect(outcome).toEqual({ outcome: "uncertain" });
+      expect(await registry().listMessages(nodeId, 10)).toEqual(queued);
+      expect((await call()).structuredContent).toMatchObject({ ok: true, messageId: id, state: "queued" });
+      expect(await registry().listMessages(nodeId, 10)).toEqual(queued);
+    } finally {
+      await instance.close();
+    }
   });
 
   it("does not expose arbitrary persisted message status reasons", async () => {

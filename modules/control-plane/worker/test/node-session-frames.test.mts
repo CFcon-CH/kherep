@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 
 import { makeEnvelope, type Envelope, type MessageType } from "../../protocol.mts";
@@ -81,6 +82,25 @@ describe("NodeSession frame refusals", () => {
     send("capabilities.update", { runtimes: [{ name: "codex", kind: "cli" }] });
     await vi.waitFor(async () => expect((await registry().getNode(nodeId))?.runtimes).toEqual([{ name: "codex", kind: "cli" }]));
     socket.ws.close(1000, "done");
+  });
+
+  it("P-E closes a socket with no session attachment before acting on its frame", async () => {
+    const { nodeId, socket, send } = await online();
+    const stub = session(nodeId);
+    const before = await stub.status();
+    const registered = await registry().getNode(nodeId);
+    expect(before.connected).toBe(true);
+    expect(registered).not.toBeNull();
+    await runInDurableObject(stub, (_instance, state) => {
+      const sockets = state.getWebSockets();
+      expect(sockets).toHaveLength(1);
+      sockets[0].serializeAttachment(null);
+    });
+
+    send("capabilities.update", { runtimes: [{ name: "codex", kind: "cli" }] });
+    expect(await socket.closed).toEqual({ code: CLOSE.protocol, reason: "no session state" });
+    expect(await stub.status()).toEqual({ ...before, connected: false });
+    expect((await registry().getNode(nodeId))?.runtimes).toEqual(registered?.runtimes);
   });
 
   it("answers an unparsable frame with an error once authenticated", async () => {

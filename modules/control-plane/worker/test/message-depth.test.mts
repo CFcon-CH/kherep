@@ -50,6 +50,22 @@ it("stores a reply beyond MAX_REPLY_DEPTH as refused, whatever the node claims",
   expect(await depthOf(beyond)).toMatchObject({ depth: MAX_REPLY_DEPTH + 1, state: "refused", reason: "reply depth exceeded" });
 });
 
+it("P-E preserves the reply address below the cap after its ancestor was retired", async () => {
+  const { a, b, send } = await nodes();
+  const replyTarget = (id: string) => query((sql) => new MessageStore(sql, () => {}, () => null).replyTarget(id, a, "s"));
+  for (const depth of [MAX_REPLY_DEPTH - 1, MAX_REPLY_DEPTH]) {
+    const ancestor = crypto.randomUUID();
+    await query((sql) => {
+      sql.exec(`INSERT INTO message_tombstones (id, from_node, to_node, state, depth, deleted_at)
+        VALUES (?, ?, ?, 'delivered', ?, ?)`, ancestor, a, b, depth - 1, Date.now());
+    });
+    const reply = await send(b, a, ancestor);
+    await registry().reportMessageStatus(a, { messageId: reply, state: "delivered" });
+    expect(await depthOf(reply)).toMatchObject({ depth, state: "delivered" });
+    expect(await replyTarget(reply)).toEqual(depth < MAX_REPLY_DEPTH ? { nodeId: b, session: "s" } : null);
+  }
+});
+
 it("adds the retention columns and the tombstone table once and leaves earlier rows unmarked", async () => {
   await query((sql) => {
     const columns = () => sql.exec("PRAGMA table_info(messages)").toArray().map((column) => String(column.name));
