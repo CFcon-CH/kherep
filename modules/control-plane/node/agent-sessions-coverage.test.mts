@@ -76,7 +76,7 @@ test("registerAgentSession propagates a readdir failure that is not absence", (t
   if (process.platform === "win32") return; // Windows has no POSIX read bit to take away
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-agent-reg-eacc-"));
   const paths = nodePaths(root);
-  registerAgentSession(paths, "unsloth", NOW); // creates the runtime directory
+  registerAgentSession(paths, "unsloth", undefined, NOW); // creates the runtime directory
   const [runtimeDir] = fs.readdirSync(paths.agentSessions);
   const dir = path.join(paths.agentSessions, runtimeDir);
   t.after(() => {
@@ -87,6 +87,6 @@ test("registerAgentSession propagates a readdir failure that is not absence", (t
   // exists, but readdirSync now fails with EACCES, which must propagate --
   // a failed read is not an empty node.
   fs.chmodSync(dir, 0o300);
-  assert.throws(() => registerAgentSession(paths, "unsloth", NOW),
+  assert.throws(() => registerAgentSession(paths, "unsloth", undefined, NOW),
     (error: NodeJS.ErrnoException) => error.code === "EACCES");
 });

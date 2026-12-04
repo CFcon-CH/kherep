@@ -76,7 +76,7 @@ test("sessions lists a Codex session whose hook record is corrupt without an eve
   fs.writeFileSync(path.join(paths.codexSessions, `${CODEX_SESSION}.json`), "{ this is not json");
   const out: string[] = [];
   const err: string[] = [];
-  const io = { paths, env: {}, now: () => NOW, out: (l: string) => out.push(l), err: (l: string) => err.push(l), sleep: async () => {} };
+  const io = { paths, env: {}, now: () => NOW, out: (l: string) => out.push(l), err: (l: string) => err.push(l), sleep: async () => {}, processTable: () => null };
   const code = sessions(io);
   assert.equal(code, 0);
   const line = out.find((l) => l.includes(CODEX_SESSION));
