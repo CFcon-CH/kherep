@@ -149,3 +149,56 @@ test("queue admission requires one exact owner and bounded complete stdout", () 
   assert.equal(parseQueueAdmission(line, OWNER, true), null);
   assert.equal(parseQueueAdmission("x".repeat(MAX_QUEUE_STDOUT_BYTES) + line, OWNER), null);
 });
+
+test("a spawn error without a process identity releases the queue admission", async (t) => {
+  const fake = fakeCodexBin(t);
+  const node = codexNode(t);
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+  const pending = runQueue({ ...node.deps(), codex: {
+    findCodex: () => fake.file, home: node.root, spawn: (() => child) as never,
+    signal: () => assert.fail("a failed spawn has no process to signal"),
+  } }, queueArgs(OWNER, 1));
+  assert.equal(serviceAdmissionsIdle(node.paths, testServiceOwner), false);
+  const failed = assert.rejects(pending, /synthetic spawn failure/);
+  child.emit("error", new Error("synthetic spawn failure"));
+  await failed;
+  assert.equal(child.stdout.destroyed, true);
+  assert.equal(child.stderr.destroyed, true);
+  assert.equal(serviceAdmissionsIdle(node.paths, testServiceOwner), true);
+  assert.deepEqual(fake.runs(), []);
+});
+
+test("close before exit cannot accept a queue receipt from a failed child", async (t) => {
+  const fake = fakeCodexBin(t);
+  const node = codexNode(t);
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+  const pending = runQueue({ ...node.deps(), codex: {
+    findCodex: () => fake.file, home: node.root, spawn: (() => child) as never,
+  } }, queueArgs(OWNER, 1));
+  const failed = assert.rejects(pending, /synthetic queue rejection/);
+  child.stdout.write(`Queued message ${QUEUE} for thread ${OWNER}.\n`);
+  child.stderr.write("synthetic earlier diagnostic\nsynthetic queue rejection\n");
+  child.emit("close", 1, null);
+  assert.equal(serviceAdmissionsIdle(node.paths, testServiceOwner), false);
+  child.emit("exit", 1, null);
+  await failed;
+  assert.equal(serviceAdmissionsIdle(node.paths, testServiceOwner), true);
+});
+
+test("oversized streamed stdout leaves a successful exit without a bound queue id", async (t) => {
+  const fake = fakeCodexBin(t);
+  const node = codexNode(t);
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+  const args = queueArgs(OWNER, 1);
+  const pending = runQueue({ ...node.deps(), codex: {
+    findCodex: () => fake.file, home: node.root, spawn: (() => child) as never,
+  } }, args);
+  child.stdout.write(`Queued message ${QUEUE} for thread ${OWNER}.\n`);
+  child.stdout.write(Buffer.alloc(MAX_QUEUE_STDOUT_BYTES, 0x78));
+  child.emit("exit", 0, null);
+  child.emit("close", 0, null);
+  const result = await pending;
+  assert.equal(result.queueId, undefined);
+  assert.deepEqual(result.expectedInput, [{ type: "text", text: args[4], text_elements: [] }]);
+  assert.equal(serviceAdmissionsIdle(node.paths, testServiceOwner), true);
+});
