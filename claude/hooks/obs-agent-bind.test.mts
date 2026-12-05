@@ -21,9 +21,12 @@ test("importing the Agent binder without a runnable launcher does not consume st
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "obs-agent-import-")));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const script = `
+    import assert from "node:assert/strict";
     import { pathToFileURL } from "node:url";
+    const launcher = process.env.OBS_AGENT_TEST_LAUNCHER;
+    assert.deepEqual(process.argv.slice(1), launcher === undefined ? [] : [launcher]);
     const { decide } = await import(pathToFileURL(process.env.OBS_AGENT_TEST_MODULE).href);
-    if (process.argv[1] !== process.env.OBS_AGENT_TEST_LAUNCHER || typeof decide !== "function") process.exitCode = 1;
+    assert.equal(typeof decide, "function");
   `;
   for (const launcher of [undefined, path.join(home, "removed-launcher.mts")]) {
     const args = ["--disable-warning=ExperimentalWarning", "--input-type=module", "--eval", script];
