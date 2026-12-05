@@ -8,9 +8,9 @@ import { outputPath, resolveInput } from "./lib/artifact.mts";
 import { DEFAULT_CONFIG, type BackendSpec, type Env, type LocalInferenceConfig } from "./lib/config.mts";
 import { type LoadedSchema, loadResponseFormat, matchesSchema } from "./lib/json-schema.mts";
 import {
-  assertLoopback, assertSshHost, configuredRoots, detectProfile, endpointUrl, portablePaths, resolveSpec, within,
+  assertLoopback, assertSshHost, configuredRoots, detectProfile, directLocalSpec, endpointUrl, portablePaths, resolveSpec, within,
 } from "./lib/profile.mts";
-import { ensureBackend, sshJson, type TransportDependencies, transportCall } from "./lib/transport.mts";
+import { connectLocalBackend, ensureBackend, sshJson, type TransportDependencies, transportCall } from "./lib/transport.mts";
 
 export { outputPath } from "./lib/artifact.mts";
 export { DEFAULT_CONFIG } from "./lib/config.mts";
@@ -28,6 +28,7 @@ export interface RunnerArgs {
   inputFiles: string[];
   revealOutput?: boolean;
   private?: boolean;
+  localOnly?: boolean;
   public?: boolean;
   task?: string;
   backend?: string;
@@ -86,10 +87,12 @@ export function parseArgs(argv: string[]): RunnerArgs {
     const key = argv[i];
     if (key === "--reveal-output") out.revealOutput = true;
     else if (key === "--private") out.private = true;
+    else if (key === "--local-only") out.localOnly = true;
     else if (key === "--public") out.public = true;
     else if (key === "--input-file") out.inputFiles.push(argv[++i]);
     else if (key.startsWith("--")) {
       const name = key.slice(2).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+      if (name === "localOnly") throw new Error("Use --local-only without a value");
       out[name] = argv[++i];
     } else throw new Error(`Unexpected argument: ${key}`);
   }
@@ -111,6 +114,8 @@ export async function run(argv: string[], runtime: Runtime = {}): Promise<RunRes
   const backend = args.backend;
   if (backend !== "win" && backend !== "mac") throw new Error("--backend must be win or mac");
 
+  if (args.localOnly && Object.hasOwn(args, "endpoint")) throw new Error("Local-only inference does not allow an endpoint override");
+  const localSpec = args.localOnly ? directLocalSpec(resolveSpec(runtime.config ?? loadConfig(env), profile, backend, env)) : null;
   const locations = portablePaths(profile, env);
   const schemaInput = Object.hasOwn(args, "jsonSchema")
     ? loadResponseFormat(args.jsonSchema, locations.workspace)
@@ -131,14 +136,14 @@ export async function run(argv: string[], runtime: Runtime = {}): Promise<RunRes
   const privateRun = Boolean(args.private || inherentlyPrivate || (hasFileInput && !args.public));
   if (privateRun && !hasFileInput) throw new Error("Private work requires a file input; never put private content inline");
 
-  const config = runtime.config || loadConfig(env);
-  let spec: BackendSpec = resolveSpec(config, profile, backend, env);
+  let spec: BackendSpec = localSpec ?? resolveSpec(runtime.config ?? loadConfig(env), profile, backend, env);
   if (args.endpoint) {
     if (productEnv(env, "LOCAL_ALLOW_ENDPOINT_OVERRIDE") !== "1") throw new Error("Endpoint override is disabled");
     assertLoopback(args.endpoint);
     spec = { ...spec, transport: "local", endpoint: args.endpoint };
   }
-  const { call, models, close } = await ensureBackend(spec, locations.home, runtime);
+  const { call, models, close } = localSpec ? await connectLocalBackend(localSpec, runtime)
+    : await ensureBackend(spec, locations.home, runtime);
   let model: string | undefined;
   let response: string | undefined;
   let parsedResponse: unknown;
