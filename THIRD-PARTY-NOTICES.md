@@ -132,6 +132,20 @@ The parser core uses explicit `.mts` imports, type-only AST exports and literal
 objects in place of two const enums. The tokenizer has an explicit `number` type
 on its accumulator. See [parser provenance](codex/lib/vendor/toml-eslint-parser/README.md).
 
+## Bundled TOML conformance fixtures
+
+The validator tests include 681 TOML 1.1 inputs from
+[toml-test v2.2.0](https://github.com/toml-lang/toml-test/tree/ce08da1ddb075d1c7596d663c7fcba9a2ae02c5c)
+at upstream revision `ce08da1ddb075d1c7596d663c7fcba9a2ae02c5c`.
+Copyright (c) 2018 TOML authors. The original
+[MIT licence](codex/lib/fixtures/toml-test-v2.2.0/LICENSE) accompanies the fixtures.
+Its copyright and permission notices must accompany all copies or substantial
+portions of the software.
+
+The snapshot packages the original input bytes as JSON Lines, using base64 for
+the 11 inputs with invalid UTF-8. See the
+[fixture provenance and regeneration instructions](codex/lib/fixtures/toml-test-v2.2.0/README.md).
+
 ## Not bundled
 
 `claude-security@claude-plugins-official` is not part of this distribution and no
