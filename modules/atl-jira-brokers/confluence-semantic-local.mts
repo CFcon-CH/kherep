@@ -12,10 +12,10 @@
 import os from "node:os";
 
 import { connectWorker, rankOnWorker, type WorkerDeps } from "./confluence-local-client.mts";
-import { readiness, type BenchEntry, type DevicesRecord } from "./confluence-local-cache.mts";
+import { readiness, type BenchEntry, type DeviceVerdict, type Ready } from "./confluence-local-cache.mts";
 import { passageOf, rankOrder } from "./confluence-local-encode.mts";
 import type { LockDeps } from "./confluence-local-lock.mts";
-import { gpuDeviceFor, LOCAL_PIN, RECALL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, short, weightsOf, type Device, type Fallback,
+import { gpuDeviceFor, LOCAL_PIN, PIN_GATE_MS, RECALL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, short, weightsOf, type Device, type Fallback,
   type LocalManifest } from "./confluence-local-manifest.mts";
 import { buildPool } from "./confluence-semantic-pool.mts";
 import type { Proposals, SemanticPool } from "./confluence-semantic.mts";
@@ -42,29 +42,59 @@ export interface LocalDeps {
 
 // The strict trace grammar; the Codex recall hook holds the same pattern.
 // worker=none only for an empty pool, where no worker is contacted.
-export const LOCAL_TRACE = /^semantic-trace\tbackend=local\tmodel=[a-z0-9.-]{1,48}\tmodel_sha256=[0-9a-f]{12}\tengine=ort-\d{1,3}\.\d{1,3}\.\d{1,3}\tdevice=(?:dml|coreml|cpu)\tfallback=(?:none|no-ep|ep-init|oom|probe|forced)\tworker=(?:started|reused|none)\tcandidates=\d{1,6}\tpool_ms=\d{1,10}\tload_ms=\d{1,10}\tmodel_ms=\d{1,10}$/;
+export const LOCAL_TRACE = /^semantic-trace\tbackend=local\tmodel=[a-z0-9.-]{1,48}\tmodel_sha256=[0-9a-f]{12}\tengine=ort-\d{1,3}\.\d{1,3}\.\d{1,3}\tdevice=(?:dml|coreml|cpu)\tfallback=(?:none|no-ep|ep-init|oom|probe|forced|bench-slow|bench-unavailable|memory)\tworker=(?:started|reused|none)\tcandidates=\d{1,6}\tpool_ms=\d{1,10}\tload_ms=\d{1,10}\tmodel_ms=\d{1,10}$/;
 
 export const GPU_REQUIRED = "local backend needs a GPU within the recall budget";
+const CPU_UNVERIFIED = "the CPU device of the local ranker did not pass verify on this host";
 
-type Choice = { device: Device; fallback: Fallback } | { error: string };
+type Choice = { device: Device; fallback: Fallback; worstMs?: number } | { error: string };
 
-export function chooseDevice(gpu: Device | null, record: DevicesRecord, forced = ""): Choice {
-  const cpu = record.devices.cpu?.ok ? { device: "cpu" as const } : null;
-  const wanted = forced.trim().toLowerCase();
-  if (wanted === "cpu") return cpu ? { ...cpu, fallback: "forced" } : { error: "the CPU device of the local ranker did not pass verify on this host" };
-  if (wanted && wanted !== "auto") return { error: `KHEREP_LOCAL_DEVICE "${forced.trim()}" is not one of auto, cpu` };
-  const verdict = gpu ? record.devices[gpu] : undefined;
-  if (gpu && verdict?.ok) return { device: gpu, fallback: "none" };
-  const fallback = verdict?.reason ?? "no-ep";
-  return cpu ? { ...cpu, fallback } : { error: "no device of the local ranker passed verify on this host" };
+function positiveSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function verifyFailure(verdict: DeviceVerdict | undefined): Fallback {
+  if (verdict === undefined) return "no-ep";
+  const reason = verdict?.reason;
+  if (verdict?.ok === false && (reason === "no-ep" || reason === "ep-init" || reason === "oom")) return reason;
+  return "probe";
 }
 
 function memoryError(bench: BenchEntry | undefined, device: Device, free: number): string | null {
-  if (!bench) return `the local ranker has no bench record for ${device} on this host; run local-ranker/cli.mts bench`;
+  const hint = "run local-ranker/cli.mts bench";
+  if (!bench) return `the local ranker has no bench record for ${device} on this host; ${hint}`;
+  if (!positiveSafeInteger(bench.rss_mb)) return `the local ranker has no valid bench record for ${device} on this host; ${hint}`;
   const need = bench.rss_mb * 1024 * 1024;
-  if (free >= need) return null;
+  if (Number.isFinite(free) && free >= need) return null;
   const gb = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
   return `not enough free memory for the local ranker (need ${gb(need)} GB, free ${gb(free)} GB)`;
+}
+
+function chooseDevice(gpu: Device | null, ready: Pick<Ready, "devices" | "bench">, free: number, recall: boolean, forced = ""): Choice {
+  const wanted = forced.trim().toLowerCase();
+  if (wanted && wanted !== "auto" && wanted !== "cpu") {
+    return { error: `KHEREP_LOCAL_DEVICE "${forced.trim()}" is not one of auto, cpu` };
+  }
+  const verdict = gpu && wanted !== "cpu" ? ready.devices.devices?.[gpu] : undefined;
+  let fallback: Fallback;
+  if (gpu && verdict?.ok === true) {
+    const bench = ready.bench.devices?.[gpu];
+    if (!positiveSafeInteger(bench?.worst_ms) || !positiveSafeInteger(bench.rss_mb)) fallback = "bench-unavailable";
+    else if (bench.worst_ms > PIN_GATE_MS) fallback = "bench-slow";
+    else if (memoryError(bench, gpu, free)) fallback = "memory";
+    else return { device: gpu, fallback: "none", worstMs: bench.worst_ms };
+  } else {
+    fallback = wanted === "cpu" ? "forced" : verifyFailure(verdict);
+  }
+
+  if (recall) return { error: GPU_REQUIRED };
+  if (ready.devices.devices?.cpu?.ok !== true) {
+    return { error: wanted === "cpu" || verdict?.ok === true
+      ? CPU_UNVERIFIED
+      : "no device of the local ranker passed verify on this host" };
+  }
+  const error = memoryError(ready.bench.devices?.cpu, "cpu", free);
+  return error ? { error } : { device: "cpu", fallback };
 }
 
 export async function localProposals(query: string, limit = 25, deps: LocalDeps = {}): Promise<Proposals> {
@@ -84,22 +114,29 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   if (Number.isInteger(configured) && configured > 0) timeoutMs = configured;
   // Elapsed time of the whole broker process, not of this function.
   const deadlineAt = (io.start ?? performance.timeOrigin) + timeoutMs;
-  const exceeded = (what: string) => fail(`the local ranker exceeded ${Math.round(timeoutMs / 1000)} s ${what}`);
+  const timeoutError = (what: string) => `the local ranker exceeded ${Math.round(timeoutMs / 1000)} s ${what}`;
+  const exceeded = (what: string) => fail(timeoutError(what));
 
   const ready = await readiness({ env, platform, arch, home: io.home, manifest });
   if ("error" in ready) return fail(ready.error);
-  const choice = chooseDevice(gpuDeviceFor(platform, arch), ready.devices, env.KHEREP_LOCAL_DEVICE);
+  const choice = chooseDevice(gpuDeviceFor(platform, arch), ready, freemem(), recall, env.KHEREP_LOCAL_DEVICE);
   if ("error" in choice) return fail(choice.error);
-  if (recall && choice.device === "cpu") return fail(GPU_REQUIRED);
-  // Checked before the CQL request and again, against a fresh reading, before a worker starts.
-  const memoryFor = (device: Device) => memoryError(ready.bench.devices[device], device, freemem());
-  const memory = memoryFor(choice.device);
-  if (memory) return fail(memory);
+  const memoryFor = (device: Device) => memoryError(ready.bench.devices?.[device], device, freemem());
+  const recallBudgetError = (at?: number): string | null => {
+    if (!recall) return null;
+    const remaining = deadlineAt - (at ?? now());
+    if (remaining <= 0) return timeoutError("before the model loaded");
+    return choice.worstMs !== undefined && choice.worstMs <= remaining ? null : GPU_REQUIRED;
+  };
 
   const started = now();
+  const prePoolBudget = recallBudgetError(started);
+  if (prePoolBudget) return fail(prePoolBudget);
   const built = await buildPool(query, pool);
   if ("error" in built) return fail(built.error);
   const pooled = now();
+  const postPoolBudget = recallBudgetError(pooled);
+  if (postPoolBudget) return fail(postPoolBudget);
   const trace = (device: Device, fallback: Fallback, worker: string, loadMs: number, modelMs: number) => (deps.trace ?? ((line: string) => console.error(line)))(
     ["semantic-trace", "backend=local", `model=${manifest.model}`, `model_sha256=${short(weightsOf(manifest).sha256)}`,
       `engine=ort-${manifest.runtime.onnxruntime}`, `device=${device}`, `fallback=${fallback}`, `worker=${worker}`,
@@ -110,15 +147,39 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   }
   if (now() >= deadlineAt) return exceeded("before the model loaded");
 
-  const connection = await connectWorker(ready.home, choice.device, deadlineAt, { now, ...io.worker }, io.lock, () => memoryFor(choice.device));
+  let { device, fallback } = choice;
+  let startupMemoryRefused = false;
+  const connect = (wanted: Device) => connectWorker(ready.home, wanted, deadlineAt, { now, ...io.worker }, io.lock, () => {
+    // Recheck eligibility and current RAM under the startup lock.
+    const at = now();
+    if (at >= deadlineAt) return timeoutError("before the model loaded");
+    const budget = recallBudgetError(at);
+    if (budget) return budget;
+    const memory = memoryFor(wanted);
+    startupMemoryRefused = memory !== null;
+    return memory;
+  });
+  let connection = await connect(device);
+  if ("error" in connection && startupMemoryRefused && !recall && device !== "cpu") {
+    // No GPU launch occurred. Keep the fetched pool and let CPU acquire the same lock.
+    const cpuError = ready.devices.devices?.cpu?.ok === true ? memoryFor("cpu") : CPU_UNVERIFIED;
+    if (cpuError) return fail(cpuError);
+    if (now() >= deadlineAt) return exceeded("before the model loaded");
+    device = "cpu";
+    fallback = "memory";
+    connection = await connect(device);
+  }
   if ("error" in connection) return fail(connection.error);
   if ("late" in connection) return exceeded(connection.late);
+  if (recall && !connection.started) {
+    const error = recallBudgetError() ?? memoryFor(device);
+    if (error) return fail(error);
+  }
   const passages = built.entries.map(passageOf);
-  let answer = await rankOnWorker(connection, query, passages, choice.device, deadlineAt, now);
-  let fallback = choice.fallback;
-  if ("kind" in answer && choice.device !== "cpu" && (answer.kind === "ep-init" || answer.kind === "oom")) {
+  let answer = await rankOnWorker(connection, query, passages, device, deadlineAt, now);
+  if ("kind" in answer && device !== "cpu" && (answer.kind === "ep-init" || answer.kind === "oom")) {
     if (recall) return fail(GPU_REQUIRED);
-    const cpuShort = ready.devices.devices.cpu?.ok ? memoryFor("cpu") : "no device of the local ranker passed verify on this host";
+    const cpuShort = ready.devices.devices?.cpu?.ok === true ? memoryFor("cpu") : "no device of the local ranker passed verify on this host";
     if (cpuShort) return fail(cpuShort);
     fallback = answer.kind;
     answer = await rankOnWorker(connection, query, passages, "cpu", deadlineAt, now);
