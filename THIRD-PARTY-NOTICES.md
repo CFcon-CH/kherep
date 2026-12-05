@@ -119,6 +119,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Bundled TOML parser
+
+Kherep includes the source closure of `src/toml-parser/index.ts` from
+[toml-eslint-parser v0.12.0](https://github.com/ota-meshi/toml-eslint-parser/tree/5cf1c615790ae55e637cc934a872f76e43a51b1a)
+at upstream revision `5cf1c615790ae55e637cc934a872f76e43a51b1a`.
+Copyright (c) 2021 Yosuke Ota. The original [MIT licence](codex/lib/vendor/toml-eslint-parser/LICENSE)
+accompanies the parser. Its copyright and permission notices must accompany all
+copies or substantial portions of the software.
+
+The parser core uses explicit `.mts` imports, type-only AST exports and literal
+objects in place of two const enums. The tokenizer has an explicit `number` type
+on its accumulator. See [parser provenance](codex/lib/vendor/toml-eslint-parser/README.md).
+
 ## Not bundled
 
 `claude-security@claude-plugins-official` is not part of this distribution and no
