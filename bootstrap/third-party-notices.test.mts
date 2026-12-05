@@ -58,3 +58,20 @@ test("every declared change is listed", () => {
     }
   }
 });
+
+test("the bundled TOML parser notice matches its vendored provenance and licence", () => {
+  const parserPath = "codex/lib/vendor/toml-eslint-parser";
+  const provenance = fs.readFileSync(path.join(repoRoot, parserPath, "README.md"), "utf8");
+  const licence = fs.readFileSync(path.join(repoRoot, parserPath, "LICENSE"), "utf8");
+  const upstream = provenance.match(/\[toml-eslint-parser v\d+\.\d+\.\d+\]\(https:\/\/github\.com\/ota-meshi\/toml-eslint-parser\/tree\/([a-f0-9]{40})\)/);
+  const copyright = licence.match(/^Copyright [^\r\n]+/m)?.[0];
+  assert.ok(upstream, "the parser provenance pins a version and exact upstream revision");
+  assert.match(licence, /^MIT License\r?$/m);
+  assert.ok(copyright, "the retained licence identifies the copyright holder");
+
+  const bundled = section("Bundled TOML parser");
+  assert.ok(bundled.includes(upstream[0]), "the notice links to the pinned upstream version");
+  assert.ok(bundled.includes("`" + upstream[1] + "`"), "the notice states the exact upstream revision");
+  assert.ok(bundled.includes(copyright), "the notice names the retained copyright");
+  assert.ok(bundled.includes("[MIT licence](" + parserPath + "/LICENSE)"), "the notice links to the retained licence");
+});
