@@ -11,6 +11,11 @@ increments the minor version; every other release increments the patch version.
 
 ### Added
 
+- Generic runtime adapter for the intercom (#1156): `msg agent
+  register|heartbeat|status|deregister`, the `KHEREP_AGENT_SESSION_ID`
+  marker, `agent-sessions/` registry records, fail-closed identity
+  verification, 12 h/7 d freshness windows. `msg bionic` is deprecated in
+  favour of `msg agent register --runtime bionic` and kept as a thin alias.
 - Bionic runtime adapter for LM Studio sessions (#1142): `msg bionic
   register|heartbeat|status|deregister`, the `KHEREP_BIONIC_SESSION_ID`
   marker, `bionic-sessions/` registry records, fail-closed identity

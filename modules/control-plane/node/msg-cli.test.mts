@@ -193,7 +193,7 @@ test("msg send writes an outbox record from this session's name and prints the m
   assert.deepEqual(await sender(["--from", "review"]), ["review", "s-self"]);
   const anonymous = await run(paths, ["send", "node-b/docs", "x"], {});
   assert.equal(anonymous.code, 1);
-  assert.match(anonymous.err, /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\), KHEREP_SESSION_ID \(the node's Codex runs\) or KHEREP_BIONIC_SESSION_ID \(Bionic\) is set; a Codex session may pass --from/);
+  assert.match(anonymous.err, /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\), KHEREP_SESSION_ID \(the node's Codex runs\), KHEREP_BIONIC_SESSION_ID \(Bionic\) or KHEREP_AGENT_SESSION_ID \(a registered agent runtime\) is set; a Codex session may pass --from/);
   // Issue #200: --from is never taken as typed. Another name, with or without a session variable, is refused and nothing is written.
   for (const variables of [{}, ENV, { KHEREP_SESSION_ID: "s-self" }]) {
     const posed = await run(paths, ["send", "--from", "ops", "node-b/docs", "x"], variables);
@@ -402,7 +402,7 @@ test("msg sessions marks background tasks and the session --from names (issue #1
   assert.equal(unverified.code, 1);
   assert.match(unverified.err, /not a verified sender/);
   const anonymous = await run(paths, ["sessions"], {});
-  assert.match(anonymous.out, /none of CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, KHEREP_SESSION_ID or KHEREP_BIONIC_SESSION_ID names this session and no --from was given, so none is marked/);});
+  assert.match(anonymous.out, /none of CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, KHEREP_SESSION_ID, KHEREP_BIONIC_SESSION_ID or KHEREP_AGENT_SESSION_ID names this session and no --from was given, so none is marked/);});
 
 test("msg sessions shows the last recorded hook event of this node's Codex sessions (issue #408)", async (t) => {
   const codex = "019a2b3c-4d5e-7f60-8123-456789abcdef";
@@ -621,4 +621,93 @@ test("msg bionic register, heartbeat, status and deregister manage the record (A
   const extra = await run(paths, ["bionic", "register", "more"], {});
   assert.equal(extra.code, 1);
   assert.match(extra.err, /takes no further arguments/);
+});
+
+// Issue #1156: the generic runtime adapter. The record is the identity, the
+// marker only names it (fail-closed), and the runtime label comes from the record.
+test("msg agent register, heartbeat, status and deregister manage the record (issue #1156)", async (t) => {
+  const paths = setup(t);
+  const registered = await run(paths, ["agent", "register", "--runtime", "unsloth"], {});
+  assert.equal(registered.code, 0, registered.err);
+  const [first, second] = registered.out.split("\n");
+  const record = JSON.parse(first);
+  assert.equal(record.runtime, "unsloth");
+  assert.equal(record.name, "unsloth");
+  assert.match(record.sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.deepEqual([record.registeredAt, record.lastSeen], [new Date(NOW).toISOString(), new Date(NOW).toISOString()]);
+  assert.equal(second, `set KHEREP_AGENT_SESSION_ID=${record.sessionId} inline on every kherep-node command of this session, never exported`);
+  const id = record.sessionId;
+
+  // register needs a plain runtime label; reusing a fresh record keeps its name.
+  const noRuntime = await run(paths, ["agent", "register"], {});
+  assert.equal(noRuntime.code, 1);
+  assert.match(noRuntime.err, /register needs --runtime <label>/);
+  const badRuntime = await run(paths, ["agent", "register", "--runtime", "Un_Sloth"], {});
+  assert.equal(badRuntime.code, 1);
+  assert.match(badRuntime.err, /is not a plain runtime label/);
+  const named = JSON.parse((await run(paths, ["agent", "register", "--runtime", "unsloth", "--name", "My session"], {})).out.split("\n")[0]);
+  assert.equal(named.sessionId, id, "the fresh record is reused");
+  assert.equal(named.name, "unsloth", "reuse keeps the first record's name");
+
+  // heartbeat needs an id; the marker names it, --id wins over the marker.
+  const noId = await run(paths, ["agent", "heartbeat"], {});
+  assert.equal(noId.code, 1);
+  assert.match(noId.err, /heartbeat needs --id <session id> or KHEREP_AGENT_SESSION_ID set/);
+  const beat = await run(paths, ["agent", "heartbeat", "--id", id], {});
+  assert.deepEqual([beat.code, beat.out], [0, `ok: ${id}`]);
+  const beatByMarker = await run(paths, ["agent", "heartbeat"], { KHEREP_AGENT_SESSION_ID: id });
+  assert.deepEqual([beatByMarker.code, beatByMarker.out], [0, `ok: ${id}`]);
+  const beatIdOverMarker = await run(paths, ["agent", "heartbeat", "--id", id], { KHEREP_AGENT_SESSION_ID: "00000000-0000-4000-8000-0000000000f9" });
+  assert.deepEqual([beatIdOverMarker.code, beatIdOverMarker.out], [0, `ok: ${id}`], "--id wins over the marker");
+  const unknownBeat = await run(paths, ["agent", "heartbeat", "--id", "00000000-0000-4000-8000-0000000000f9"], {});
+  assert.equal(unknownBeat.code, 1);
+  assert.match(unknownBeat.err, /no registered session/);
+
+  // status --id shows the record with its liveness; --runtime lists one runtime;
+  // without either, every runtime is listed with its label.
+  const one = JSON.parse((await run(paths, ["agent", "status", "--id", id], {})).out);
+  assert.deepEqual(one, { sessionId: id, runtime: "unsloth", name: "unsloth", registeredAt: record.registeredAt,
+    lastSeen: new Date(NOW).toISOString(), source: "adapter", live: true });
+  const listed = await run(paths, ["agent", "status", "--runtime", "unsloth"], {});
+  assert.deepEqual(listed.out.split("\n"), [`live  ${id}  seen ${new Date(NOW).toISOString()}`]);
+  const all = await run(paths, ["agent", "status"], {});
+  assert.deepEqual(all.out.split("\n"), [`live  unsloth  ${id}  seen ${new Date(NOW).toISOString()}`]);
+
+  // deregister removes the record; a missing file is a no-op.
+  const gone = await run(paths, ["agent", "deregister", "--id", id], {});
+  assert.deepEqual([gone.code, gone.out], [0, `ok: ${id} deregistered`]);
+  assert.equal((await run(paths, ["agent", "deregister", "--id", id], {})).code, 0);
+
+  // No subcommand, or a further argument, is refused.
+  assert.equal((await run(paths, ["agent"], {})).code, 2);
+  assert.equal((await run(paths, ["agent", "frobnicate"], {})).code, 2);
+  const extra = await run(paths, ["agent", "register", "more"], {});
+  assert.equal(extra.code, 1);
+  assert.match(extra.err, /takes no further arguments/);
+});
+
+test("msg send from an agent session verifies the registry record, fresh and stale (issue #1156)", async (t) => {
+  const paths = setup(t);
+  const id = JSON.parse((await run(paths, ["agent", "register", "--runtime", "unsloth"], {}, NOW - 3600_000)).out.split("\n")[0]).sessionId;
+  const sent = await run(paths, ["send", "node-b/docs", "hello"], { KHEREP_AGENT_SESSION_ID: id });
+  assert.equal(sent.code, 0, sent.err);
+  // The agent sender resolves to its id: no local name exists for it.
+  assert.deepEqual([getOutbox(paths, sent.out)?.fromSession, getOutbox(paths, sent.out)?.fromSessionId], [id, id]);
+  // Heartbeat on use: the send refreshed the record.
+  const after = JSON.parse((await run(paths, ["agent", "status", "--id", id], {}, NOW + 60_000)).out);
+  assert.equal(after.lastSeen, new Date(NOW).toISOString());
+  assert.equal(after.live, true);
+
+  // Stale: the record is no longer fresh, nothing is sent.
+  const stale = await run(paths, ["send", "node-b/docs", "hello"], { KHEREP_AGENT_SESSION_ID: id }, NOW + 12 * 60 * 60_000 + 1);
+  assert.deepEqual([stale.code, stale.out], [1, ""]);
+  assert.match(stale.err, /names an agent session that this node does not have registered, or that is no longer fresh/);
+
+  // --from names a fresh agent session by its full id; stale is refused.
+  const byId = await run(paths, ["send", "--from", id, "node-b/docs", "hello"], {}, NOW + 60_000);
+  assert.equal(byId.code, 0, byId.err);
+  assert.deepEqual([getOutbox(paths, byId.out)?.fromSession, getOutbox(paths, byId.out)?.fromSessionId], [id, id]);
+  const byIdStale = await run(paths, ["send", "--from", id, "node-b/docs", "hello"], {}, NOW + 12 * 60 * 60_000 + 1);
+  assert.equal(byIdStale.code, 1);
+  assert.match(byIdStale.err, /is not a verified sender/);
 });

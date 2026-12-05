@@ -205,7 +205,7 @@ test("Codex inbox needs a verified sender: a recent hook record and no other nod
   const out: string[] = [];
   const err: string[] = [];
   assert.equal(await runMsg(["inbox"], { paths, env: {}, now: () => NOW, out: line => out.push(line), err: line => err.push(line) }), 1);
-  assert.match(err.join("\n"), /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\), KHEREP_SESSION_ID .* or KHEREP_BIONIC_SESSION_ID \(Bionic\) is set; a Codex session may pass --from <its full session id>/);
+  assert.match(err.join("\n"), /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\), KHEREP_SESSION_ID .* or KHEREP_AGENT_SESSION_ID \(a registered agent runtime\) is set; a Codex session may pass --from <its full session id>/);
 });
 
 test("msg inbox without --from inside a Codex thread lists that thread's messages (issue #471)", async (t) => {

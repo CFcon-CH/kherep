@@ -5,6 +5,7 @@ import { isMessageId, isMessageText } from "../protocol-messages.mts";
 import { readInboxRecord } from "./inbox-storage.mts";
 import { acknowledgeCodexOffer } from "./codex-inbox-ack.mts";
 import { heartbeatBionicSession } from "./bionic-sessions.mts";
+import { heartbeatAgentSessionAny } from "./agent-sessions.mts";
 import { codexSessionRefs, listCodexSessions, readCodexSession } from "./codex-sessions.mts";
 import { CODEX_CONTEXT_BYTES, CODEX_ESCALATION_NOTE } from "./deliver-codex.mts";
 import { appendPackageRecall } from "./codex-package-recall.mts";
@@ -55,7 +56,9 @@ export async function inbox(io: InboxIo, values: MsgArgs["values"], selectors: s
     // ADAPTER-001: an active Bionic inbox poll refreshes its record, so a
     // session that keeps listening stays listed without a separate heartbeat.
     if (identity.runtime === "bionic") heartbeatBionicSession(io.paths, id, io.now());
-    owner = { sessionId: id, runtime: identity.runtime === "claude" ? "claude-code" : identity.runtime === "bionic" ? "bionic" : "codex" };
+    // Issue #1156: the same refresh for a session of any registered runtime.
+    if (identity.runtime === "agent") heartbeatAgentSessionAny(io.paths, id, io.now());
+    owner = { sessionId: id, runtime: identity.runtime === "claude" ? "claude-code" : identity.runtime === "bionic" ? "bionic" : identity.runtime === "agent" ? "agent" : "codex" };
     refs = [id];
     try {
       const sessions = readJson<{ sessions?: LocalSession[] }>(io.paths.sessions)?.sessions;

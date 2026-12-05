@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BAD_BIONIC_ID, BAD_THREAD_ID, NESTED_RUNTIME, NO_SESSION, runtimeIdentity, TASK_THREAD_MISMATCH } from "./runtime-identity.mts";
+import { BAD_AGENT_ID, BAD_BIONIC_ID, BAD_THREAD_ID, NESTED_RUNTIME, NO_SESSION, runtimeIdentity, TASK_THREAD_MISMATCH } from "./runtime-identity.mts";
 import { CLAUDE_PID, claudeUnderCodex, codexUnderClaude, NESTED_ENV, table, THREAD } from "./runtime-fixture.mts";
 
 // Issue #471: the runtime of the calling process decides first, then its identity.
@@ -91,7 +91,7 @@ test("KHEREP_BIONIC_SESSION_ID alone is a Bionic session, without reading the pr
   // An empty marker is no marker: the fixed no-session reason names it.
   assert.deepEqual(runtimeIdentity({ KHEREP_BIONIC_SESSION_ID: "" }, { processTable: untouched }),
     { ok: false, code: "none", error: NO_SESSION });
-  assert.match(NO_SESSION, /KHEREP_BIONIC_SESSION_ID \(Bionic\) is set; a Codex session may pass --from/);
+  assert.match(NO_SESSION, /KHEREP_BIONIC_SESSION_ID \(Bionic\) or KHEREP_AGENT_SESSION_ID \(a registered agent runtime\) is set; a Codex session may pass --from/);
 });
 
 test("a Bionic marker with any other marker is an undecidable nesting and never falls back (ADAPTER-001)", () => {
@@ -113,6 +113,42 @@ test("a KHEREP_BIONIC_SESSION_ID that cannot name a file is refused (ADAPTER-001
       { ok: false, code: "bad-bionic-id", error: BAD_BIONIC_ID }, id);
   }
   assert.match(BAD_BIONIC_ID, /KHEREP_BIONIC_SESSION_ID is not a plain session id; nothing was sent/);
+});
+
+// Issue #1156: KHEREP_AGENT_SESSION_ID is the marker of any registered agent
+// runtime. Like the Bionic marker it is checked first, and the record in
+// agent-sessions/ - not the variable - is the identity (msg-resolve.mts).
+const AGENT_ID = "019a2b3c-4d5e-7f60-8123-456789abcdef";
+
+test("KHEREP_AGENT_SESSION_ID alone is an agent session, without reading the process table (issue #1156)", () => {
+  assert.deepEqual(runtimeIdentity({ KHEREP_AGENT_SESSION_ID: AGENT_ID }, { processTable: untouched }),
+    { ok: true, runtime: "agent", id: AGENT_ID, source: "KHEREP_AGENT_SESSION_ID" });
+  // An empty marker is no marker: the fixed no-session reason names it.
+  assert.deepEqual(runtimeIdentity({ KHEREP_AGENT_SESSION_ID: "" }, { processTable: untouched }),
+    { ok: false, code: "none", error: NO_SESSION });
+  assert.match(NO_SESSION, /KHEREP_AGENT_SESSION_ID \(a registered agent runtime\) is set; a Codex session may pass --from/);
+});
+
+test("an agent marker with any other marker is an undecidable nesting and never falls back (issue #1156)", () => {
+  const refused = { ok: false, code: "nested-undecided", error: NESTED_RUNTIME };
+  for (const other of [
+    { CLAUDE_CODE_SESSION_ID: "s-self" },
+    { CODEX_THREAD_ID: THREAD },
+    { KHEREP_SESSION_ID: "task-00000000" },
+    { KHEREP_BIONIC_SESSION_ID: BIONIC_ID },
+    { CLAUDE_CODE_SESSION_ID: "s-self", CODEX_THREAD_ID: THREAD, KHEREP_SESSION_ID: "task-00000000" },
+  ]) {
+    // The agent branch decides before the ancestry walk, so no process table is read.
+    assert.deepEqual(runtimeIdentity({ KHEREP_AGENT_SESSION_ID: AGENT_ID, ...other }, { processTable: untouched }), refused, JSON.stringify(other));
+  }
+});
+
+test("a KHEREP_AGENT_SESSION_ID that cannot name a file is refused (issue #1156)", () => {
+  for (const id of ["../escape", "x".repeat(129), "a/b", "_leading", ".hidden"]) {
+    assert.deepEqual(runtimeIdentity({ KHEREP_AGENT_SESSION_ID: id }, { processTable: untouched }),
+      { ok: false, code: "bad-agent-id", error: BAD_AGENT_ID }, id);
+  }
+  assert.match(BAD_AGENT_ID, /KHEREP_AGENT_SESSION_ID is not a plain session id; nothing was sent/);
 });
 
 test("the Windows program match recognises codex.exe in a quoted command line", () => {

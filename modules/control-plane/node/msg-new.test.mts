@@ -135,7 +135,7 @@ test("msg send --new prints refusals with the reason and exits non-zero", async 
   assert.deepEqual(requestIds(fresh.paths), []);
   assert.match((await send(node, ["send", "sekhmet/s-peer", "--cwd", "/w", "--", "hi"])).err[0], /--cwd and --directive go with --new/);
   assert.match((await send(node, ["send", "sekhmet", "--new", "claude", ...D, "--", "hi"], undefined, {})).err[0],
-    /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\), KHEREP_SESSION_ID .* or KHEREP_BIONIC_SESSION_ID \(Bionic\) is set; a Codex session may pass --from/);
+    /none of CLAUDE_CODE_SESSION_ID \(Claude Code\), CODEX_THREAD_ID \(Codex\), KHEREP_SESSION_ID .* or KHEREP_AGENT_SESSION_ID \(a registered agent runtime\) is set; a Codex session may pass --from/);
   // Issue #200: an unverified --from starts nothing.
   assert.match((await send(node, ["send", "sekhmet", "--new", "claude", ...D, "--from", "someone", "--", "hi"], undefined, {})).err[0],
     /--from "someone" is not a verified sender/);

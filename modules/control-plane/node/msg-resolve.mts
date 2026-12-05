@@ -1,12 +1,12 @@
 import { OPERATOR_NODE_ID, type DirectoryBody, type DirectoryNode, type MessageAddress } from "../protocol-messages.mts";
-import { isBionicSessionFresh } from "./bionic-sessions.mts";
+import { isAgentSessionFreshAny, isBionicSessionFresh } from "./agent-sessions.mts";
 import { CODEX_ACTIVE_MS, isCodexSession, readCodexSession } from "./codex-sessions.mts";
 import type { NodePaths } from "./config.mts";
 import { localSessionName } from "./exchange.mts";
 import { runtimeIdentity, type IdentityDeps, type RuntimeIdentity } from "./runtime-identity.mts";
 import { taskForSession } from "./task-records.mts";
 
-export { BAD_BIONIC_ID, BAD_THREAD_ID, CODEX_THREAD_ENV, NESTED_RUNTIME, NO_SESSION, processTableOnce, TASK_THREAD_MISMATCH } from "./runtime-identity.mts";
+export { BAD_AGENT_ID, BAD_BIONIC_ID, BAD_THREAD_ID, CODEX_THREAD_ENV, NESTED_RUNTIME, NO_SESSION, processTableOnce, TASK_THREAD_MISMATCH } from "./runtime-identity.mts";
 export type { IdentityDeps } from "./runtime-identity.mts";
 
 // Name resolution shared by the msg CLI and the delivery hook (issue #31, step 3a).
@@ -51,6 +51,11 @@ export function currentSession(paths: NodePaths, env: NodeJS.ProcessEnv, deps?: 
 export const BIONIC_NOT_REGISTERED = "KHEREP_BIONIC_SESSION_ID names a Bionic session that this node does not have registered, or that is no longer fresh; "
   + "run kherep-node msg bionic register, or pass --from with the full id of a fresh Bionic session";
 
+// Issue #1156: the same for a session of any registered agent runtime. The
+// record is the identity, the variable only names it (agent-sessions.mts).
+export const AGENT_NOT_REGISTERED = "KHEREP_AGENT_SESSION_ID names an agent session that this node does not have registered, or that is no longer fresh; "
+  + "run kherep-node msg agent register --runtime <label>, or pass --from with the full id of a fresh registered session";
+
 // A full Codex session id that a Kherep hook recorded within CODEX_ACTIVE_MS.
 // A failed read establishes no identity.
 function recentCodexSession(paths: NodePaths, sessionId: string, now: number): boolean {
@@ -83,6 +88,9 @@ export function senderSession(paths: NodePaths, env: NodeJS.ProcessEnv, from?: s
     if (!identity.ok) return { ok: false, error: identity.error };
     // ADAPTER-001: a Bionic sender is verified against its registry record, fail-closed.
     if (identity.runtime === "bionic" && !isBionicSessionFresh(paths, identity.id, now)) return { ok: false, error: BIONIC_NOT_REGISTERED };
+    // Issue #1156: an agent sender is verified against its registry record the
+    // same way, fail-closed.
+    if (identity.runtime === "agent" && !isAgentSessionFreshAny(paths, identity.id, now)) return { ok: false, error: AGENT_NOT_REGISTERED };
     if (identity.source === "CODEX_THREAD_ID" || isCodexSession(paths, identity.id)) return { ok: true, value: identity.id };
     return { ok: true, value: localSessionName(paths, identity.id) ?? identity.id };
   }
@@ -95,9 +103,12 @@ export function senderSession(paths: NodePaths, env: NodeJS.ProcessEnv, from?: s
   // way the hook record does for Codex. Bionic has no node tasks, so no
   // KHEREP_SESSION_ENV binding is checked.
   if (isBionicSessionFresh(paths, from, now)) return { ok: true, value: from };
+  // Issue #1156: the registry record of a fresh session of any registered
+  // runtime verifies --from the same way.
+  if (isAgentSessionFreshAny(paths, from, now)) return { ok: true, value: from };
   return { ok: false, error: `--from ${JSON.stringify(from)} is not a verified sender: it must name this session `
     + `(${SESSION_ENV} or ${KHEREP_SESSION_ENV}) or be the full id of a Codex session a Kherep hook recorded within 12 hours, `
-    + `or the full id of a Bionic session registered within 12 hours, `
+    + `or the full id of a Bionic or agent session registered within 12 hours, `
     + `with no other ${KHEREP_SESSION_ENV} set` };
 }
 
