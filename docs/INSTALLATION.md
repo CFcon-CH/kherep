@@ -990,11 +990,11 @@ The observation tools in `<workspace>/tools/` (`observation-*.mts`) are written 
 ## GitHub App issue broker source
 
 The installer projects the same validated shared closure to
-`<workspace>/tools/github-broker/`, including `github-claude.mts`,
-`github-codex.mts` and their git credential helpers `github-claude-credential.mts`
-and `github-codex-credential.mts`. Each entrypoint binds its runtime internally. The source copy
+`<workspace>/tools/github-broker/`, including `github-claude.mts`, `github-codex.mts`, `github-qwen.mts` and their
+git credential helpers `github-claude-credential.mts`, `github-codex-credential.mts`
+and `github-qwen-credential.mts`. Each entrypoint binds its runtime internally. The source copy
 uses the existing installation transaction, preserving rollback and idempotence;
-bootstrap drift checking compares every file in that closure. Both actual staged
+bootstrap drift checking compares every file in that closure. All three actual staged
 entrypoints are import-tested without configuration, key or network side effects.
 `branch.push` needs system Git (Git for Windows in `C:\Program Files\Git`, the
 Xcode Command Line Tools' `/usr/bin/git`, or the distribution package); API

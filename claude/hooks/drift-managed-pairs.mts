@@ -250,7 +250,7 @@ export function fixedPairs(home: string, workspace: string): ManagedPair[] {
     { live: joinPathLike(workspace, "tools/confluence-local-client.mts"), source: "modules/atl-jira-brokers/confluence-local-client.mts" },
     { live: joinPathLike(workspace, "tools/confluence-local-worker.mts"), source: "modules/atl-jira-brokers/confluence-local-worker.mts" },
     ...["attribution.mts", "auth.mts", "branch-delete.mts", "broker.mts", "cli.mts", "commit-range.mts", "config.mts", "contract.mts", "credential.mts", "git-push.mts", "issues.mts", "key-access.mts", "merge.mts", "operations.mts",
-      "pulls.mts", "ready.mts", "receipt.mts", "runs.mts", "transport.mts", "windows-access.mts", "github-claude.mts", "github-codex.mts", "github-claude-credential.mts", "github-codex-credential.mts"]
+      "pulls.mts", "ready.mts", "receipt.mts", "runs.mts", "transport.mts", "windows-access.mts", "github-claude.mts", "github-codex.mts", "github-qwen.mts", "github-claude-credential.mts", "github-codex-credential.mts", "github-qwen-credential.mts"]
       .map((name) => ({
         live: joinPathLike(workspace, `tools/github-broker/${name}`), source: `modules/github-broker/${name}`,
       })),

@@ -45,7 +45,7 @@ export const baseChange = (id:string, createdAt:string, __typename='BaseRefChang
 export const rollup = {state:'SUCCESS',contexts:{totalCount:27}};
 export const request = {operation:'pr.ready',operationId:'16a5f30f-1c0b-40d4-8f20-ded0c4b67f9e',repository:REPO.full_name,prNumber:7,sha:SHA};
 
-export function fixture(t:TestContext, runtime:Runtime='codex', configured=policy()) {
+export function fixture(t:TestContext, runtime:Exclude<Runtime,'qwen'>='codex', configured=policy()) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kherep-ready-test-'));
   const root = path.join(temp, '.kherep', 'github-broker');
   roots.add(root);

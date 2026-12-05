@@ -1,4 +1,4 @@
-export type Runtime = 'claude' | 'codex';
+export type Runtime = 'claude' | 'codex' | 'qwen';
 export const ISSUE_OPERATIONS = ['issue.create','issue.comment','issue.update'] as const;
 export const GITHUB_OPERATIONS = ['branch.push','pr.create','pr.update','pr.comment','run.rerun','run.cancel','pr.merge','branch.delete','pr.ready'] as const;
 export type IssueOperation = typeof ISSUE_OPERATIONS[number];
