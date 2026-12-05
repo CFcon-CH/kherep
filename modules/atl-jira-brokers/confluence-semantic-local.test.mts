@@ -16,6 +16,9 @@ import { PAGES, recordingSession } from "./semantic-model.fixture.mts";
 const QUERY = "credential nightly job rotation";
 const TITLE = (id: string) => PAGES.byId.get(id)!.title;
 const GB = 1024 ** 3;
+const MAC = { platform: "darwin", arch: "arm64" };
+const RECALL = { KHEREP_SEMANTIC_CONTEXT: "recall" };
+const benchEntry = (worst_ms: unknown, rss_mb: unknown) => ({ hash_ms: 1, load_ms: 1, model_ms: 1, worst_ms, rss_mb });
 
 function setup(cache: CacheOptions = {}, over: { env?: NodeJS.ProcessEnv; platform?: string; arch?: string; table?: Record<string, number>;
   failLoad?: NonNullable<Parameters<typeof fakeScorer>[1]>["failLoad"]; freemem?: number; now?: () => number; start?: number; alive?: boolean } = {}) {
@@ -82,6 +85,204 @@ test("the trace line matches the strict grammar the Codex hook holds, also for a
   assert.equal(LOCAL_TRACE.source, LOCAL_RANKING.source, "broker and Codex hook hold one grammar");
 });
 
+function bench(s: ReturnType<typeof setup>, devices: unknown) {
+  s.box.write("bench.json", { schema: 1, manifest: s.box.id, devices });
+}
+
+function verdicts(s: ReturnType<typeof setup>, devices: unknown) {
+  s.box.write("devices.json", { schema: 1, manifest: s.box.id, reference: "ok", tokens: "ok", devices });
+}
+
+const macSearches = [
+  { name: "CoreML at the pin gate", coreml: benchEntry(10000, 5288), free: 8, device: "coreml", fallback: "none" },
+  { name: "CoreML just above the pin gate", coreml: benchEntry(10001, 5288), free: 8, device: "cpu", fallback: "bench-slow" },
+  { name: "measured slow CoreML", coreml: benchEntry(70670, 5288), free: 8, device: "cpu", fallback: "bench-slow" },
+  { name: "no CoreML benchmark", coreml: undefined, free: 8, device: "cpu", fallback: "bench-unavailable" },
+  { name: "a null CoreML benchmark", coreml: null, free: 8, device: "cpu", fallback: "bench-unavailable" },
+  { name: "a string CoreML runtime", coreml: benchEntry("3", 5288), free: 8, device: "cpu", fallback: "bench-unavailable" },
+  { name: "a zero CoreML runtime", coreml: benchEntry(0, 5288), free: 8, device: "cpu", fallback: "bench-unavailable" },
+  { name: "an unsafe CoreML runtime", coreml: benchEntry(2 ** 53, 5288), free: 8, device: "cpu", fallback: "bench-unavailable" },
+  { name: "a zero CoreML RSS", coreml: benchEntry(10000, 0), free: 8, device: "cpu", fallback: "bench-unavailable" },
+  { name: "insufficient RAM for otherwise eligible CoreML", coreml: benchEntry(10000, 5288), free: 2, device: "cpu", fallback: "memory" },
+];
+
+for (const { name, coreml, free, device, fallback } of macSearches) {
+  test("explicit Mac search selects the verified device for " + name, async (t) => {
+    const s = setup({}, { ...MAC, freemem: free });
+    t.after(s.remove);
+    bench(s, { coreml, cpu: benchEntry(10_001, 1666) });
+    const result = await s.search();
+    assert.equal(result.error, undefined);
+    assert.deepEqual(result.items?.map((item) => item.id).sort(), ["2", "3"]);
+    assert.equal(s.session.specs.length, 1);
+    assert.deepEqual(s.workers.launches, [device]);
+    assert.deepEqual(s.scorer.scored.map((item) => item.device), [device, device]);
+    const line = s.traces[0]!;
+    assert.match(line, new RegExp(`\\tdevice=${device}\\tfallback=${fallback}\\tworker=started\\tcandidates=2\\t`));
+    assert.match(line, LOCAL_TRACE);
+    assert.equal(rankingBackend(line), "local");
+  });
+}
+
+test("forced CPU uses its own benchmark RSS and keeps the forced trace reason", async (t) => {
+  const s = setup({}, { ...MAC, freemem: 2, env: { KHEREP_LOCAL_DEVICE: "cpu" } });
+  t.after(s.remove);
+  bench(s, { cpu: benchEntry(10_001, 1666) });
+  assert.equal((await s.search()).error, undefined);
+  assert.deepEqual(s.workers.launches, ["cpu"]);
+  assert.match(s.traces[0]!, /\tdevice=cpu\tfallback=forced\t/);
+});
+
+const cpuFailures: [string, unknown, RegExp][] = [
+  ["missing", undefined, /no (?:valid )?bench record for cpu/],
+  ["string RSS", benchEntry(8161, "1"), /no valid bench record for cpu/],
+  ["zero RSS", benchEntry(8161, 0), /no valid bench record for cpu/],
+  ["negative RSS", benchEntry(8161, -1), /no valid bench record for cpu/],
+  ["fractional RSS", benchEntry(8161, 0.5), /no valid bench record for cpu/],
+  ["unsafe RSS", benchEntry(8161, 2 ** 53), /no valid bench record for cpu/],
+  ["RSS exceeds free memory", benchEntry(8161, 4096), /not enough free memory.*need 4\.0 GB, free 2\.0 GB/],
+];
+for (const [name, cpu, reason] of cpuFailures) {
+  test("declined GPU leaves manual search unavailable with CPU " + name, async (t) => {
+    const s = setup({}, { ...MAC, freemem: 2 });
+    t.after(s.remove);
+    bench(s, { coreml: benchEntry(10_001, 1666), cpu });
+    assert.match((await s.search()).error ?? "", reason);
+    assert.equal(s.session.specs.length, 0);
+    assert.deepEqual(s.workers.launches, []);
+    assert.deepEqual(s.traces, []);
+  });
+}
+
+test("null benchmark map fails closed", async (t) => {
+  const s = setup();
+  t.after(s.remove);
+  bench(s, null);
+  assert.match((await s.search()).error ?? "", /bench record for cpu/);
+  assert.equal(s.session.specs.length, 0);
+  assert.deepEqual(s.workers.launches, []);
+});
+
+test("null verify map fails closed", async (t) => {
+  const s = setup();
+  t.after(s.remove);
+  verdicts(s, null);
+  assert.match((await s.search()).error ?? "", /no device of the local ranker passed verify/);
+  assert.equal(s.session.specs.length, 0);
+  assert.deepEqual(s.workers.launches, []);
+});
+
+test("CPU fallback needs a true verify verdict", async (t) => {
+  const s = setup({}, { ...MAC });
+  t.after(s.remove);
+  bench(s, { coreml: benchEntry(70670, 5288), cpu: benchEntry(8161, 1666) });
+  verdicts(s, { coreml: { ok: true }, cpu: { ok: "true" } });
+  assert.match((await s.search()).error ?? "", /CPU device.*did not pass verify/);
+  assert.equal(s.session.specs.length, 0);
+  assert.deepEqual(s.workers.launches, []);
+});
+
+test("malformed GPU verify fields cannot select GPU or enter the ranking trace", async (t) => {
+  const s = setup({}, { ...MAC });
+  t.after(s.remove);
+  verdicts(s, { coreml: { ok: "true", reason: "other\tnot-a-field" }, cpu: { ok: true } });
+  assert.equal((await s.search()).error, undefined);
+  assert.deepEqual(s.workers.launches, ["cpu"]);
+  assert.match(s.traces[0]!, /\tdevice=cpu\tfallback=probe\t/);
+  assert.match(s.traces[0]!, LOCAL_TRACE);
+});
+
+const recallFailures = [
+  { name: "exceeds the pin gate even with time available", coreml: benchEntry(10_001, 1666), elapsed: 0 },
+  { name: "lacks a benchmark", coreml: undefined, elapsed: 0 },
+  { name: "has invalid RSS proof", coreml: benchEntry(10000, 0), elapsed: 0 },
+  { name: "is slower than the actual remaining deadline", coreml: benchEntry(10000, 1666), elapsed: 2001 },
+  { name: "is slower than the configured recall deadline", coreml: benchEntry(10000, 1666), elapsed: 0, timeout: "9000" },
+  { name: "needs more RAM than is free", coreml: benchEntry(10000, 5288), elapsed: 0 },
+];
+for (const { name, coreml, elapsed, timeout } of recallFailures) {
+  test("recall refuses before querying when CoreML " + name, async (t) => {
+    const start = Date.now();
+    const s = setup({}, { ...MAC, freemem: 2, start, now: () => start + elapsed,
+      env: { ...RECALL, KHEREP_LOCAL_TIMEOUT_MS: timeout } });
+    t.after(s.remove);
+    bench(s, { coreml, cpu: benchEntry(8161, 1666) });
+    assert.equal((await s.search()).error, `semantic search did not run: ${GPU_REQUIRED}`);
+    assert.equal(s.session.specs.length, 0);
+    assert.deepEqual(s.workers.launches, []);
+    assert.deepEqual(s.traces, []);
+  });
+}
+
+test("recall skips the worker when gathering the pool exhausts the benchmark allowance", async (t) => {
+  const start = Date.now();
+  let clock = start;
+  const s = setup({}, { ...MAC, start, now: () => clock, env: RECALL });
+  t.after(s.remove);
+  bench(s, { coreml: benchEntry(10000, 1666) });
+  const request = s.session.session.request;
+  s.session.session.request = async (spec) => {
+    clock = start + 2001;
+    return request(spec);
+  };
+  assert.equal((await s.search()).error, `semantic search did not run: ${GPU_REQUIRED}`);
+  assert.equal(s.session.specs.length, 1);
+  assert.deepEqual(s.workers.launches, []);
+  assert.deepEqual(s.traces, []);
+});
+
+test("recall skips startup when acquiring the worker lock consumes its benchmark allowance", async (t) => {
+  const start = Date.now();
+  let clock = start;
+  const s = setup({}, { ...MAC, start, now: () => clock, env: RECALL });
+  t.after(s.remove);
+  bench(s, { coreml: benchEntry(10000, 1666) });
+  s.deps.localRanker!.lock!.now = () => (clock = start + 2001);
+  assert.equal((await s.search()).error, `semantic search did not run: ${GPU_REQUIRED}`);
+  assert.equal(s.session.specs.length, 1);
+  assert.deepEqual(s.workers.launches, []);
+  assert.deepEqual(s.traces, []);
+});
+
+test("explicit search can use CPU if free RAM drops under the GPU startup lock", async (t) => {
+  const s = setup({}, MAC);
+  t.after(s.remove);
+  bench(s, { coreml: benchEntry(10000, 5288), cpu: benchEntry(8161, 1666) });
+  let reads = 0;
+  s.deps.localRanker!.freemem = () => (reads++ === 0 ? 8 : 2) * GB;
+  const result = await s.search();
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.items?.map((item) => item.id).sort(), ["2", "3"]);
+  assert.equal(s.session.specs.length, 1);
+  assert.deepEqual(s.workers.launches, ["cpu"]);
+  assert.deepEqual(s.scorer.scored.map((item) => item.device), ["cpu", "cpu"]);
+  assert.match(s.traces[0]!, /\tdevice=cpu\tfallback=memory\tworker=started\tcandidates=2\t/);
+});
+
+test("explicit search fails closed when memory drops again under the CPU startup lock", async (t) => {
+  const s = setup({}, MAC);
+  t.after(s.remove);
+  bench(s, { coreml: benchEntry(10000, 5288), cpu: benchEntry(8161, 1666) });
+  const readings = [8, 2, 2, 1];
+  s.deps.localRanker!.freemem = () => (readings.shift() ?? 1) * GB;
+  assert.match((await s.search()).error ?? "", /not enough free memory.*need 1\.6 GB, free 1\.0 GB/);
+  assert.equal(s.session.specs.length, 1);
+  assert.deepEqual(s.workers.launches, []);
+  assert.deepEqual(s.scorer.scored, []);
+  assert.deepEqual(s.traces, []);
+});
+
+test("recall rechecks current RAM under the worker startup lock", async (t) => {
+  const s = setup({}, { ...MAC, env: RECALL });
+  t.after(s.remove);
+  let reads = 0;
+  s.deps.localRanker!.freemem = () => (reads++ === 0 ? 8 : 2) * GB;
+  assert.match((await s.search()).error ?? "", /not enough free memory|needs a GPU within the recall budget/);
+  assert.equal(s.session.specs.length, 1);
+  assert.deepEqual(s.workers.launches, []);
+  assert.deepEqual(s.traces, []);
+});
+
 const reasons: [string, CacheOptions, Parameters<typeof setup>[1], RegExp][] = [
   ["no approval", { approval: false }, {}, /not approved on this host; run node modules\/atl-jira-brokers\/local-ranker\/cli\.mts approve/],
   ["approval for another pin", { approval: "other" }, {}, /not the pinned one; run approve again/],
@@ -92,7 +293,7 @@ const reasons: [string, CacheOptions, Parameters<typeof setup>[1], RegExp][] = [
   ["runtime not the pinned version", { runtimeVersion: "1.30.0" }, {}, /runtime is missing or not the pinned version/],
   ["missing model file", { skipFile: "model.onnx_data" }, {}, /file model\.onnx_data is missing or does not match its pin/],
   ["no runtime build", {}, { platform: "darwin", arch: "x64" }, /no build for darwin\/x64/],
-  ["memory short", {}, { freemem: 2 }, /not enough free memory for the local ranker \(need 2\.9 GB, free 2\.0 GB\)/],
+  ["both devices short on memory", {}, { freemem: 2 }, /not enough free memory for the local ranker \(need 3\.9 GB, free 2\.0 GB\)/],
   ["CPU-only host in recall", {}, { platform: "linux", env: { KHEREP_SEMANTIC_CONTEXT: "recall" } }, new RegExp(GPU_REQUIRED)],
   ["GPU failed its probe, recall", { devices: { devices: { dml: { ok: false, reason: "probe" }, cpu: { ok: true } } } },
     { env: { KHEREP_SEMANTIC_CONTEXT: "recall" } }, new RegExp(GPU_REQUIRED)],
