@@ -149,3 +149,22 @@ test("asks for stdout only when it lists marketplaces as JSON", () => {
   } }), /Unexpected Codex marketplace list schema/);
   assert.deepEqual(requests, [{ args: ["plugin", "marketplace", "list", "--json"], stdoutOnly: true }]);
 });
+
+test("a fresh registration failure removes only the newly added marketplace", () => {
+  const failure = new Error("synthetic plugin installation failure");
+  const commands: Array<{ args: string[]; cwd?: string }> = [];
+  const thirdParty = { name: "synthetic-third-party", root: path.resolve("fixture", "unrelated") };
+
+  assert.throws(() => registerLocalPlugin(desired, pluginId, { runCodex(args, options) {
+    commands.push({ args, cwd: options?.cwd });
+    if (args[2] === "list") return list([thirdParty]);
+    if (args[1] === "add") throw failure;
+    return "";
+  } }), error => error === failure);
+  assert.deepEqual(commands, [
+    { args: ["plugin", "marketplace", "list", "--json"], cwd: undefined },
+    { args: ["plugin", "marketplace", "add", "./" + path.basename(desired), "--json"], cwd: path.dirname(desired) },
+    { args: ["plugin", "add", pluginId], cwd: undefined },
+    { args: ["plugin", "marketplace", "remove", marketplace, "--json"], cwd: undefined },
+  ]);
+});
