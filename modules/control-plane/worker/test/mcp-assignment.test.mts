@@ -291,6 +291,39 @@ describe("native self-assignment transaction", () => {
     expect(await registry().listIntercomSlots()).toEqual(before);
   });
 
+  it("refuses incomplete stored Mac assignment proof without consuming its intent", async () => {
+    const a = await source();
+    const claim = await a.intent("codex-mac");
+    const roster = await registry().listIntercomSlots();
+    const original = await runInDurableObject(registry(), (_instance, state) =>
+      state.storage.sql.exec("SELECT thread_id, assignment_slot, assignment_title, assignment_turn_id, assignment_revision FROM mcp_intents WHERE request_id=?", claim.requestId).one());
+    const readPending = () => pending(claim.requestId);
+    const store = (overrides: Partial<typeof original>) => runInDurableObject(registry(), (_instance, state) => {
+      const row = { ...original, ...overrides };
+      state.storage.sql.exec(`UPDATE mcp_intents SET thread_id=?, assignment_slot=?, assignment_title=?,
+        assignment_turn_id=?, assignment_revision=? WHERE request_id=?`,
+      row.thread_id, row.assignment_slot, row.assignment_title, row.assignment_turn_id, row.assignment_revision, claim.requestId);
+    });
+    try {
+      for (const lost of [{ thread_id: null }, { assignment_slot: null }, { assignment_title: null },
+        { assignment_title: "" }, { assignment_turn_id: null }, { assignment_revision: null }]) {
+        await store(lost);
+        expect(await registry().assignMcpSlot(claim, "codex-mac"))
+          .toEqual({ ok: false, error: "native assignment identity does not match intent" });
+        expect(await readPending()).toEqual({ claimed_at: null, outcome: null, assignment_result: null });
+        expect(await registry().listIntercomSlots()).toEqual(roster);
+      }
+    } finally {
+      await store({});
+    }
+
+    const result = { ok: true, slot: "codex-mac", revision: 1 };
+    expect(await registry().assignMcpSlot(claim, "codex-mac")).toEqual(result);
+    expect(await registry().assignMcpSlot(claim, "codex-mac")).toEqual(result);
+    expect((await registry().listIntercomSlots()).find(row => row.slot === "codex-mac"))
+      .toMatchObject({ revision: 1, occupant: { nodeId: a.nodeId, sessionId: a.sessionId } });
+  });
+
   it("requires daemon-enriched original proof, exact title, digest and prebound thread at registration", async () => {
     const a = await source(), value = await a.registration("codex-mac"), before = await registry().listIntercomSlots();
     const invalid = [
@@ -318,6 +351,38 @@ describe("native self-assignment transaction", () => {
       });
     });
     expect(await registry().assignMcpSlot(request, "codex-mac")).toEqual({ ok: true, slot: "codex-mac", revision: 1 });
+  });
+
+  it("reports an assignment storage failure through MCP without committing or exposing the error", async () => {
+    const a = await source();
+    const claim = await a.intent("codex-mac");
+    const client = await sdk(a.credential.token);
+    const roster = await registry().listIntercomSlots();
+    const call = () => client.callTool({ name: "assign_self", arguments: { requestId: claim.requestId, slot: "codex-mac" },
+      _meta: { sessionId: a.sessionId, threadId: a.sessionId, callId: claim.callId } });
+    try {
+      await runInDurableObject(registry(), (_instance, state) => {
+        state.storage.sql.exec(`CREATE TRIGGER synthetic_http_assignment_failure BEFORE UPDATE OF assignment_result ON mcp_intents
+          BEGIN SELECT RAISE(ABORT, 'synthetic HTTP assignment storage detail'); END`);
+      });
+      try {
+        const answer = await call();
+        const error = "self-assignment temporarily unavailable; retry the same native call";
+        expect(answer).toMatchObject({ isError: true, content: [{ type: "text", text: error }], structuredContent: { ok: false, error } });
+        expect(JSON.stringify(answer)).not.toContain("synthetic HTTP assignment storage detail");
+        expect(await registry().listIntercomSlots()).toEqual(roster);
+        expect(await pending(claim.requestId)).toEqual({ claimed_at: null, outcome: null, assignment_result: null });
+      } finally {
+        await runInDurableObject(registry(), (_instance, state) => {
+          state.storage.sql.exec("DROP TRIGGER synthetic_http_assignment_failure");
+        });
+      }
+      const result = { ok: true, slot: "codex-mac", revision: 1 };
+      expect((await call()).structuredContent).toEqual(result);
+      expect((await call()).structuredContent).toEqual(result);
+    } finally {
+      await client.close();
+    }
   });
 
   it("refuses expired, rotated and revoked callers and unsupported enrolled platform", async () => {

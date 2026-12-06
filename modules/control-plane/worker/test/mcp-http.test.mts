@@ -3,12 +3,13 @@ import { runInDurableObject } from "cloudflare:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
 
+import { blockerDiagnostic } from "../../protocol-diagnostics.mts";
 import { REMOTE_MCP_CAPABILITY, digestMcpArguments } from "../../protocol-mcp.mts";
 import { makeEnvelope } from "../../protocol.mts";
 import { NodeClient } from "../../node/client.mts";
 import { generateIdentity } from "../../node/identity.mts";
 import { DEFAULT_POLICY } from "../../node/policy.mts";
-import { MESSAGING_CAPABILITY } from "../../protocol-messages.mts";
+import { MESSAGE_STATUS_ACK, MESSAGING_CAPABILITY } from "../../protocol-messages.mts";
 import { handleMcp } from "../src/mcp-http.mts";
 import type { Env } from "../src/env.mts";
 import { FACTS, BASE, authenticate, newKey, registry, session, workerFetch } from "./helpers.mts";
@@ -295,7 +296,82 @@ describe("stateless remote MCP HTTP", () => {
     }
   });
 
-  it("does not expose arbitrary persisted message status reasons", async () => {
+  it("recovers only the named inbox parent and retries an uncertain reply without creating another", async () => {
+    const { nodeId, credential } = await source();
+    const other = await target();
+    await registry().updateRegistration(nodeId, FACTS, [{ name: "codex", kind: "cli" }], [REMOTE_MCP_CAPABILITY, MESSAGING_CAPABILITY]);
+    const parentId = crypto.randomUUID(), replyId = crypto.randomUUID();
+    const parent = { messageId: parentId, from: { nodeId: other, session: "target-session" },
+      text: "synthetic question", createdAt: new Date().toISOString(), depth: 0 };
+    expect((await registry().sendMessage({ messageId: parentId, from: parent.from, to: { nodeId, session: "thread-source" },
+      text: parent.text }, "synthetic")).ok).toBe(true);
+    await registry().reportMessageStatus(nodeId, { messageId: parentId, state: "delivered" });
+    await registry().ackMessageStatus(other, { name: MESSAGE_STATUS_ACK, messageId: parentId, state: "delivered" });
+    expect((await registry().listMessages(nodeId, 10)).some(row => row.messageId === parentId)).toBe(false);
+
+    const args = { inReplyTo: parentId, text: "synthetic answer" };
+    expect((await registry().registerMcpIntent(nodeId, { requestId: replyId, runtime: "codex", sessionId: "thread-source",
+      callId: "call-reply-recovery", tool: "reply", argumentsDigest: await digestMcpArguments(args) })).ok).toBe(true);
+
+    let lookupMode: "unavailable" | "foreign-item" | "parent" = "unavailable";
+    const inboxes: unknown[][] = [], deliveries: string[] = [];
+    const routingError = "synthetic reply routing detail";
+    const otherItem = { ...parent, messageId: crypto.randomUUID() };
+    const nodeSessions = {
+      idFromName: (name: string) => env.NODE_SESSION.idFromName(name),
+      get: (recipient: DurableObjectId) => ({
+        async requestMcpInbox(...request: unknown[]) {
+          inboxes.push([recipient.toString(), ...request]);
+          if (lookupMode === "unavailable") return { ok: false, error: "synthetic inbox detail" };
+          return { ok: true, items: lookupMode === "parent" ? [otherItem, parent] : [otherItem] };
+        },
+        async pushFrame(type: string, body: Record<string, unknown>) {
+          if (type === "message.deliver" && body.messageId === replyId) {
+            deliveries.push(recipient.toString());
+            if (deliveries.length === 1) throw new Error(routingError);
+          }
+          return true;
+        },
+      }),
+    } as unknown as Env["NODE_SESSION"];
+    const instance = await client(credential.token, nodeSessions);
+    const call = () => instance.callTool({ name: "reply", arguments: { requestId: replyId, ...args },
+      _meta: { sessionId: "thread-source", threadId: "native-thread", callId: "call-reply-recovery" } });
+    const recorded = () => runInDurableObject(registry(), (_instance, state) =>
+      state.storage.sql.exec("SELECT claimed_at, outcome FROM mcp_intents WHERE request_id=?", replyId).one());
+    const replies = async () => (await registry().listMessages(nodeId, 10)).filter(row => row.messageId === replyId);
+    try {
+      const refusal = "reply was not accepted";
+      for (const mode of ["unavailable", "foreign-item"] as const) {
+        lookupMode = mode;
+        expect(await call()).toMatchObject({ isError: true, content: [{ type: "text", text: refusal }],
+          structuredContent: { ok: false, error: refusal } });
+        expect(await recorded()).toEqual({ claimed_at: null, outcome: null });
+        expect(await replies()).toEqual([]);
+      }
+      expect(deliveries).toEqual([]);
+
+      lookupMode = "parent";
+      const uncertain = "message state is uncertain; retry the same native call";
+      const answer = await call();
+      expect(answer).toMatchObject({ isError: true, content: [{ type: "text", text: uncertain }],
+        structuredContent: { ok: false, error: uncertain } });
+      expect(JSON.stringify(answer)).not.toContain(routingError);
+      expect(await recorded()).toMatchObject({ outcome: "uncertain" });
+      expect(deliveries).toEqual([env.NODE_SESSION.idFromName(other).toString()]);
+      const row = expect.objectContaining({ messageId: replyId, fromNode: nodeId, fromSession: "thread-source",
+        toNode: other, toSession: "target-session", inReplyTo: parentId });
+      expect(await replies()).toEqual([row]);
+      expect((await call()).structuredContent).toMatchObject({ ok: true, messageId: replyId, state: "queued" });
+      expect(await replies()).toEqual([row]);
+      const lookup = [env.NODE_SESSION.idFromName(nodeId).toString(), "thread-source", 1, "codex", parentId];
+      expect(inboxes).toEqual([lookup, lookup, lookup]);
+    } finally {
+      await instance.close();
+    }
+  });
+
+  it("exposes validated status diagnostics while omitting private reason and message text", async () => {
     const sourceNode = await source();
     const targetNode = await target();
     const messageId = "20000000-0000-4000-8000-000000000009";
@@ -303,15 +379,29 @@ describe("stateless remote MCP HTTP", () => {
       to: { nodeId: targetNode, session: "target-session" }, text: "synthetic" }, "test");
     expect(sent.ok).toBe(true);
     const sentinel = "SENTINEL_PRIVATE_STATUS_DETAIL";
-    await registry().reportMessageStatus(targetNode, { messageId, state: "refused", reason: sentinel });
+    const diagnostic = blockerDiagnostic("runtime-pending", Date.now());
+    const progress = { phase: "waiting", code: "awaiting-user-turn", observedAt: diagnostic.observedAt } as const;
+    await registry().reportMessageStatus(targetNode, { messageId, state: "accepted", reason: sentinel, progress, diagnostic });
     const requestId = "20000000-0000-4000-8000-000000000010";
     await registry().registerMcpIntent(sourceNode.nodeId, { requestId, runtime: "codex", sessionId: "thread-source",
       callId: "call-status", tool: "status", argumentsDigest: await digestMcpArguments({ messageId }) });
     const instance = await client(sourceNode.credential.token);
-    const status = await instance.callTool({ name: "status", arguments: { requestId, messageId },
+    const readStatus = () => instance.callTool({ name: "status", arguments: { requestId, messageId },
       _meta: { sessionId: "thread-source", threadId: "native-thread", callId: "call-status" } });
-    expect(JSON.stringify(status)).not.toContain(sentinel);
-    expect(status.structuredContent).toMatchObject({ ok: true, messageId, state: "refused" });
-    await instance.close();
+    try {
+      const accepted = await readStatus();
+      expect(accepted.structuredContent).toMatchObject({ ok: true, messageId, state: "accepted", progress, diagnostic });
+      expect(accepted.structuredContent).not.toHaveProperty("reason");
+      expect(accepted.structuredContent).not.toHaveProperty("text");
+      expect(JSON.stringify(accepted)).not.toContain(sentinel);
+
+      await registry().reportMessageStatus(targetNode, { messageId, state: "refused", reason: sentinel });
+      const refused = await readStatus();
+      expect(refused.structuredContent).toMatchObject({ ok: true, messageId, state: "refused" });
+      expect(refused.structuredContent).not.toHaveProperty("diagnostic");
+      expect(JSON.stringify(refused)).not.toContain(sentinel);
+    } finally {
+      await instance.close();
+    }
   });
 });

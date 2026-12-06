@@ -14,7 +14,7 @@ import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { LOCAL_PIN, manifestId, runtimeBuilt, short, weightsOf, type Device, type Fallback, type LocalManifest }
+import { LOCAL_PIN, manifestId, runtimeBuilt, short, weightsOf, type Device, type LocalManifest, type VerifyFailure }
   from "./confluence-local-manifest.mts";
 
 export const APPROVE_HINT = "run node modules/atl-jira-brokers/local-ranker/cli.mts approve in the Kherep source checkout";
@@ -31,7 +31,7 @@ export function cacheHome(env: NodeJS.ProcessEnv, platform: string = process.pla
 export const modelDir = (home: string, manifest: LocalManifest = LOCAL_PIN) => path.join(home, "models", short(weightsOf(manifest).sha256));
 export const runtimeDir = (home: string, manifest: LocalManifest = LOCAL_PIN) => path.join(home, "runtime", short(manifest.runtime.lockSha256));
 
-export interface DeviceVerdict { ok: boolean; reason?: Exclude<Fallback, "none" | "forced">; maxDelta?: number }
+export interface DeviceVerdict { ok: boolean; reason?: VerifyFailure; maxDelta?: number }
 export interface DevicesRecord { schema: 1; manifest: string; reference: "ok" | "missing"; tokens: "ok" | "fail" | "missing"; devices: Partial<Record<Device, DeviceVerdict>> }
 export interface BenchEntry { hash_ms: number; load_ms: number; model_ms: number; worst_ms: number; rss_mb: number }
 export interface BenchRecord { schema: 1; manifest: string; devices: Partial<Record<Device, BenchEntry>> }
