@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { MapError, type JudgeMap } from "./local-ranker/judge-data.mts";
+import { adapt, MapError, type JudgeMap } from "./local-ranker/judge-data.mts";
 import * as harness from "./local-ranker/judge.mts";
 import { fakeCache, inProcessWorkers, type CacheOptions } from "./local-ranker.fixture.mts";
 
@@ -202,4 +204,116 @@ test("the bundled runner's nonlocal config is refused before the ranker starts",
   }), { name: "JudgeRouteUnavailable" });
   assert.equal(starts, 0);
   assert.equal(existsSync(args.work), false);
+});
+
+test("the map distinguishes invalid path syntax from a mapped field that is not an array", () => {
+  const data = fixture();
+  for (const invalid of [null, [], { id: "id" }]) {
+    assert.throws(() => adapt(data, invalid), /missing a required path/);
+  }
+  for (const map of [{ ...MAP, queries: "queries[]" }, { ...MAP, id: "fixture[old]" }]) {
+    assert.throws(() => adapt(data, map), /invalid judge map path/);
+  }
+  assert.throws(() => adapt({ ...data, fixture: { queries: true } }, { ...MAP, queries: "fixture:queries" }),
+    /fixture field is not an array/);
+});
+
+test("root arrays, numeric IDs and object baseline defaults adapt to the same page", () => {
+  const data = fixture();
+  const first = data.fixture.queries[0]!;
+  const firstPage = data.pools["1"]![0]!;
+  const map: Partial<JudgeMap> = { ...MAP, queries: "fixture:[]" };
+  delete map.twg_id;
+  delete map.twg_title;
+  const files = { ...data, fixture: [{ ...first, id: 1 }, ...data.fixture.queries.slice(1)] };
+  Object.assign(firstPage, { id: 11, excerpt: null });
+  Object.assign(data.baseline["1"]!.twg, { 0: { id: 11, title: firstPage.title } });
+  const [query] = adapt(files, map);
+  assert.equal(query!.id, "1");
+  assert.deepEqual(query!.pool[0], { id: "11", title: firstPage.title, excerpt: "" });
+  assert.deepEqual(query!.twg[0], query!.pool[0]);
+  Object.assign(firstPage, { id: 11.5 });
+  assert.throws(() => adapt(files, map), /invalid ID/);
+  Object.assign(firstPage, { id: 11, title: 42 });
+  assert.throws(() => adapt(files, map), /fixture text must be a string/);
+});
+
+test("an excerpt-only baseline hit still has to match the pool text", () => {
+  const data = fixture();
+  const hit = data.pools["1"]![0]!;
+  data.baseline["1"]!.twg[0] = { id: hit.id, title: "", excerpt: "different excerpt" };
+  assert.throws(() => adapt(data, { ...MAP, twg_excerpt: "excerpt" }), /different text across arms/);
+});
+
+test("the bundled judge accepts a local route and then requires an approved ranker", async t => {
+  const { args, argv, deps } = setup(t, fixture(), MAP, { approval: false });
+  assert.equal(harness.parseArgs([...argv, "--backend", "mac"]).backend, "mac");
+  const config = path.join(path.dirname(args.map), "runner-config.json");
+  writeFileSync(config, JSON.stringify({
+    schemaVersion: 2, backends: { mac: { engine: "synthetic", endpoint: "http://localhost:1/v1" } },
+    profiles: { win: { backends: { mac: { transport: "local" } } }, mac: { backends: {} } },
+  }));
+  let starts = 0;
+  await assert.rejects(harness.judge({ ...args, backend: "mac", runner: path.join(import.meta.dirname, "../local-inference/runner.mts") }, {
+    ...deps, env: { ...deps.env, KHEREP_LOCAL_CONFIG: config },
+    worker: { launch: async () => { starts++; throw Error("unexpected start"); } },
+  }), { name: "RankerNotReady" });
+  assert.equal(starts, 0);
+  assert.equal(existsSync(args.work), false);
+});
+
+test("an approved cache cannot rank without any verified primary device", async t => {
+  const { args, worker, judgementDeps } = withScorer(t, { devices: { devices: { dml: { ok: false }, cpu: { ok: false } } } });
+  await assert.rejects(harness.judge(args, judgementDeps), { name: "RankerNotReady" });
+  assert.deepEqual(worker.launches, []);
+  assert.equal(existsSync(args.work), false);
+});
+
+test("a throwing stop cannot allow the first private judgment", async t => {
+  const { args, judgementDeps } = withScorer(t);
+  let stops = 0;
+  let judgements = 0;
+  await assert.rejects(harness.judge(args, {
+    ...judgementDeps,
+    stopWorker: async () => { stops++; throw Error("synthetic stop failure"); },
+    runJudge: async () => { judgements++; return { verdict: true, model: "synthetic" }; },
+  }), { name: "RankerStopUnconfirmed" });
+  assert.equal(stops, 1);
+  assert.equal(judgements, 0);
+  assert.equal(existsSync(args.work), false);
+});
+
+test("CLI succeeds after comparing both devices through an already running synthetic worker", async t => {
+  const { argv, cache, worker, judgementDeps } = withScorer(t);
+  await worker.launch(cache.home, "dml");
+  const output: string[] = [];
+  const spawn = t.mock.method(childProcess, "spawn", () => {
+    throw new Error("a synthetic warm-worker test attempted to launch a real ranker");
+  });
+  syncBuiltinESMExports();
+  try {
+    const code = await harness.runJudgeCli(argv, line => output.push(line), { ...judgementDeps, worker: undefined });
+    assert.equal(spawn.mock.callCount(), 0, "the default ranker path must not start a process in this test");
+    assert.equal(code, 0);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+    await worker.closeAll();
+  }
+  assert.equal(output.length, 1);
+  const result = JSON.parse(output[0]!);
+  assert.equal(result.pass_all, true);
+  assert.equal(result.cpu_ranker_errors, 0);
+  assert.equal(result.device_top5_diff_queries, 0);
+  assert.deepEqual(worker.launches, ["dml"]);
+  assert.doesNotMatch(output[0]!, /synthetic query|synthetic page/);
+});
+
+test("CLI only reports a generic error class for a nameless judgment rejection", async t => {
+  const { argv, judgementDeps } = withScorer(t);
+  const output: string[] = [];
+  assert.equal(await harness.runJudgeCli(argv, line => output.push(line), {
+    ...judgementDeps, runJudge: async () => { throw "synthetic rejected judgment text"; },
+  }), 1);
+  assert.deepEqual(output, ['{"error":"Error"}']);
 });
