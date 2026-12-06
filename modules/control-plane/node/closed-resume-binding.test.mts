@@ -11,7 +11,7 @@ import { codexFiles } from "./codex-process.mts";
 import { writeLocalSessions } from "./exchange-sessions.mts";
 import { getMessage, markOffered, storeMessage } from "./inbox.mts";
 import { taskId, T0 } from "./task-fixture.mts";
-import { readTask, writeTask, type TaskRecord } from "./task-records.mts";
+import { readTask, reportIds, writeTask, type TaskRecord } from "./task-records.mts";
 
 const posix = { skip: process.platform === "win32" ? "the fake codex is a POSIX script" : false };
 const OWN = "0199a000-0000-7000-8000-000000000001";
@@ -116,4 +116,34 @@ test("final offered list excludes foreign bound offer with the same timestamp", 
   assert.equal(getMessage(node.paths.inbox, legacy.messageId)?.offeredAt, before?.offeredAt);
   assert.deepEqual(getMessage(node.paths.inbox, foreign.messageId), before);
   assert.deepEqual(readTask(node.paths, task.taskId)?.offered, [legacy.messageId]);
+});
+
+test("a failed Codex resume leaves every offered message ready for redelivery", async t => {
+  const { node, task } = setup(t);
+  const own = put(node, 11, OWN, "codex"), legacy = put(node, 12, task.name);
+  const ids = [own.messageId, legacy.messageId];
+  const inbox = () => ids.map(id => getMessage(node.paths.inbox, id));
+  const before = readTask(node.paths, task.taskId);
+  const offersAtSpawn: ReturnType<typeof inbox>[] = [];
+  const spawn = () => {
+    offersAtSpawn.push(inbox());
+    throw new Error("synthetic Codex spawn failed");
+  };
+
+  for (const offers of [1, 2]) {
+    assert.equal(await resumeCodex(node.deps({ spawn }), task, task.cwd, ids.length, T0 + offers), "synthetic Codex spawn failed");
+    const attempted = offersAtSpawn.at(-1);
+    assert.equal(offersAtSpawn.length, offers, "the retry reached the launcher immediately");
+    assert.ok(attempted);
+    for (const offer of attempted) {
+      assert.equal(offer?.state, "offered");
+      assert.equal(offer?.offeredBy, "intercom");
+      assert.equal(offer?.offers, offers);
+      assert.equal(offer?.retry, undefined);
+    }
+    assert.deepEqual(inbox(), attempted.map(record => ({ ...record, retry: true })));
+  }
+
+  assert.deepEqual(readTask(node.paths, task.taskId), before);
+  assert.deepEqual(reportIds(node.paths), []);
 });

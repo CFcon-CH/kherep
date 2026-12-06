@@ -54,6 +54,38 @@ test("stop waits for fresh status then binds the stop to that exact run", async 
     { name: "task.control.submit", requestId: ids[1], action: "stop", taskId: TASK, expectedRunVersion: "a".repeat(64) });
 });
 
+test("Stop ignores a foreign task result and refuses a closed matching run without resubmission", async (t) => {
+  const node = taskNode(t, { ownTaskControl: true, runtimes: ["codex"] });
+  const otherTask = "3f2a1b0c-0000-4000-8000-000000000019";
+  const out: string[] = [], errors: string[] = [];
+  let clock = T0;
+  const context = { paths: node.paths, out: (line: string) => out.push(line), err: (line: string) => errors.push(line),
+    now: () => clock, timeoutMs: 10,
+    wait: async () => {
+      clock += 1;
+      const id = out[0].slice(8);
+      const foreign = clock === T0 + 1;
+      applyQueryResult(node.paths, { name: "task.control.query.result", requestId: id, operationId: OPERATION,
+        state: "succeeded", taskId: foreign ? otherTask : TASK, targetNodeId: TARGET, action: "status", runtime: "codex",
+        taskState: foreign ? "running" : "done", processState: foreign ? "running" : "closed",
+        runVersion: "a".repeat(64), observedAt: new Date(clock).toISOString(), freshness: "cached",
+        stopSupported: foreign, stopConfirmed: false }, clock);
+      if (foreign) assert.equal(readControlRequest(node.paths, id)?.result, undefined);
+    },
+  };
+  assert.equal(await runTaskControlArgs(["stop", TASK], context), 1);
+  assert.deepEqual(errors, ["kherep-node task: fresh status does not identify a stoppable run"]);
+  const id = out[0].slice(8);
+  const query = readControlRequest(node.paths, id);
+  assert.equal(query?.submit?.action, "status");
+  assert.equal(query?.submit?.taskId, TASK);
+  assert.equal(query?.result?.taskId, TASK);
+  assert.equal(query?.result?.processState, "closed");
+  assert.equal(await runTaskControlArgs(["result", id], context), 0);
+  assert.deepEqual(out.filter(line => line.startsWith("request ")), ["request " + id]);
+  assert.equal(out.at(-1), JSON.stringify(query?.result));
+});
+
 test("result retrieval uses the original request id", async (t) => {
   const node = taskNode(t, { ownTaskControl: true });
   const requestId = "10000000-0000-4000-8000-000000000001";

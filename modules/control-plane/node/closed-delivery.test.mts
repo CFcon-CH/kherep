@@ -12,6 +12,8 @@ import { recordingSessions, writeDirectory } from "./exchange.mts";
 import { getMessage, getMessageProgress, storeMessage } from "./inbox.mts";
 import { readKnownSessions } from "./known-sessions.mts";
 import { loadPolicy } from "./policy.mts";
+import { fixtureEvidence, publishSynthetic } from "./session-authority-fixture.mts";
+import { closedFallbackGeneration } from "./session-lifecycle.mts";
 import type { ExecOptions } from "./sessions.mts";
 import { T0, taskId } from "./task-fixture.mts";
 import { listTasks, queueReport, readTask, reportIds, writeTask } from "./task-records.mts";
@@ -343,6 +345,73 @@ test("a terminal generation published during the existing process await vetoes f
   assert.equal(claudeRuns(node).length, 0);
   assert.equal(getMessage(node.paths.inbox, id)?.closedAttempt, undefined);
   assert.equal(takeTurn(node.paths, SESSION, T0), "ok");
+});
+
+const closureTarget = { sessionId: SESSION, runtime: "claude-code" };
+const freshGeneration = (node: Node, now: number) =>
+  closedFallbackGeneration(node.paths, closureTarget, now, undefined, node.livenessAuthority);
+
+function refreshClosure(node: Node, now: number): void {
+  publishSynthetic(node.paths, [fixtureEvidence(closureTarget, "closed", now)], now, [], node.livenessAuthority);
+}
+
+test("a newer closure generation during cwd resolution leaves the message and turn budget untouched", async (t) => {
+  const node = closedNode(t);
+  const id = deliver(node);
+  const before = getMessage(node.paths.inbox, id);
+  const generation = freshGeneration(node, T0);
+  assert.notEqual(generation, null);
+  const cwd = path.join(node.workspace, "repo");
+
+  await deliverToClosed({ ...node.deps(), realpath: (directory) => {
+    const resolved = fs.realpathSync.native(directory);
+    if (directory === cwd) refreshClosure(node, T0);
+    return resolved;
+  } });
+
+  assert.notEqual(freshGeneration(node, T0), null, "the new observation still proves closure");
+  assert.notEqual(freshGeneration(node, T0), generation);
+  assert.deepEqual(getMessage(node.paths.inbox, id), before);
+  assert.equal(getMessageProgress(node.paths.inbox, id), null);
+  assert.deepEqual(claudeRuns(node), []);
+  assert.deepEqual(listTasks(node.paths), []);
+  assert.deepEqual(audits(node), []);
+  assert.equal(takeTurn(node.paths, SESSION, T0), "ok", "the obsolete attempt did not spend a turn");
+});
+
+test("a newer closure generation during a failed resume prevents a replacement start", async (t) => {
+  const node = closedNode(t);
+  const { task, id } = await endedIntercom(node);
+  const base = node.deps();
+  const now = base.now!();
+  const generation = freshGeneration(node, now);
+  assert.notEqual(generation, null);
+  const auditBefore = audits(node);
+  const taskBefore = readTask(node.paths, task.taskId);
+  assert.ok(taskBefore);
+  const resumed: string[] = [];
+  const exec = async (file: string, args: string[], options: ExecOptions): Promise<string> => {
+    if (args[0] !== "--resume") return base.exec!(file, args, options);
+    resumed.push(args[1]);
+    refreshClosure(node, now);
+    throw new Error("synthetic resume failure");
+  };
+
+  await deliverToClosed({ ...base, exec });
+
+  assert.deepEqual(resumed, [task.sessionId]);
+  assert.notEqual(freshGeneration(node, now), null, "the new observation still proves closure");
+  assert.notEqual(freshGeneration(node, now), generation);
+  assert.equal(claudeRuns(node).length, 1, "only the fixture's original start ran");
+  assert.deepEqual(listTasks(node.paths), [{ ...taskBefore, updatedAt: new Date(now).toISOString() }]);
+  const pending = getMessage(node.paths.inbox, id);
+  assert.equal(pending?.state, "accepted");
+  assert.equal(pending?.toSession, task.sessionId);
+  assert.equal(pending?.closedTo, SESSION);
+  assert.equal(pending?.closedAttempt, new Date(now).toISOString());
+  assert.equal(pending?.delivery, undefined);
+  assert.equal(getMessageProgress(node.paths.inbox, id)?.code, "fallback-starting");
+  assert.deepEqual(audits(node), auditBefore, "no new or resumed session was reported");
 });
 
 test("guarded20 reaches closed fallback; malformed admission preserves the waiting inbox", async (t) => {
