@@ -62,15 +62,79 @@ test("T8a HOOK_TIMEOUT_MS equals the rendered shell timeout with and without the
   }
 });
 
+
+const DEADLINE_NOTICE = "hook integrity re-check unavailable (no result before the hook deadline)";
+const BOUNDED_RECHECK = /^(?:hook integrity re-check \(no heartbeat, last OK none\):\n  - (?:skipped, (\d+) ms left of the hook budget; the next matching call re-checks|timed out after (\d+) ms; outcome UNKNOWN \(a heartbeat may have been written\))|hook integrity re-check unavailable \(lib\/guard-recheck\.mts did not load within (\d+) ms\))$/;
+const BUDGET_DENY = /^\[hook-adapter\] ((?:kherep-maestro\/)?([a-z-]+))\.mts cannot run \((?:timed out after (\d{1,2}\.\d) s|budget exhausted before item 1 of 1 \(\d+ ms used\))\); the tool call is blocked until hook integrity restores it$/;
+
+function assertBudgetReply(t: TestContext, run: { status: number | null; stdout: string; stderr: string; ms: number },
+  order: string[], installedEntry: boolean): void {
+  const timing = JSON.stringify({ status: run.status, elapsedMs: run.ms, order, stderr: run.stderr });
+  assert.equal(run.status, 0, timing);
+  assert.doesNotThrow(() => JSON.parse(run.stdout), timing);
+  const doc = JSON.parse(run.stdout) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
+  const decision = doc.hookSpecificOutput?.permissionDecision;
+  const reason = doc.hookSpecificOutput?.permissionDecisionReason;
+  const diagnostic = JSON.stringify({ decision: decision ?? "none", reason: reason ?? null, elapsedMs: run.ms, order, stderr: run.stderr });
+  assert.ok(run.ms < 40_000, diagnostic);
+
+  const notice = run.stderr.trimEnd();
+  const lines = notice.split(/\r?\n/);
+  let deadlineReached = notice === DEADLINE_NOTICE;
+  let recheckMayStart = deadlineReached;
+  if (!recheckMayStart) {
+    assert.deepEqual(lines.slice(0, 2), [
+      "kherep-maestro/codex-hook-adapter.mts cannot be trusted (no proven record)",
+      "kherep-maestro/hook-adapter.mts cannot be trusted (no proven record)",
+    ], diagnostic);
+    const recheck = BOUNDED_RECHECK.exec(lines.slice(2).join("\n"));
+    assert.ok(recheck, diagnostic);
+    const [, skipped, timeout, load] = recheck;
+    if (skipped !== undefined) assert.ok(Number(skipped) < 1_000, diagnostic);
+    if (timeout !== undefined) assert.ok(Number(timeout) >= 1_000 && Number(timeout) <= 6_000, diagnostic);
+    if (load !== undefined) assert.ok(Number(load) <= 2_000, diagnostic);
+    recheckMayStart = timeout !== undefined;
+    // The 38.5 s process budget stops launching guards when fewer than 100 ms remain.
+    deadlineReached = run.ms >= 38_400 && (skipped === "0" || (load !== undefined && Number(load) <= 100));
+  }
+
+  let guards = GUARDS;
+  if (decision === "deny") {
+    const denial = BUDGET_DENY.exec(reason ?? "");
+    assert.ok(denial, diagnostic);
+    const [, label, guard, timeout] = denial;
+    const index = GUARDS.indexOf(guard!);
+    assert.ok(index >= 0, diagnostic);
+    assert.equal(label, installedEntry ? `kherep-maestro/${guard}` : guard, diagnostic);
+    if (timeout !== undefined) {
+      assert.ok(Number(timeout) >= 0.1 && Number(timeout) <= 10, diagnostic);
+      const launched = order.indexOf("recheck-start") >= 0 ? order.indexOf("recheck-start") : order.length;
+      if (launched < GUARDS.length) {
+        // The first timeout stays the verdict even when the shared deadline stops later guards.
+        assert.ok(deadlineReached && launched > index, diagnostic);
+        guards = GUARDS.slice(0, launched);
+      }
+    } else {
+      // The named guard was the first one whose budget prevented a launch.
+      guards = GUARDS.slice(0, index);
+    }
+    const integrity = `Kherep hook integrity: ${lines[0]}${lines.length > 1 ? ` (+${lines.length - 1} more)` : ""}`;
+    assert.deepEqual(doc, {
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+      systemMessage: integrity,
+    }, diagnostic);
+  } else {
+    assert.deepEqual(doc, { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: notice } }, diagnostic);
+  }
+  const recheck = recheckMayStart && order.includes("recheck-start") ? ["recheck-start"] : [];
+  assert.deepEqual(order, [...guards, ...recheck], diagnostic);
+  t.diagnostic(diagnostic);
+}
+
 test("T8b four slow guards and a re-check that never ends: one answer, the re-check reported, inside 40 s", (t) => {
   const b = box(t, { installed: true, guard: "process.on('SIGTERM', () => {}); setTimeout(() => {}, 7_000);",
     integrity: "await new Promise((resolve) => setTimeout(resolve, 10_000));" });
-  const run = b.run();
-  assert.equal(run.status, 0, run.stderr);
-  assert.ok(run.ms < 40_000, `took ${run.ms} ms`);
-  const doc = JSON.parse(run.stdout) as { hookSpecificOutput: { permissionDecision?: string; additionalContext?: string } };
-  assert.match(String(doc.hookSpecificOutput.additionalContext), /\n {2}- (?:skipped, \d+ ms left of the hook budget|timed out after \d+ ms)/);
-  assert.deepEqual(b.rows().map((row) => row.who).slice(0, 4), GUARDS);
+  assertBudgetReply(t, b.run(), b.rows().map((row) => row.who), true);
 });
 
 test("T8c an exhausted deadline denies before any guard starts", async (t) => {
@@ -93,4 +157,47 @@ test("T8d order documented, no deadline asserted: a slow attribution after a fin
   for (let i = 1; i < order.length; i++) assert.ok(order[i]!.t >= order[i - 1]!.t);
   assert.ok(order.at(-1)!.t - order.at(-2)!.t >= 1700, "attribution took its 1.8 s after the re-check");
   assert.ok(run.ms >= 1800, `the answer came after attribution (${run.ms} ms)`);
+});
+
+test("T8c2 a deadline deny puts its re-check notice beside the decision", async (t) => {
+  const b = box(t, { installed: true, guard: "", integrity: "" });
+  const { shellChecks } = await import(pathToFileURL(path.join(b.dir, "codex-shell-checks.mts")).href) as typeof import("./shell-checks.mts");
+  let stderr = "";
+  const write = t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { stderr += String(chunk); return true; });
+  const begin = Date.now();
+  let stdout: string;
+  try {
+    stdout = await shellChecks(PAYLOAD, undefined, { deadline: 0 });
+  } finally {
+    write.mock.restore();
+  }
+  const decision = JSON.parse(stdout).hookSpecificOutput;
+  assert.equal(decision.permissionDecision, "deny");
+  assert.match(String(decision.permissionDecisionReason), /commit-guard\.mts cannot run \(budget exhausted before item 1 of 1/);
+  assertBudgetReply(t, { status: 0, stdout, stderr, ms: Date.now() - begin }, b.rows().map((row) => row.who), false);
+});
+
+test("T8c3 a first timeout permits a short guard trace only with evidence of the shared deadline", (t) => {
+  const stdout = JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse", permissionDecision: "deny",
+      permissionDecisionReason: "[hook-adapter] kherep-maestro/deploy-guard.mts cannot run (timed out after 10.0 s); the tool call is blocked until hook integrity restores it",
+    },
+    systemMessage: `Kherep hook integrity: ${DEADLINE_NOTICE}`,
+  });
+  const run = { status: 0, stdout, stderr: `${DEADLINE_NOTICE}\n`, ms: 38_510 };
+  const traced = GUARDS.slice(0, 2);
+  assertBudgetReply(t, run, traced, true);
+  assert.throws(() => assertBudgetReply(t, run, GUARDS.slice(0, 1), true));
+  assert.throws(() => assertBudgetReply(t, run, [...traced].reverse(), true));
+
+  const skipped = "kherep-maestro/codex-hook-adapter.mts cannot be trusted (no proven record)\n"
+    + "kherep-maestro/hook-adapter.mts cannot be trusted (no proven record)\n"
+    + "hook integrity re-check (no heartbeat, last OK none):\n  - skipped, 0 ms left of the hook budget; the next matching call re-checks\n";
+  const doc = JSON.parse(stdout);
+  doc.systemMessage = "Kherep hook integrity: kherep-maestro/codex-hook-adapter.mts cannot be trusted (no proven record) (+3 more)";
+  const withSkip = { ...run, stderr: skipped, stdout: JSON.stringify(doc) };
+  assertBudgetReply(t, withSkip, traced, true);
+  assert.throws(() => assertBudgetReply(t, { ...withSkip, ms: 35_000 }, traced, true));
+  assertBudgetReply(t, { ...withSkip, ms: 35_000 }, GUARDS, true);
 });
