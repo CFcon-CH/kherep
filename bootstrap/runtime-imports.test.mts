@@ -45,6 +45,7 @@ test("projected runtime artifacts import from their installed layouts", async (t
     path.join(brokers, "atl-confluence-ccoder.mts"),
     path.join(root, "tools", "github-broker", "github-claude.mts"),
     path.join(root, "tools", "github-broker", "github-codex.mts"),
+    path.join(root, "tools", "github-broker", "github-qwen.mts"),
   ]) {
     const loaded = await import(`${pathToFileURL(file).href}?isolated=${Date.now()}`);
     assert.ok(loaded && typeof loaded === "object", `${path.basename(file)} imports in isolation`);
