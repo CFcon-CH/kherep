@@ -143,6 +143,34 @@ test("each runtime's files use only that runtime's terms and no private detail",
   assert.doesNotMatch(teamSection(read(ROUTING.codex), "codex"), /\bClaude\b|claude-obs/);
 });
 
+test("Claude REPORT senders only report state changes or deadlines", () => {
+  const sender = profile("claude", "kherep-team-lead");
+  for (const [file, text] of [
+    [sender, read(sender)],
+    [ROUTING.claude, teamSection(read(ROUTING.claude), "claude")],
+  ]) {
+    const instructions = prose(text);
+    assert.match(instructions, /send a REPORT only on a state change or when a deadline is due/i, file);
+    assert.match(instructions, /never send an `in-progress` REPORT/i, file);
+    assert.match(instructions, /name a failing required check in EVIDENCE of the applicable REPORT/i, file);
+    assert.doesNotMatch(instructions, /as `blocked` or `in-progress`/, file);
+  }
+  const receiver = prose(read(profile("claude", "kherep-lead")));
+  assert.match(receiver, /received `in-progress` REPORTs remain valid/i);
+});
+
+test("Claude leads propose milestone compaction and use authorized new sessions per package", () => {
+  const lead = profile("claude", "kherep-lead");
+  for (const [file, text] of [
+    [lead, read(lead)],
+    [ROUTING.claude, teamSection(read(ROUTING.claude), "claude")],
+  ]) {
+    const instructions = prose(text);
+    assert.match(instructions, /propose `\/compact` at milestones/i, file);
+    assert.match(instructions, /fresh, operator-authorized Claude session for each new package/i, file);
+  }
+});
+
 test("the profiles are correct before the Control Plane names roles", () => {
   // Until the team record and role line exist, the operator names the lead in
   // chat. A profile must not depend on the line, only accept it once it exists.

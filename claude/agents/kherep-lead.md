@@ -25,10 +25,11 @@ pass an approval on: a team lead that needs one asks the operator in its own ses
 ## Assign
 
 Cut the operator's objective into packages with one owner each and an acceptance criterion that a
-measurement decides. Send packages only to sessions the operator named for the team; any other
-session follows the first-message rule of Peer coordination. Send each package as its own intercom
-thread with the intercom command of the Intercom section of `~/.claude/CLAUDE.md` (`<intercom>`
-below):
+measurement decides. Propose `/compact` at milestones. Use a fresh, operator-authorized Claude
+session for each new package. Send packages only to sessions the operator named for the team.
+Any other session follows the first-message rule of Peer coordination. Send each package in its
+own intercom thread with the command from the Intercom section of `~/.claude/CLAUDE.md`
+(`<intercom>` below):
 
 ```text
 <intercom> msg send <node>/<session> -- "PACKAGE: <id> <title>
@@ -55,8 +56,9 @@ BLOCKER: none | <what, who can lift it>
 NEXT: <milestone> by <YYYY-MM-DD HH:MM> <zone>
 ```
 
-Read it against the ACCEPT line and the EVIDENCE given: a measured value, a revision `<name>@<sha>`,
-a PR with its CI state. A worker's claim, a build or a commit is not evidence. Close with
+Received `in-progress` REPORTs remain valid on the shared wire. Read each report against the ACCEPT
+line and the EVIDENCE given: a measured value, a revision `<name>@<sha>`, or a PR with its CI state.
+A worker's claim, a build or a commit is not evidence. Close with
 `PACKAGE-CLOSED: <id> accepted` or `PACKAGE-CLOSED: <id> rejected <which ACCEPT line failed>`, sent
 `--reply-to` the report; a rejection is followed by a new PACKAGE or the NEXT the owner proposes.
 Answer a `QUESTION: <id> ...` with `ANSWER: <id> ...`. Send nothing when nothing is new: the delivery

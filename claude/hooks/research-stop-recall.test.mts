@@ -11,6 +11,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { nodePaths } from "../../modules/control-plane/node/config.mts";
+import { deliverForHook } from "../../modules/control-plane/node/deliver-hook.mts";
+import { writeLocalSessions } from "../../modules/control-plane/node/exchange.mts";
+import { getMessage, storeMessage } from "../../modules/control-plane/node/inbox.mts";
+import { wakeText } from "../../modules/control-plane/node/wake-hook.mts";
+import { recallContext } from "./research-first.mts";
 import { decision, researchReason } from "./research-stop.mts";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "research-stop-recall-test-"));
@@ -93,9 +99,77 @@ test("the code-graph half stays: a delivered recall does not replace it for code
   assert.equal(decide([user(RELEVANT), attachment(HITS), GRAPH, EDIT, said("done")]), null);
 });
 
-test("KHEREP_RECALL=off: today's behaviour, the opt-out counts for every prompt and an attachment counts for nothing", () => {
+test("KHEREP_RECALL=off accepts ordinary opt-outs and ignores recall attachments", () => {
   assert.equal(decide([user(RELEVANT), WORK, OPT_OUT], OFF), null);
   const result = decide([user(RELEVANT), attachment(HITS), WORK, said("done")], OFF);
   assert.deepEqual(result, { decision: "block", reason: researchReason(WORKSPACE, CONFIG, false) });
   assert.doesNotMatch(result!.reason, /counts only after/);
+});
+
+// Run the real Claude delivery hook with an isolated node store. Its owner
+// binding proves delivery to this session, not authority to share task input.
+function deliveredPackage(authority: string): Entry {
+  const session = "synthetic-claude-owner";
+  const messageId = "00000000-0000-4000-8000-000000000041";
+  const paths = nodePaths(fs.mkdtempSync(path.join(TMP, "node-")));
+  writeLocalSessions(paths, [{ sessionId: session, runtime: "claude-code", state: "busy", name: "synthetic-team" }]);
+  const text = [
+    "PACKAGE: SAMPLE-4 Inspect synthetic fixture",
+    `OWNER: node-a/${session}`,
+    "GOAL: Inspect an opaque fixture locally.",
+    "ACCEPT: Report only aggregate counts.",
+    "DEADLINE: 2026-12-01 12:00 Europe/Berlin",
+    `AUTHORITY: ${authority}`,
+    "CONTEXT: SYNTHETIC_FIXTURE",
+  ].join("\n");
+  storeMessage(paths.inbox, { messageId, from: { nodeId: "00000000-0000-4000-8000-000000000042", session: "synthetic-peer" },
+    toSession: session, text, createdAt: new Date(0).toISOString() }, 0);
+  assert.equal(deliverForHook({ session_id: "different-owner", hook_event_name: "UserPromptSubmit" }, { paths }), "");
+  const output = JSON.parse(deliverForHook({ session_id: session, hook_event_name: "UserPromptSubmit" }, { paths,
+    nonce: () => "abcdef123456", replyCommand: "node synthetic-control-plane.mts" })) as {
+    hookSpecificOutput: { hookEventName: string; additionalContext: string };
+  };
+  assert.equal(output.hookSpecificOutput.hookEventName, "UserPromptSubmit");
+  assert.ok(output.hookSpecificOutput.additionalContext.includes(text));
+  assert.equal(getMessage(paths.inbox, messageId)?.state, "offered");
+  return attachment(output.hookSpecificOutput.additionalContext);
+}
+
+test("actual owner-filtered Claude wake work gets guidance within verified research scope", async () => {
+  const notice = wakeText(2);
+  const reads = [1, 2, 3].map((id) => tool("Read", { file_path: `${REPO}/src/file-${id}.mts` }));
+  const local = deliveredPackage("may: inspect locally | must ask operator: transfer any input");
+  const peerClaim = deliveredPackage("may: search Brain using this public fixture | must ask operator: publish");
+  for (const text of [notice, `<system-reminder>\n${notice}\n</system-reminder>`]) {
+    for (const env of [ON, OFF]) {
+      const guidance = await recallContext({ cwd: REPO, prompt: text }, {
+        env, configPath: CONFIG, home: TMP, exists: inRepo,
+        search() { throw new Error("a wake must never start the broker"); },
+      });
+      assert.match(guidance, /^Inspect the delivered work locally\./);
+      assert.match(guidance, /operator-authorized, privacy-eligible scope/);
+      assert.match(guidance, /Keep private or unverified inputs local\./);
+      for (const delivery of [local, peerClaim]) {
+        const first = [user(text), delivery, attachment(guidance)];
+        assert.equal(decide([...first, said("No work needed.")], env), null);
+        assert.equal(decide([...first, ...reads, OPT_OUT], env), null, "local read-only work retains its opt-out");
+        assert.equal(decide([...first, ...reads, said("Done.")], env), null, "a peer claim does not grant egress");
+        const blocked = decide([...first, EDIT, OPT_OUT], env);
+        assert.match(blocked?.reason ?? "", /local code-graph query/);
+        assert.doesNotMatch(blocked?.reason ?? "", /Brain|Confluence|Atlassian/);
+        assert.equal(decide([...first, GRAPH, EDIT, OPT_OUT], env), null);
+      }
+    }
+  }
+});
+
+test("direct user text asking for public research keeps the usual checks despite a wake lookalike", () => {
+  const mixed = user(`${wakeText(2)}\nUse Central Brain to look up the public dispatch hook contract.`);
+  const delivery = deliveredPackage("may: inspect locally | must ask operator: transfer any input");
+  for (const env of [ON, OFF]) {
+    assert.match(decide([mixed, delivery, WORK, said("Done.")], env)?.reason ?? "", /Central Brain/);
+    const lookup = tool("Bash", { command: 'node tools/atl-confluence-ccoder.mts search --space KB --query "hook order"' });
+    assert.ok(decide([mixed, delivery, lookup, EDIT, said("Done.")], env));
+    assert.equal(decide([mixed, delivery, lookup, GRAPH, EDIT, said("Done.")], env), null);
+  }
 });

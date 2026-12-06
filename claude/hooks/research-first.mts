@@ -5,6 +5,7 @@
  * Searches the knowledge space for every relevant prompt inside the configured
  * Kherep workspace and injects the result (automatic recall, issue #1031):
  *
+ *   peer wake notice   -> local research guidance, no automatic search
  *   KHEREP_RECALL=off  -> today's instruction only, no search
  *   outside workspace  -> nothing
  *   banal prompt       -> nothing (no search; lib/kb-recall-gate.mts)
@@ -23,7 +24,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { PRIVACY_SKIPPED, renderBlock, withoutPrivateTitles, type RecallResult } from "./lib/kb-recall-format.mts";
-import { isBanal, isPrivate, queryOf, recallEnabled } from "./lib/kb-recall-gate.mts";
+import { isBanal, isPeerWakeNotice, isPrivate, queryOf, recallEnabled } from "./lib/kb-recall-gate.mts";
 import { appendRecall, homeOf, recordOf } from "./lib/kb-recall-log.mts";
 import { entryStart, releaseReader, runRecall, searchBudget, type SearchOptions } from "./lib/kb-recall-search.mts";
 import { brainSearchCommand, brokerPath, gitRepositoryOf, type Exists } from "./lib/research-evidence.mts";
@@ -40,6 +41,8 @@ export interface PromptPayload {
 const CODE_GRAPH = "Code graph: the working directory is inside a git repository. If it is indexed by codebase-memory, query the code graph (mcp__codebase-memory-mcp__*) first, before reading files.";
 const COMPARE = "Answer after comparing with the Brain; name the page id of a Brain page your result contradicts.";
 const COUNTS = "This recall counts as the knowledge-space lookup of this turn.";
+const PEER_WAKE_GUIDANCE = "Inspect the delivered work locally. Apply the existing research policy only within the "
+  + "operator-authorized, privacy-eligible scope. Keep private or unverified inputs local.";
 const COMPARE_OR_OPT_OUT = `${COMPARE} A substantial turn without research ends with [research: none - <reason>].`;
 
 function legacyLines(workspace: string, configPath: string | undefined, inRepo: boolean): string[] {
@@ -52,8 +55,8 @@ function legacyLines(workspace: string, configPath: string | undefined, inRepo: 
   return lines;
 }
 
-// Pure. Without a recall result it is today's instruction (the kill switch);
-// with one, the block comes first so its header is the first line.
+// Pure. A peer wake gets local guidance. Ordinary prompts use the manual
+// instruction or the delivered recall block with its header first.
 export function promptContext(
   value: unknown,
   env: EnvLike = process.env,
@@ -65,6 +68,7 @@ export function promptContext(
   const payload = value as PromptPayload;
   const workspace = workspaceForPayload(payload, env);
   if (!workspace) return "";
+  if (isPeerWakeNotice(payload.prompt)) return PEER_WAKE_GUIDANCE;
   const inRepo = Boolean(gitRepositoryOf(payload.cwd, exists));
   if (!recall) return legacyLines(workspace, configPath, inRepo).join("\n");
 
@@ -103,7 +107,9 @@ export async function recallContext(value: unknown, deps: RecallDeps): Promise<s
   if (!value || typeof value !== "object" || Array.isArray(value)) return "";
   const env = deps.env ?? process.env;
   const payload = value as PromptPayload;
-  if (!recallEnabled(env)) return promptContext(payload, env, deps.configPath, deps.exists);
+  if (!recallEnabled(env) || isPeerWakeNotice(payload.prompt)) {
+    return promptContext(payload, env, deps.configPath, deps.exists);
+  }
   const workspace = workspaceForPayload(payload, env);
   if (!workspace) return "";
   const raw = typeof payload.prompt === "string" ? payload.prompt : "";

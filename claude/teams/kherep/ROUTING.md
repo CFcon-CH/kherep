@@ -100,6 +100,8 @@ The operator alone approves deployment, publication, deletion, permission change
 
 Messages are line-oriented: the first line names the kind, one field per line in the fixed order, no empty values. Deadlines read `<YYYY-MM-DD HH:MM> <zone>` in the operator's time zone. The lead sends `PACKAGE:` (one new intercom thread per package), `PACKAGE-CLOSED: <id> accepted | rejected <which ACCEPT line failed>` and `ANSWER: <id> ...`. A team lead sends `REPORT:`, `--reply-to` in the package thread and stays in it (if the Control Plane reports a held or limited exchange, it stops and tells the operator; a new thread does not release it), and `QUESTION: <id> ...` with one decision and its options named. A former lead sends `HANDOVER:` to the new lead.
 
+The lead should propose `/compact` at milestones. Use a fresh, operator-authorized Claude session for each new package.
+
 ```text
 PACKAGE: <id> <title>
 OWNER: <node>/<session>
@@ -123,7 +125,9 @@ HANDOVER: <n> open
 PACKAGE-LINE: <id> | <owner> | <state> | <deadline> | thread <messageId>
 ```
 
-Escalation: the owner reports `STATE: at-risk` with a new NEXT as soon as it knows a deadline cannot be met, before the deadline passes. A DEADLINE that passes without a `done`, `failed` or `declined` REPORT is closed as rejected or re-issued by the lead and named to the operator; there is no silent extension. A failing required check is reported in the turn it is learned, as `blocked` or `in-progress` with the check in EVIDENCE, and three red REPORTs on one package go to the operator through the lead. The lead reports to the operator in its own chat: a table of id, owner, state and deadline, with the deciding evidence for every package that does not fit its ACCEPT line.
+Send a REPORT only on a state change or when a deadline is due, including a NEXT deadline. Never send an `in-progress` REPORT. Received `in-progress` REPORTs remain valid on the shared wire. Name a failing required check in EVIDENCE of the applicable REPORT.
+
+Escalation: the owner reports `STATE: at-risk` with a new NEXT as soon as it knows a deadline cannot be met, before the deadline passes. A DEADLINE that passes without a `done`, `failed` or `declined` REPORT is closed as rejected or re-issued by the lead and named to the operator; there is no silent extension. Three red REPORTs on one package go to the operator through the lead. The lead reports to the operator in its own chat: a table of id, owner, state and deadline, with the deciding evidence for every package that does not fit its ACCEPT line.
 
 Every message carries new information. A message that only acknowledges ("received", "ok") is never sent: the `delivered` receipt is the acknowledgement, and the loop brake holds such a message. Open packages travel in the HANDOVER and work evidence stays in issues and pull requests; there is no separate ledger. Inside its session each team lead delegates as Dispatch says (designer, `kherep-builder`, independent reviewer, `claude-obs`) and accepts on measured outcome; the lead acts as a team lead for the packages it keeps.
 
