@@ -47,6 +47,15 @@ test("backend=local with one local ranking line is accepted and shown as backend
   assert.equal(f.traces[0], LOCAL_RANK);
 });
 
+for (const fallback of ["bench-slow", "bench-unavailable", "memory"]) {
+  test("the Codex parser retains the local trace for " + fallback, async (t) => {
+    const trace = LOCAL_RANK.replace("device=dml\tfallback=none", `device=cpu\tfallback=${fallback}`);
+    const f = harness(t, "local", { exit: 0, stdout: HIT, stderr: trace + "\n" + LOCAL });
+    assert.equal((await f.fetch())?.status, "hit");
+    assert.equal(f.traces[0], trace);
+  });
+}
+
 test("backend=local without a ranking line (empty pool or failure) is still read by its summary", async (t) => {
   const f = harness(t, "local", { exit: 2, stdout: '{"status":"unavailable"}', stderr: "semantic-trace\tbackend=local\tstatus=unavailable" });
   assert.deepEqual(await f.fetch(), { status: "unavailable", text: "KB RECALL unavailable: search could not run" });

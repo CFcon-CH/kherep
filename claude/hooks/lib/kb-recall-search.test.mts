@@ -44,6 +44,17 @@ test("issue #1028: a local trace labels the block backend=local, and the broker 
   assert.equal(gpu.outcome === "unavailable" && gpu.reason, "semantic search did not run: local backend needs a GPU within the recall budget");
 });
 
+test("the Claude parser retains the input trace for local fallback reasons", async () => {
+  for (const fallback of ["bench-slow", "bench-unavailable", "memory"]) {
+    const trace = "semantic-trace\tbackend=local\tmodel=bge-reranker-v2-m3\tmodel_sha256=f009aa6c6cf2\tengine=ort-1.31.1"
+      + `\tdevice=cpu\tfallback=${fallback}\tworker=reused\tcandidates=4\tpool_ms=3\tload_ms=0\tmodel_ms=800`;
+    const result = await search({ stdout: HIT_STDOUT([hitLine("101", "Hook order")]), stderr: trace + "\n", exit: 0 });
+    assert.equal(result.outcome, "hits");
+    assert.equal(result.backend, "local");
+    assert.equal(result.trace, trace);
+  }
+});
+
 test("verified empty needs exit 1 and status no match; without a trace the backend is twg", async () => {
   assert.deepEqual(await search({ stdout: EMPTY_STDOUT, exit: 1 }), { outcome: "empty", backend: "twg", trace: null });
 });
