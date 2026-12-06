@@ -6,6 +6,7 @@ import test from "node:test";
 import { makeEnvelope, parseEnvelope } from "../protocol.mts";
 import { NodeClient } from "./client.mts";
 import { codexFiles } from "./codex-process.mts";
+import { recordCodexSession } from "./codex-sessions.mts";
 import { getOutbox, writeDirectory, writeLocalSessions } from "./exchange.mts";
 import { generateIdentity } from "./identity.mts";
 import { runMsg } from "./msg-cli.mts";
@@ -16,7 +17,7 @@ import { applyQueryResult, queueControlRequest } from "./task-control-store.mts"
 import { DISPATCHED_MEANING } from "./task-detail.mts";
 import { pollTasks, recordRequestResult, TASKS_ACTIVE } from "./task-exchange.mts";
 import { startArgs, T0, TASK, taskId, taskNode } from "./task-fixture.mts";
-import { readRequest, readTask, writeRequest, writeTask } from "./task-records.mts";
+import { readReport, readRequest, readTask, reportIds, requestIds, writeRequest, writeTask } from "./task-records.mts";
 
 const PEER = "00000000-0000-4000-8000-0000000000bb";
 const SESSION = "5e55b0000000-0000-4000-8000-000000000000";
@@ -58,6 +59,61 @@ test("task done from the task's session becomes one task.report done with the su
   assert.deepEqual(frames, [{ type: "task.report", body: { taskId: TASK, state: "done", sessionId: SESSION, summary: "fixed" } }]);
   pollTasks(client, node.paths, loadPolicy(node.paths.policy), new Set(), send);
   assert.equal(frames.length, 1, "sent once");
+});
+
+test("task completion preserves one safe queued report across a failed send and delivers it once", async (t) => {
+  const node = taskNode(t);
+  const { sessionId } = await startTask(startArgs(TASK, { prompt: "synthetic private task text" }), node.deps());
+  assert.ok(sessionId);
+  node.reports();
+  assert.equal(task(node, ["done", TASK, "--summary", "verified"], { CLAUDE_CODE_SESSION_ID: sessionId }).code, 0);
+  const [id] = reportIds(node.paths);
+  assert.ok(id);
+  const expected = { taskId: TASK, state: "done", sessionId, summary: "verified" };
+  assert.deepEqual(readReport(node.paths, id), expected);
+  const corrupt = taskId(89);
+  fs.writeFileSync(path.join(node.paths.taskReports, corrupt + ".json"), "{");
+
+  const { client, frames, send } = await authedClient(node.paths);
+  const policy = loadPolicy(node.paths.policy);
+  const abandoned: string[] = [];
+  pollTasks(client, node.paths, policy, new Set(), frame => { abandoned.push(frame); return false; });
+  assert.equal(abandoned.length, 1);
+  assert.deepEqual(reportIds(node.paths), [id]);
+  assert.deepEqual(readReport(node.paths, id), expected);
+  assert.equal(readTask(node.paths, TASK)?.state, "done");
+
+  pollTasks(client, node.paths, policy, new Set(), send);
+  pollTasks(client, node.paths, policy, new Set(), send);
+  assert.deepEqual(frames, [{ type: "task.report", body: expected }]);
+  assert.deepEqual(reportIds(node.paths), []);
+});
+
+test("task new uses only the fresh exact Codex sender record when --from is explicit", (t) => {
+  const node = taskNode(t, { delegate: { request: true } });
+  const sender = taskId(91), wrong = taskId(92);
+  const run = (from: string, env: NodeJS.ProcessEnv = {}) => {
+    const out: string[] = [], err: string[] = [];
+    const argv = ["new", "--from", from, "--title", "synthetic", "--directive", "Synthetic owner directive",
+      "--runtime", "codex", "--node", PEER, "--", "synthetic work"];
+    const code = runTaskArgs(parseTaskArgs(argv), { paths: node.paths, env, now: () => T0, processTable: () => new Map(),
+      out: line => out.push(line), err: line => err.push(line) });
+    return { code, out, err };
+  };
+  assert.match(run("codex-unknown").err[0], /full recorded Codex session id/);
+  assert.match(run(sender).err[0], /complete recent Codex hook record/);
+  recordCodexSession(node.paths, sender, node.workspace, T0 - 48 * 60 * 60_000);
+  assert.match(run(sender).err[0], /complete recent Codex hook record/);
+  recordCodexSession(node.paths, sender, node.workspace, T0);
+  assert.match(run(sender, { CODEX_THREAD_ID: wrong }).err[0], /conflicts with the current runtime session/);
+  assert.deepEqual(requestIds(node.paths), []);
+  const accepted = run(sender);
+  assert.equal(accepted.code, 0);
+  assert.deepEqual(accepted.err, []);
+  const [id] = accepted.out;
+  assert.deepEqual(requestIds(node.paths), [id]);
+  const queued = readRequest(node.paths, id);
+  assert.deepEqual([queued?.requestedBy, queued?.requirements, queued?.state], [sender, { runtime: "codex", node: PEER }, "pending"]);
 });
 
 test("msg send from a task session carries the task id automatically", async (t) => {

@@ -14,21 +14,21 @@ import { nodePaths, type NodePaths } from "./config.mts";
 const HOUR = 60 * 60_000;
 const NOW = Date.parse("2026-10-08T12:00:00.000Z");
 
-function seeded(t: TestContext): NodePaths {
+function seeded(t: TestContext, rows?: Partial<AttributionRecord>[]): NodePaths {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-attribution-cli-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const paths = nodePaths(root);
   const base: AttributionRecord = { v: 1, ts: "", kind: "push", sessionId: "synthetic-claude-1", runtime: "claude",
     sessionSource: "CLAUDE_CODE_SESSION_ID", repo: "example/repo", toplevel: "/synthetic/repo", branch: "feat/a",
     remoteRef: "refs/heads/feat/a", sha: "a".repeat(40), pr: null };
-  const rows: Partial<AttributionRecord>[] = [
+  const defaultRows: Partial<AttributionRecord>[] = [
     { ts: new Date(NOW - 30 * HOUR).toISOString() },
     { ts: new Date(NOW - 2 * HOUR).toISOString(), kind: "pr-create", remoteRef: null, pr: 7, prSource: "stdout" },
     { ts: new Date(NOW - HOUR).toISOString(), branch: "feat/b", remoteRef: "refs/heads/feat/b", sha: "b".repeat(40),
       repo: "example/other",
       sessionId: "synthetic-codex-1", runtime: "codex", sessionSource: "marker" },
   ];
-  for (const row of rows) appendAttribution(paths, { ...base, ...row }, NOW);
+  for (const row of rows ?? defaultRows) appendAttribution(paths, { ...base, ...row }, NOW);
   return paths;
 }
 
@@ -71,6 +71,23 @@ test("the text form prints one line per record with session, runtime, repo, bran
   const lines = run(seeded(t), ["--branch", "feat/a"]).out.trim().split("\n");
   assert.equal(lines.length, 2);
   assert.match(lines[1]!, /pr-create.*example\/repo.*feat\/a.*aaaaaaa.*#7.*claude.*synthetic-claude-1/);
+});
+
+test("the text form prints a dash in each missing repo, branch or sha column", (t) => {
+  const paths = seeded(t, [
+    { ts: new Date(NOW - 3 * HOUR).toISOString(), repo: null },
+    { ts: new Date(NOW - 2 * HOUR).toISOString(), branch: null },
+    { ts: new Date(NOW - HOUR).toISOString(), sha: null },
+  ]);
+  assert.deepEqual(run(paths, []), {
+    code: 0,
+    out: [
+      "2026-10-08T09:00:00.000Z push - feat/a aaaaaaa - claude:synthetic-claude-1 (CLAUDE_CODE_SESSION_ID)",
+      "2026-10-08T10:00:00.000Z push example/repo - aaaaaaa - claude:synthetic-claude-1 (CLAUDE_CODE_SESSION_ID)",
+      "2026-10-08T11:00:00.000Z push example/repo feat/a - - claude:synthetic-claude-1 (CLAUDE_CODE_SESSION_ID)",
+    ].join("\n") + "\n",
+    err: "",
+  });
 });
 
 test("an empty log prints nothing in text form and [] in JSON", (t) => {
