@@ -58,9 +58,9 @@ export function armSnapshotProbe(instance: Registry, phase: SnapshotPause): void
   probes.set(instance, { phase, entered: false, released: false, observations: [], activities: [], prepareCalls: 0 });
 }
 
-export function readSnapshotProbe(instance: Registry): { entered: boolean; observations: Observation[]; activities: string[]; prepareCalls: number } {
+export function readSnapshotProbe(instance: Registry): { entered: boolean; waiting: boolean; observations: Observation[]; activities: string[]; prepareCalls: number } {
   const probe = probes.get(instance);
-  return { entered: probe?.entered === true, observations: [...probe?.observations ?? []], activities: [...probe?.activities ?? []], prepareCalls: probe?.prepareCalls ?? 0 };
+  return { entered: probe?.entered === true, waiting: probe?.release !== undefined && !probe.released, observations: [...probe?.observations ?? []], activities: [...probe?.activities ?? []], prepareCalls: probe?.prepareCalls ?? 0 };
 }
 
 export function releaseSnapshotProbe(instance: Registry): void {

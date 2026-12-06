@@ -157,3 +157,42 @@ test("a stale gate is reclaimed one level deeper and the gate chain stops at its
   fs.writeFileSync(gate + GATE_SUFFIX, record({ pid: process.pid }));
   assert.equal(withBusyHintLock(lock, () => 1), "busy", "no reclaim beyond the gate depth");
 });
+
+test("a replacement introduced after stale inspection keeps its owner record", (t) => {
+  const { directory, lock } = fixture(t);
+  emptyAt(lock, NOW - EMPTY_LOCK_STALE_MS - 5_000);
+  const replacement = record({ pid: process.pid, startedAt: STARTED_AT });
+  let reads = 0;
+  let entered = false;
+  const result = withBusyHintLock(lock, () => { entered = true; }, {
+    clock: () => {
+      if (++reads === 2) fs.writeFileSync(lock, replacement);
+      return NOW;
+    },
+  });
+  assert.equal(reads, 2);
+  assert.equal(result, "busy");
+  assert.equal(entered, false);
+  assert.equal(fs.readFileSync(lock, "utf8"), replacement);
+  assert.deepEqual(fs.readdirSync(directory), [path.basename(lock)]);
+});
+
+test("a stale lock released before the second read lets the contender become owner once", (t) => {
+  const { directory, lock } = fixture(t);
+  emptyAt(lock, NOW - EMPTY_LOCK_STALE_MS - 5_000);
+  let reads = 0;
+  let entered = 0;
+  const result = withBusyHintLock(lock, () => {
+    entered++;
+    const owner = JSON.parse(fs.readFileSync(lock, "utf8"));
+    assert.equal(owner.pid, process.pid);
+    return owner.token;
+  }, { clock: () => {
+    if (++reads === 1) fs.unlinkSync(lock);
+    return NOW;
+  } });
+  assert.equal(reads, 1);
+  assert.equal(entered, 1);
+  assert.match(result, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(fs.readdirSync(directory), []);
+});

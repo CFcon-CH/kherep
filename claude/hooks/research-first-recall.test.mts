@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { wakeText } from "../../modules/control-plane/node/wake-hook.mts";
 import { EMPTY_STDOUT, HIT_STDOUT, hitLine, sandbox, SESSION, TRACE } from "./kb-recall.fixture.mts";
 import { recallContext } from "./research-first.mts";
 
@@ -121,4 +122,41 @@ test("kill switch: today's instruction, no search; out of scope: nothing", () =>
     { KB_RECALL_FAKE_SCRIPT: box.script({}) });
   assert.equal(outside.stdout, "");
   assert.equal(box.starts().length, before);
+});
+
+test("a bare Claude resume wake adds local guidance without recall", () => {
+  const notice = wakeText(2);
+  const before = box.log().length;
+  for (const text of [notice, `<system-reminder>\n${notice}\n</system-reminder>`]) {
+    for (const mode of ["on", "off"]) {
+      const result = prompt(text, { stdout: EMPTY_STDOUT, exit: 1 }, { KHEREP_RECALL: mode });
+      assert.match(result.context, /^Inspect the delivered work locally\./);
+      assert.match(result.context, /operator-authorized, privacy-eligible scope/);
+      assert.match(result.context, /Keep private or unverified inputs local\./);
+      assert.ok(result.context.length <= 200);
+      assert.doesNotMatch(result.context, /KB RECALL|atl-confluence|--query/);
+      assert.equal(result.spawns, 0);
+    }
+  }
+  assert.equal(box.log().length, before);
+});
+
+test("the Claude resume wake does not hide user text or bypass prompt privacy", async () => {
+  const notice = wakeText(2);
+  const queries: string[] = [];
+  const deps = { env: box.env(), configPath: box.config, home: box.home, release() {},
+    search: async ({ query }: { query: string }) => {
+      queries.push(query);
+      return { outcome: "empty", backend: "twg", trace: null } as const;
+    } };
+  for (const text of [`${notice}\n${PROMPT}`, `[ci] ${PROMPT}`, `<hook_prompt>${PROMPT}</hook_prompt>`,
+    `${notice} ${PROMPT}`]) {
+    const result = await recallContext({ session_id: SESSION, cwd: box.cwd, prompt: text }, deps);
+    assert.match(result, /^KB RECALL: no matching page/);
+  }
+  assert.deepEqual(queries, [PROMPT, `[ci] ${PROMPT}`, `<hook_prompt>${PROMPT}</hook_prompt>`, `${notice} ${PROMPT}`]);
+  const privateResult = await recallContext({ session_id: SESSION, cwd: box.cwd,
+    prompt: `${notice}\nPlease check ${MARKER} handling for the Example Corp host.` }, deps);
+  assert.match(privateResult, /^KB RECALL skipped: privacy/);
+  assert.equal(queries.length, 4);
 });

@@ -1,7 +1,8 @@
+import assert from "node:assert/strict";
 import { runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
 
-import { makeEnvelope, type ClaudeSlotSelection } from "../../protocol.mts";
+import { makeEnvelope, parseEnvelope, type ClaudeSlotSelection } from "../../protocol.mts";
 import { digestMcpArguments, REMOTE_MCP_CAPABILITY, type CodexActivityRegistration } from "../../protocol-mcp.mts";
 import { authenticate, enroll, FACTS, newKey, registry, session, until, type TestSocket } from "./helpers.mts";
 import { armSnapshotProbe, readSnapshotProbe, releaseSnapshotProbe, type SnapshotPause } from "./session-snapshot-order-fixture.mts";
@@ -206,6 +207,64 @@ it("drops queued activity when its enrolled socket is replaced", async () => {
     const result = (await until(replacement, "mcp.intent.receipt", { requestId: admitted.intent.requestId })).at(-1)!.body;
     expect(result).toMatchObject({ ok: true });
     expect((await probe.read()).activities).toEqual([admitted.intent.requestId]);
+  } finally {
+    await probe.release();
+    if (original.ws.readyState < 2) original.ws.close();
+    if (replacement && replacement.ws.readyState < 2) replacement.ws.close();
+  }
+});
+
+it("completes a replacement socket selection while the superseded prepare is still waiting", async () => {
+  const key = await newKey();
+  const nodeId = await enroll(key, "synthetic-slot-reconnect");
+  const original = await authenticate(nodeId, key);
+  let replacement: TestSocket | undefined;
+  const before = await currentRevision();
+  const obsolete = selection();
+  let obsoleteReceipt = false;
+  original.ws.addEventListener("message", event => {
+    const frame = parseEnvelope(event.data as string);
+    if (frame.ok && frame.envelope.type === "event"
+      && (frame.envelope.body as { requestId?: string }).requestId === obsolete.requestId) obsoleteReceipt = true;
+  });
+  const register = async (socket: TestSocket) => {
+    socket.send(makeEnvelope("register", { facts: { ...FACTS, os: "win32" },
+      runtimes: [{ name: "claude", kind: "cli" }], capabilities: ["messaging.v1"] }, 1, 0));
+    socket.send(makeEnvelope("directory.get", {}, 2, 0));
+    await until(socket, "directory", {});
+  };
+  try {
+    await register(original);
+    await probe.arm("prepare");
+    original.send(makeEnvelope("sessions.snapshot", {
+      sessions: [actorRow(obsolete)], identitySnapshot: identitySnapshot(41), slotSelection: obsolete,
+    }, 3, 0));
+    expect(await observed(async () => (await probe.read()).waiting)).toBe(true);
+
+    replacement = await authenticate(nodeId, key);
+    await register(replacement);
+    expect((await probe.read()).waiting).toBe(true);
+    const next = selection();
+    const receipt = until(replacement, "event", { kind: "slot-selection", requestId: next.requestId });
+    void receipt.catch(() => {});
+    let receivedWhileWaiting = false;
+    void receipt.then(() => { receivedWhileWaiting = true; }, () => {});
+    replacement.send(makeEnvelope("sessions.snapshot", {
+      sessions: [actorRow(next)], identitySnapshot: identitySnapshot(42), slotSelection: next,
+    }, 3, 0));
+    const finishedBeforeRelease = await observed(async () => receivedWhileWaiting, 1250);
+    expect((await probe.read()).waiting).toBe(true);
+    await probe.release();
+    expect((await receipt).at(-1)!.body).toMatchObject({ outcome: "assigned", revision: before + 1 });
+    expect(await observed(async () => !(await probe.read()).waiting)).toBe(true);
+    expect((await probe.read()).observations).toEqual([{ generation: 42, accepted: true }]);
+    const slot = (await registry().listIntercomSlots()).find(item => item.slot === role)!;
+    expect(slot.revision).toBe(before + 1);
+    expect(slot.occupant?.sessionId).toBe(next.sessionId);
+    const rows = (await registry().listSessions()).filter(row => row.nodeId === nodeId);
+    expect(rows.map(row => row.sessionId)).toEqual([next.sessionId]);
+    expect(obsoleteReceipt).toBe(false);
+    assert.equal(finishedBeforeRelease, true, "replacement receipt waited for the superseded prepare");
   } finally {
     await probe.release();
     if (original.ws.readyState < 2) original.ws.close();

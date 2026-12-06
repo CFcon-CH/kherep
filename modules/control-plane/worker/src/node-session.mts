@@ -87,7 +87,7 @@ export class NodeSession extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private sessionWrites = Promise.resolve();
+  private sessionWriteTail?: { token: string; tail: Promise<void> };
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment | null;
@@ -527,14 +527,15 @@ export class NodeSession extends DurableObject<Env> {
     }
   }
 
-  // All Registry writes of this node's session population enter in frame
-  // order. Other protocol work can run while a Registry RPC is suspended.
+  // Session population writes stay in frame order for the current connection.
+  // A new connection must not wait for an RPC from the superseded one.
   private enqueueSessionWrite<T>(ws: WebSocket, token: string, write: () => Promise<T>): Promise<T | undefined> {
-    const queued = this.sessionWrites.then(() => {
-      if (this.authedSocket() !== ws || (ws.deserializeAttachment() as Attachment | null)?.connectionToken !== token) return;
-      return write();
-    });
-    this.sessionWrites = queued.then(() => {}, () => {});
+    const current = () => this.authedSocket() === ws
+      && (ws.deserializeAttachment() as Attachment | null)?.connectionToken === token;
+    if (!current()) return Promise.resolve(undefined);
+    const tail = this.sessionWriteTail?.token === token ? this.sessionWriteTail.tail : Promise.resolve();
+    const queued = tail.then(() => current() ? write() : undefined);
+    this.sessionWriteTail = { token, tail: queued.then(() => {}, () => {}) };
     return queued;
   }
 
