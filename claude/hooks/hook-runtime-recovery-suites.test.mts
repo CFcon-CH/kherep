@@ -13,7 +13,13 @@ import { pathToFileURL } from "node:url";
 const LIB = path.join(import.meta.dirname, "lib");
 const RECOVERY = path.resolve(import.meta.dirname, "..", "kherep", "hook-runtime", "recovery");
 const MODULES = ["restore-write.mts", "workspace-scope.mts"];
-const SUITES = ["restore-write.test.mts", "restore-write-publish.test.mts", "restore-write-acl.test.mts", "workspace-scope.test.mts"];
+const SUITES = [
+  "restore-write.test.mts",
+  "restore-write-publish.test.mts",
+  "restore-write-acl.test.mts",
+  "restore-write-edges.test.mts",
+  "workspace-scope.test.mts",
+];
 const MARK = "recovery-suites redirected";
 
 // lib URL -> recovery URL (drive letters compared case-insensitively on Windows); the number of distinct

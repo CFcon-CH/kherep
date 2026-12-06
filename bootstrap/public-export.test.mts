@@ -106,12 +106,12 @@ test("refuses a non-empty output directory and a revision without an exclude lis
   assert.throws(() => exportRevision(bare, "HEAD", path.join(busy, "sub")));
 });
 
-function tarHeader(name: string, content = ""): Buffer {
+function tarHeader(name: string, content = "", type = "0"): Buffer {
   const header = Buffer.alloc(512);
   header.write(name, 0, "utf8");
   header.write("0000644\0", 100);
   header.write(`${content.length.toString(8).padStart(11, "0")}\0`, 124);
-  header.write("0", 156);
+  header.write(type, 156);
   header.write("ustar\0", 257);
   const body = Buffer.alloc(Math.ceil(content.length / 512) * 512);
   body.write(content);
@@ -126,6 +126,33 @@ test("the tar reader returns regular entries and rejects names that escape on an
   for (const name of ["..\\evil", "a\\..\\..\\x", "C:/x", "a:stream", "/abs", "a/../../x"]) {
     assert.throws(() => readTar(Buffer.concat([tarHeader(name), end])), /Unsafe path/, name);
   }
+});
+
+test("a PAX path applies to the next entry and then resets", () => {
+  const entries = readTar(Buffer.concat([
+    tarHeader("pax-header", "26 path=docs/long-name.md\n19 comment=fixture\n", "x"),
+    tarHeader("short.md", "first"),
+    tarHeader("docs/plain.md", "second"),
+    Buffer.alloc(1024),
+  ]));
+  assert.deepEqual(entries, [
+    { path: "docs/long-name.md", type: "file", mode: 0o644, data: Buffer.from("first") },
+    { path: "docs/plain.md", type: "file", mode: 0o644, data: Buffer.from("second") },
+  ]);
+});
+
+test("the tar reader reports an unsupported entry type as other", () => {
+  const entries = readTar(Buffer.concat([tarHeader("docs/fixture", "", "6"), Buffer.alloc(1024)]));
+  assert.deepEqual(entries, [{ path: "docs/fixture", type: "other", mode: 0o644, data: Buffer.alloc(0) }]);
+});
+
+test("the tar reader refuses an invalid numeric field and a truncated entry", () => {
+  const invalid = tarHeader("docs/invalid.md", "fixture");
+  invalid.write("8", 124);
+  assert.throws(() => readTar(invalid), /Invalid tar header number/);
+
+  const truncated = tarHeader("docs/truncated.md", "fixture").subarray(0, 514);
+  assert.throws(() => readTar(truncated), /Truncated tar entry/);
 });
 
 test("a regular file named like a single-name entry is exported", (t) => {
