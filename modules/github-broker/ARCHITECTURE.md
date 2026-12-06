@@ -4,6 +4,7 @@
 flowchart LR
   claude[Constant Claude CLI] --> contract[Bounded stdin contract]
   codex[Constant Codex CLI] --> contract
+  qwen[Constant Qwen CLI] --> contract
   contract --> policy[Canonical default-off runtime policy]
   policy -->|identity| commit[Bot name and noreply email, no key or network]
   policy --> mode{Operation}
@@ -127,7 +128,7 @@ as the same OS account. Update author fields describe the original author, so
 update attribution reports only the authenticated installation context.
 
 One shared `lib/github-broker-projection.mts` validates the complete flat import
-closure of the two broker CLIs and the two credential helpers before any copy. Bootstrap consumes its source list through the existing
+closure of the three broker CLIs and the three credential helpers before any copy. Bootstrap consumes its source list through the existing
 transaction and drift checker; Codex uses its copy helper through
 `InstallTransaction`. Both project the same directory to
 `<workspace>/tools/github-broker/`, with entrypoints last. Neither adapter creates

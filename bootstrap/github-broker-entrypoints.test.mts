@@ -10,12 +10,14 @@ const repo = fs.realpathSync(path.resolve(import.meta.dirname, '..'));
 const targets = [
   { name: 'Claude broker', file: 'modules/github-broker/github-claude.mts', exported: 'run' },
   { name: 'Codex broker', file: 'modules/github-broker/github-codex.mts', exported: 'run' },
+  { name: 'Qwen broker', file: 'modules/github-broker/github-qwen.mts', exported: 'run' },
   { name: 'projection', file: 'lib/github-broker-projection.mts', exported: 'githubBrokerFiles' },
 ];
 const closure = [
   'attribution.mts', 'auth.mts', 'branch-delete.mts', 'broker.mts', 'cli.mts', 'commit-range.mts', 'config.mts', 'contract.mts', 'credential.mts', 'git-push.mts', 'issues.mts',
   'key-access.mts', 'merge.mts', 'operations.mts', 'pulls.mts', 'ready.mts', 'receipt.mts', 'runs.mts', 'transport.mts', 'windows-access.mts',
   'github-claude-credential.mts', 'github-claude.mts', 'github-codex-credential.mts', 'github-codex.mts',
+  'github-qwen-credential.mts', 'github-qwen.mts',
 ];
 
 function fixture(t: TestContext) {
