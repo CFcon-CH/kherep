@@ -11,10 +11,10 @@ import { toBashPath } from './render-profile-paths.mts';
 const repo=path.resolve(import.meta.dirname,'..');
 test('shared exact projection imports both staged CLIs, idempotence and rollback',async(t)=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'github-broker-projection-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  const files=githubBrokerFiles(repo);assert.ok(files.includes('github-claude.mts'));assert.ok(files.includes('github-codex.mts'));assert.ok(files.includes('key-access.mts'));assert.equal(files.some(f=>f.includes('.test.')),false);
+  const files=githubBrokerFiles(repo);assert.ok(files.includes('github-claude.mts'));assert.ok(files.includes('github-codex.mts'));assert.ok(files.includes('github-qwen.mts'));assert.ok(files.includes('key-access.mts'));assert.equal(files.some(f=>f.includes('.test.')),false);
   const workspace=path.join(root,'workspace'), tx=new InstallTransaction(workspace,path.join(root,'backup'));
   const targets=copyGithubBroker(repo,workspace,tx);assert.equal(targets.length,files.length);
-  for(const runtime of ['claude','codex']) {
+  for(const runtime of ['claude','codex','qwen']) {
     const staged=await import(pathToFileURL(path.join(workspace,'tools','github-broker',`github-${runtime}.mts`)).href);
     assert.equal(typeof staged.run,'function');
   }
@@ -45,7 +45,7 @@ test('actual bootstrap transaction projects the closure and rolls back an interr
   const first=install();assert.equal(first.status,0,first.stdout+first.stderr);
   const directory=path.join(workspace,'tools','github-broker');
   for(const file of githubBrokerFiles(repo)) assert.deepEqual(fs.readFileSync(path.join(directory,file)),fs.readFileSync(path.join(repo,'modules','github-broker',file)));
-  for(const runtime of ['claude','codex']) assert.equal(typeof(await import(pathToFileURL(path.join(directory,`github-${runtime}.mts`)).href)).run,'function');
+  for(const runtime of ['claude','codex','qwen']) assert.equal(typeof(await import(pathToFileURL(path.join(directory,`github-${runtime}.mts`)).href)).run,'function');
   assert.equal(fs.existsSync(path.join(home,'.kherep','github-broker')),false);
   const target=path.join(directory,'github-claude.mts');fs.writeFileSync(target,'prior synthetic entrypoint');
   const failed=install({KHEREP_BOOTSTRAP_TEST_FAIL_AFTER_LABEL:'project/tools/github-broker/github-claude.mts'});
