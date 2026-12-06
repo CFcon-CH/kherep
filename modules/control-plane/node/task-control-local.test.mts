@@ -6,7 +6,7 @@ import type { TaskControlExecuteBody } from "../protocol-task-control.mts";
 import { codexFiles } from "./codex-process.mts";
 import { ensureDeliveryRegistrations, pendingRegistrations, recordRegistrationReceipt } from "./task-control-store.mts";
 import { setDeliveryTask, storeMessage } from "./inbox.mts";
-import { executeTaskControl, runVersionOf } from "./task-control-local.mts";
+import { executeTaskControl, runVersionOf, type TaskControlContext } from "./task-control-local.mts";
 import { taskNode, TASK, T0 } from "./task-fixture.mts";
 import { watchTasks } from "./task-watch.mts";
 import { readTask, writeTask, type TaskRecord } from "./task-records.mts";
@@ -70,6 +70,43 @@ test("missing Codex start identity is identity_unknown, and so is a Claude stop 
   const unmeasured = await executeTaskControl(stop, { nodeId: TARGET, paths: node.paths, runner: node.deps(), now: () => T0 });
   assert.deepEqual([unmeasured.state, unmeasured.errorCode, unmeasured.stopConfirmed], ["failed", "identity_unknown", false]);
   assert.equal(node.calls.some((call) => call.args[0] === "stop"), false);
+});
+
+test("confirmed owner stop ends the exact synthetic Codex run and its captured child", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"], ownTaskControl: true });
+  const task = writeTask(node.paths, record(node), T0);
+  const root = task.pid!, child = root + 1;
+  const tree = [{ pid: root, start: task.pidStart! }, { pid: child, start: "child-start" }];
+  const remaining = new Map(tree.map(({ pid, start }) => [pid, start]));
+  const signals: Array<[number, NodeJS.Signals, string | undefined]> = [];
+  const version = runVersionOf(task);
+  assert.ok(version);
+  const context: TaskControlContext = { nodeId: TARGET, paths: node.paths, now: () => T0, runner: { ...node.deps(), codex: {
+    processStart: (pid: number) => remaining.get(pid) ?? null,
+    processTree: (pid: number) => { assert.equal(pid, root); return tree; },
+    signal: (pid, signal, scope) => {
+      const recorded = readTask(node.paths, TASK);
+      assert.equal(recorded?.taskControlRecoveryRunVersion, version);
+      assert.equal(recorded?.codexStopIntent, "stopped by task owner");
+      signals.push([pid, signal, scope]);
+      remaining.delete(pid);
+    },
+    graceMs: 1,
+  } } };
+  const status = await executeTaskControl(operation("status"), context);
+  assert.deepEqual([status.processState, status.runVersion, status.stopConfirmed], ["running", version, false]);
+  const stop = operation("stop", status.runVersion);
+  const result = await executeTaskControl(stop, context);
+  assert.deepEqual([result.operationId, result.state, result.taskState, result.processState, result.stopConfirmed, result.runVersion],
+    [stop.operationId, "succeeded", "stopped", "closed", true, version]);
+  assert.deepEqual(signals, [[root, "SIGTERM", "group"], [child, "SIGTERM", "process"]]);
+  assert.equal(remaining.size, 0);
+  assert.equal(readTask(node.paths, TASK)?.codexStopIntent, undefined);
+  assert.deepEqual(node.reports(), [{ taskId: TASK, state: "stopped", reason: "stopped by task owner" }]);
+  const after = await executeTaskControl(operation("status"), context);
+  assert.deepEqual([after.taskState, after.processState, after.runVersion, after.stopSupported], ["stopped", "closed", version, false]);
+  assert.equal(signals.length, 2);
+  assert.deepEqual(node.reports(), []);
 });
 
 test("remote stop rejects a stale run and exit-file shortcut without signalling", async (t) => {
