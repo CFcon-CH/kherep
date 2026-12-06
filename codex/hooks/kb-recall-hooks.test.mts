@@ -162,6 +162,30 @@ test("a later hook fixture sees the original default and named child-process exp
   assert.equal(spawnSync, nativeSpawnSync);
 });
 
+test("the pending-pipe override preserves a recall hit and skips the optional Windows write", t => {
+  const f = fixtures(t, true);
+  const preload = path.join(f.base, "synthetic-pipe-override.cjs");
+  const attempt = path.join(f.base, "unexpected-pipe-attempt");
+  fs.writeFileSync(preload, [
+    'require("node:net").createServer = () => {',
+    '  require("node:fs").writeFileSync(' + JSON.stringify(attempt) + ', "attempted");',
+    '  throw new Error("fixture forbids real pipe binds");',
+    '};',
+    'require("node:module").syncBuiltinESMExports();',
+    'const setting = process.platform === "win32" ? "node_pending_pipe_instances" : "NODE_PENDING_PIPE_INSTANCES";',
+    'process.env[setting] = "synthetic";',
+  ].join("\n"));
+  const payload = { hook_event_name: "UserPromptSubmit", session_id: SESSION, turn_id: TURN, cwd: f.cwd, prompt: PROMPT };
+  const result = f.run("research-first.mts", payload, [], {
+    NODE_OPTIONS: "--require " + JSON.stringify(preload.replaceAll("\\", "/")),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(JSON.parse(result.stdout).hookSpecificOutput.additionalContext.endsWith(BLOCK));
+  assert.equal(f.calls(), 1);
+  assert.equal(fs.existsSync(attempt), false, "the fixture must never reach the pipe API");
+  assert.equal(fs.existsSync(path.join(f.home, ".cache", "kherep-recall-rankings")), process.platform !== "win32");
+});
+
 test("withheld titles and unreadable evidence never create a cache entry", t => {
   for (const row of [{ title: "[private] A synthetic restricted title", evidence: "evidence-confirmed" },
     { title: TITLE, evidence: "evidence UNKNOWN - labels not readable" }]) {

@@ -219,6 +219,8 @@ export function rankingCache(home: string, scope: readonly string[], remainingMs
       }
     },
     async write(hint: RankingHint, now = Date.now()): Promise<void> {
+      // An inherited override can make Node abort on Windows pipe bind (nodejs/node#65057).
+      if (process.platform === "win32" && Object.hasOwn(process.env, "NODE_PENDING_PIPE_INSTANCES")) return;
       const entry: Entry = { key, ...hint };
       if (!valid(entry, key, now)) return;
       const temporary = file + "." + randomUUID();
