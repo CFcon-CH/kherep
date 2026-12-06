@@ -215,6 +215,7 @@ test("installs native Codex research hooks and every local dependency idempotent
     ["research-transcript.mts", "research-transcript.mts"],
     ["kb-recall.mts", "kb-recall.mts"],
     ["kb-recall-evidence.mts", "kb-recall-evidence.mts"],
+    ["kb-recall-cache.mts", "kb-recall-cache.mts"],
     ["kb-recall-dispatch.mts", "kb-recall-dispatch.mts"],
     ["privacy-boundary-policy.mts", "privacy-boundary-policy.mts"],
   ]);
@@ -222,6 +223,8 @@ test("installs native Codex research hooks and every local dependency idempotent
     assert.equal(fs.readFileSync(path.join(hookDir, target), "utf8"),
       fs.readFileSync(path.join(import.meta.dirname, "hooks", source), "utf8"), target);
   }
+  const receipt = JSON.parse(fs.readFileSync(path.join(codexHome, "orchestra", "parity-receipt.json"), "utf8"));
+  assert.equal(receipt.recall.rankingCache, 1);
   const config = fs.readFileSync(first.targets.config, "utf8");
   assert.match(renderedHookGroup(config, "UserPromptSubmit"), /codex-research-first\.mts/);
   assert.match(renderedHookGroup(config, "Stop"), /codex-research-stop\.mts/);

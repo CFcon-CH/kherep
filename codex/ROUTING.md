@@ -14,6 +14,8 @@ Use current code and configuration, executable behavior, live tool state and off
 
 Evidence first. The Maestro classifies every directive and researches a relevant one before answering. Use verified automatic Central Brain recall when delivered and inspect the sources before relying on them. Without recall evidence, use `node <workspace>/tools/atl-confluence.mts search --space <key> --query "<terms>"`, for the Central Brain when privacy permits. Query the code graph first for code work in a repository indexed by codebase-memory. A turn for which research is not relevant says so with `[research: none - <reason>]`. Codex projects `research-first` on `UserPromptSubmit` and `research-stop` on `Stop`. The Stop hook checks the current local rollout for structured lookup calls or a matching typed, same-turn recall result with its emission digest. It returns one continuation only when `stop_hook_active` is exactly false. A recorded call proves an attempt, not a successful lookup or a sound conclusion. Missing, unreadable, private-runtime or unrecognized rollout input is undecidable and fails open; arbitrary code changes hidden inside shell programs may also be outside the local classifier. Installed source proves configuration only, and live Desktop enforcement stays UNKNOWN until measured on the target.
 
+A peer wake points to work in the inbox. Classify the delivered task under Privacy and authority before any external lookup, and keep private or unresolved work local. The Stop hook has no turn-bound privacy evidence for CLI inbox deliveries after a wake, so it only enforces applicable code-graph checks on that path. Owner-verified automatic PACKAGE recall classifies the actual package before searching.
+
 ## Dispatch
 
 Product implementation, detailed investigations and analysis, builds, long functional suites and native platform tests belong to suitable subagents; the main chat does not execute them itself. Delegate nontrivial design to the managed Astra designer and product implementation to the managed SOL implementation builder, with bounded independent support and review. Short routing and evidence readbacks needed for coordination and acceptance remain in the root. Keep required privacy and authority checks. Select available models according to task complexity, configured cost limits and privacy boundaries. Never assume a particular provider, model identifier, host or tool is installed.
@@ -109,6 +111,8 @@ The operator alone approves deployment, publication, deletion, permission change
 
 Messages are line-oriented: the first line names the kind, one field per line in the fixed order, no empty values. Deadlines read `<YYYY-MM-DD HH:MM> <zone>` in the operator's time zone. The lead sends `PACKAGE:` (one new intercom thread per package), `PACKAGE-CLOSED: <id> accepted | rejected <which ACCEPT line failed>` and `ANSWER: <id> ...`. A team lead sends `REPORT:`, `--reply-to` in the package thread and stays in it (if the Control Plane reports a held or limited exchange, it stops and tells the operator; a new thread does not release it), and `QUESTION: <id> ...` with one decision and its options named. A former lead sends `HANDOVER:` to the new lead. Every send passes `--from <full session id>` where the SessionStart context names it.
 
+The lead should propose `/compact` at milestones and use a fresh, operator-authorized Codex session for each new package. Each package also has its own Intercom thread for replies and acceptance.
+
 ```text
 PACKAGE: <id> <title>
 OWNER: <node>/<session>
@@ -132,7 +136,9 @@ HANDOVER: <n> open
 PACKAGE-LINE: <id> | <owner> | <state> | <deadline> | thread <messageId>
 ```
 
-Escalation: the owner reports `STATE: at-risk` with a new NEXT as soon as it knows a deadline cannot be met, before the deadline passes. A DEADLINE that passes without a `done`, `failed` or `declined` REPORT is closed as rejected or re-issued by the lead and named to the operator; there is no silent extension. A failing required check is reported in the turn it is learned, as `blocked` or `in-progress` with the check in EVIDENCE, and three red REPORTs on one package go to the operator through the lead. The lead reports to the operator in its own thread: a table of id, owner, state and deadline, with the deciding evidence for every package that does not fit its ACCEPT line.
+Send a REPORT only on a state change or when a deadline is due. Never send an `in-progress` REPORT. `in-progress` remains valid in received REPORTs. Name a failing required check in EVIDENCE when it changes the state to `blocked`, `failed` or `at-risk`, or at the next due report. Three red REPORTs on one package go to the operator through the lead.
+
+Escalation: the owner reports `STATE: at-risk` with a new NEXT as soon as it knows a deadline cannot be met, before the deadline passes. A DEADLINE that passes without a `done`, `failed` or `declined` REPORT is closed as rejected or re-issued by the lead and named to the operator. The lead reports to the operator in its own thread with each package's id, owner, state and deadline, and the deciding evidence for any package that does not fit its ACCEPT line.
 
 Every message carries new information. A message that only acknowledges ("received", "ok") is never sent: the `delivered` receipt is the acknowledgement, and the loop brake holds such a message. Open packages travel in the HANDOVER and work evidence stays in issues and pull requests; there is no separate ledger. Inside its session each team lead keeps the root boundary of Dispatch (Astra designer, SOL builder, bounded Terra review, `codex-obs`) and accepts on measured outcome; the lead acts as a team lead for the packages it keeps.
 
@@ -152,9 +158,16 @@ Discover capabilities from the active runtime and current installed bindings. A 
 
 ## Session observations
 
-After a completed turn, the Maestro dispatches the observation agent for its own runtime. On this
-runtime that agent is `codex-obs`, projected from its own worker definition `codex/agents/codex-obs.md`
-through `codex/parity/capabilities.json`; on Claude it is `claude-obs`. Its installed agent TOML
+At turn end, the Codex Maestro omits the observation agent only when the turn merely repeated
+previously verified status and produced no new admissible measurement or observation. A fresh test
+counts even if its outcome is unchanged. Changed source or documentation and genuinely new worker
+findings keep the normal dispatch. Dispatch on uncertainty. Decide from the work that actually
+happened. The prompt hook supplies the rule before work starts and does not classify the turn from
+prompt text, tool count or transport markers. Give the normal response on a skipped turn without
+publication, an `OBS-RESULT` or an `OBS-ATTEMPT`.
+
+The Codex observation agent is `codex-obs`, projected from its own worker definition
+`codex/agents/codex-obs.md` through `codex/parity/capabilities.json`. Its installed agent TOML
 carries the effective model and `model_reasoning_effort` of the installed model selection, which
 the shipped observer default or the operator's own choice decided. The Codex dispatch guard checks
 a supplied `model` and `reasoning_effort` against the installed supported models and never compares

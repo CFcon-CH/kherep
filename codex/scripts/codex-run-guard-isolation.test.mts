@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import test, { type TestContext } from "node:test";
+import { parseTap } from "./codex-run-tap.mts";
+
+const guard = path.join(import.meta.dirname, "codex-run-guard.mts");
+const ACL_CACHE = "codex/hooks/kb-recall-cache.test.mts";
+const ACL_HOOKS = "codex/hooks/kb-recall-hooks.test.mts";
+const OTHER = "codex/ordinary.test.mts";
+const SKIP = { name: "synthetic conditional check", reason: "fixture skip reason" };
+
+// Observe real children and introduce faults only into their synthetic TAP receipts.
+const badExitWrapper = [
+  'const cp = require("node:child_process");',
+  'const result = cp.spawnSync(process.execPath, process.argv.slice(1), {stdio:"inherit"});',
+  'process.exitCode = result.status === 0 ? 17 : 19;',
+].join(" ");
+const driver = [
+  'import cp from "node:child_process";',
+  'import fs from "node:fs";',
+  'import { syncBuiltinESMExports } from "node:module";',
+  'const [guard, repo, tap, fault, host] = process.argv.slice(1);',
+  'const real = cp.spawn;',
+  'cp.spawn = function(file, args, options) {',
+  '  const paths = args.filter(arg => arg.endsWith(".test.mts"));',
+  '  const report = args.find(arg => arg.startsWith("--test-reporter-destination=") && !arg.endsWith("=stdout")).split("=").slice(1).join("=");',
+  '  fs.appendFileSync("children.jsonl", JSON.stringify({ paths, report, serial: args.includes("--test-concurrency=1") }) + "\\n");',
+  '  const phase = paths.join(",").includes("kb-recall-cache.test.mts") ? "acl" : paths.includes("codex/ordinary.test.mts") ? "rest" : "one";',
+  '  const wrapper = ' + JSON.stringify(badExitWrapper) + ';',
+  '  const child = real(file, fault === "bad-exit-" + phase ? ["--eval", wrapper, "--", ...args] : args, options);',
+  '  child.once("close", () => {',
+  '    if (fault === "omit-" + phase) fs.unlinkSync(report);',
+  '    if (fault === "malformed-" + phase) fs.writeFileSync(report, "TAP version 13\\n1..1\\n");',
+  '    if (fault === "empty-" + phase) fs.writeFileSync(report, "TAP version 13\\n1..0\\n# tests 0\\n# suites 0\\n# pass 0\\n# fail 0\\n# cancelled 0\\n# skipped 0\\n# todo 0\\n# duration_ms 0\\n");',
+  '    if (fault === "bad-index-" + phase) {',
+  '      const raw = fs.readFileSync(report, "utf8");',
+  '      fs.writeFileSync(report, raw.replace(/^(ok|not ok) 1(?= )/m, "$1 2"));',
+  '    }',
+  '    if (fault === "balanced-mismatch" && phase !== "one") {',
+  '      const raw = fs.readFileSync(report, "utf8");',
+  '      const corrupted = raw.replace(/^# pass (\\d+)$/m, (_, count) => "# pass " + (Number(count) + (phase === "acl" ? 1 : -1)));',
+  '      fs.writeFileSync(report, corrupted);',
+  '    }',
+  '  });',
+  '  return child;',
+  '};',
+  'syncBuiltinESMExports();',
+  'const { runGuard, loadExpected, testCodexPatterns } = await import(guard);',
+  'const patterns = testCodexPatterns(fs.readFileSync("package.json", "utf8"));',
+  'const expected = loadExpected(fs.readFileSync("expected.json", "utf8"));',
+  'try { process.exitCode = await runGuard(tap, { repo, platform: "win32", patterns, expected }, true, host); }',
+  'catch (error) { console.error(String(error)); process.exitCode = 2; }',
+].join("\n");
+
+interface ChildRun { paths: string[]; report: string; serial: boolean }
+
+function fixture(t: TestContext, fault = "", host = "win32") {
+  const tempRoot = fs.realpathSync(os.tmpdir());
+  const repo = fs.mkdtempSync(path.join(tempRoot, "kherep-guard-phases-"));
+  t.after(() => {
+    assert.equal(path.dirname(fs.realpathSync(repo)), tempRoot);
+    fs.rmSync(repo, { recursive: true, force: true });
+  });
+  const tap = path.join(repo, "run.tap");
+  const expected = path.join(repo, "expected.json");
+  fs.mkdirSync(path.join(repo, "codex", "hooks"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ scripts: { "test:codex": 'node --test "codex/*.test.mts" "codex/hooks/*.test.mts"' } }));
+  const minTests = fault === "empty-acl" ? 1 : fault === "empty-rest" ? 3 : 4;
+  fs.writeFileSync(expected, JSON.stringify({ minTests, skips: { win32: fault === "empty-acl" ? [] : [SKIP] } }));
+  fs.writeFileSync(tap, "STALE\n");
+  const rows = [[ACL_CACHE, "cache"], [ACL_HOOKS, "hooks"], [OTHER, "rest"]];
+  for (const [file, label] of rows) {
+    if (fault === "missing-required-file" && label === "cache") continue;
+    const tests = [
+      'import fs from "node:fs";',
+      'import { test } from "node:test";',
+      "test(" + JSON.stringify(label) + ", async () => {",
+      '  fs.appendFileSync("order.log", ' + JSON.stringify(label + " start\n") + ");",
+      "  await new Promise(resolve => setTimeout(resolve, 30));",
+      '  fs.appendFileSync("order.log", ' + JSON.stringify(label + " end\n") + ");",
+      fault === "fail-" + label ? '  throw new Error("synthetic phase failure");' : "",
+      "});",
+      label === "hooks" ? "test(" + JSON.stringify(SKIP.name) + ", { skip: " + JSON.stringify(SKIP.reason) + " }, () => {});" : "",
+      "",
+    ];
+    fs.writeFileSync(path.join(repo, file), tests.join("\n"));
+  }
+  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", driver,
+    pathToFileURL(guard).href, repo, tap, fault, host], {
+    cwd: repo, encoding: "utf8", timeout: 20_000, env: { ...process.env, TEMP: repo, TMP: repo, TMPDIR: repo },
+  });
+  assert.equal(result.error, undefined);
+  const commands = path.join(repo, "children.jsonl");
+  const children: ChildRun[] = fs.existsSync(commands)
+    ? fs.readFileSync(commands, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  return { repo, tap, expected, result, children };
+}
+
+test("Windows runs both ACL-heavy files serially before the rest and keeps full TAP for check and print", t => {
+  const { repo, result, children, tap, expected } = fixture(t);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(children.map(({ paths, serial }) => ({ paths, serial })), [
+    { paths: [ACL_CACHE, ACL_HOOKS], serial: true },
+    { paths: [OTHER], serial: false },
+  ]);
+  assert.equal(fs.readFileSync(path.join(repo, "order.log"), "utf8"), "cache start\ncache end\nhooks start\nhooks end\nrest start\nrest end\n");
+  assert.equal(children.every(child => child.report !== tap && fs.existsSync(child.report)), true);
+  assert.deepEqual(children.map(child => parseTap(fs.readFileSync(child.report, "utf8")).summary.tests), [3, 1]);
+  const full = fs.readFileSync(tap, "utf8");
+  assert.deepEqual(full.match(/^ok \d+ -/gm), ["ok 1 -", "ok 2 -", "ok 3 -", "ok 4 -"]);
+  assert.deepEqual(parseTap(full).records.map(record => record.name), ["cache", "hooks", SKIP.name, "rest"]);
+  assert.match(result.stderr, /codex-worker-timing: selected=2 started=2 exited=2 active=0 omitted=0/);
+  assert.match(result.stderr, /codex-worker-timing: selected=1 started=1 exited=1 active=0 omitted=0/);
+  const printed = spawnSync(process.execPath, [guard, "print", tap], { encoding: "utf8" });
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.deepEqual(JSON.parse(printed.stdout), [SKIP]);
+  const checked = spawnSync(process.execPath, [guard, "check", tap, "--platform", "win32", "--repo", repo, "--expected", expected], { encoding: "utf8" });
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  assert.match(checked.stdout, /win32 tests=4 skipped=1 todo=0 ok/);
+});
+
+for (const fault of ["omit-acl", "omit-rest", "empty-acl", "empty-rest", "bad-index-acl", "bad-index-rest", "malformed-acl", "malformed-rest", "balanced-mismatch"]) {
+  test("isolated Windows run rejects " + fault + " before reporting a full pass", t => {
+    const { result, children, tap } = fixture(t, fault);
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.equal(children.length, 2);
+    assert.doesNotMatch(result.stdout, /todo=0 ok/);
+    assert.match(result.stderr, /codex-run-guard:.*(?:Windows ACL|remaining Windows)/i);
+    assert.equal(fs.existsSync(tap), false);
+  });
+}
+
+for (const phase of ["cache", "rest"]) {
+  test("isolated Windows run enforces the " + phase + " child exit and still runs the full selection", t => {
+    const { result, children, tap } = fixture(t, "fail-" + phase);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(children.length, 2);
+    assert.match(result.stderr, /codex-run-guard:.*exited with status 1/i);
+    assert.equal(parseTap(fs.readFileSync(tap, "utf8")).summary.fail, 1);
+    assert.doesNotMatch(result.stdout, /todo=0 ok/);
+  });
+}
+
+for (const phase of ["acl", "rest"]) {
+  test("a nonzero " + phase + " exit with healthy raw TAP cannot yield a green canonical report", t => {
+    const { repo, result, children, tap, expected } = fixture(t, "bad-exit-" + phase);
+    assert.equal(result.status, 17, result.stdout + result.stderr);
+    assert.equal(children.length, 2);
+    assert.match(result.stderr, /codex-run-guard:.*exited with status 17/i);
+    for (const child of children) {
+      const { summary } = parseTap(fs.readFileSync(child.report, "utf8"));
+      assert.ok(summary.pass > 0);
+      assert.equal(summary.fail, 0);
+    }
+    assert.equal(fs.existsSync(tap), false);
+    const checked = spawnSync(process.execPath, [guard, "check", tap, "--platform", "win32", "--repo", repo, "--expected", expected], { encoding: "utf8" });
+    assert.notEqual(checked.status, 0, checked.stdout + checked.stderr);
+    assert.doesNotMatch(checked.stdout, /todo=0 ok/);
+  });
+}
+
+test("Windows refuses a selection that omitted one mandatory isolated file", t => {
+  const { result, children } = fixture(t, "missing-required-file");
+  assert.notEqual(result.status, 0);
+  assert.equal(children.length, 0);
+  assert.match(result.stderr, /Windows ACL.*kb-recall-cache/i);
+});
+
+test("the non-Windows host still selects its tests in one ordinary invocation", t => {
+  const { result, children, tap } = fixture(t, "", "linux");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(children, [{ paths: ["codex/*.test.mts", "codex/hooks/*.test.mts"], report: tap, serial: false }]);
+  assert.equal(parseTap(fs.readFileSync(tap, "utf8")).summary.tests, 4);
+});
