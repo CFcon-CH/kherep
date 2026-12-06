@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
+import { nativeQueueText } from "../../modules/control-plane/node/codex-queue-text.mts";
+
 import { decision, researchReason } from "./research-stop.mts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-research-stop-"));
@@ -105,4 +107,30 @@ test("the executable hook writes only its fixed continuation JSON", () => {
   const output = JSON.parse(result.stdout) as { decision: string; reason: string };
   assert.equal(output.decision, "block");
   assert.doesNotMatch(output.reason, /private payload/);
+});
+
+test("peer wakes keep unresolved work local and still require a graph for code edits", () => {
+  const queue = nativeQueueText(2);
+  const work = call("exec_command", { cmd: "node synthetic-ci-check.mts" });
+  const patch = call("apply_patch", "*** Begin Patch\n*** Update File: src/a.mts\n*** End Patch");
+  const status = transcript(started, message("user", queue), message("assistant", "No new status."));
+  assert.equal(decision(payload(status), env, exists, config), null);
+  const check = transcript(started, message("user", queue), work, message("assistant", "done"));
+  assert.equal(decision(payload(check), env, exists, config), null);
+  const mixed = transcript(started, message("user", queue + "\n\nHow does the synthetic queue order packages?"), work);
+  assert.deepEqual(decision(payload(mixed), env, exists, config),
+    { decision: "block", reason: researchReason(workspace, config, true, false) });
+  const edit = transcript(started, message("user", queue), patch);
+  assert.deepEqual(decision(payload(edit), env, exists, config),
+    { decision: "block", reason: researchReason(workspace, config, false, true) });
+  const graph = call("mcp__codebase_memory_mcp__search_graph", { query: "synthetic source" });
+  const checkedEdit = transcript(started, message("user", queue), graph, patch);
+  assert.equal(decision(payload(checkedEdit), env, exists, config), null);
+});
+
+test("recall off still accepts a valid opt-out for routine non-peer work", () => {
+  const work = call("exec_command", { cmd: "node synthetic-status-check.mts" });
+  const file = transcript(started, message("user", "Status?"), work,
+    message("assistant", "[research: none - local mechanical check]"));
+  assert.equal(decision(payload(file), { ...env, KHEREP_RECALL: "off" }, exists, config), null);
 });

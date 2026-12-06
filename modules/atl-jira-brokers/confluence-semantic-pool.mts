@@ -3,6 +3,7 @@
 // lexically in memory (BM25), and one CQL full-text request adds body hits with
 // their excerpts. The model later ranks this pool; it can drop a candidate but
 // never add one, because only inventory pages enter it.
+import { createHash } from "node:crypto";
 import { ConfluenceRequestError, SCOPES, v1 } from "./confluence-contract.mts";
 import { strictRows } from "./confluence-pagination.mts";
 import { contentTerms } from "./confluence-related.mts";
@@ -14,6 +15,51 @@ export const BODY_POOL = 25;
 export const POOL_CAP = 65;
 export const EXCERPT_CHARS = 240;
 export const CQL_WORDS = 12;
+
+export interface RecallRankingHint {
+  binding: string;
+  ids: string[];
+  truncated: boolean;
+  createdAt: number;
+}
+
+export interface RecallRankingCache {
+  scope: string;
+  hint?: RecallRankingHint;
+  now?: () => number;
+  revalidateLabels: (ids: readonly string[]) => Promise<boolean>;
+  result?: { binding: string; reused: boolean };
+}
+
+export const RECALL_BINDING = /^[a-f0-9]{64}$/;
+export const RECALL_ID = /^[1-9][0-9]{0,29}$/;
+export const RECALL_TTL_MS = 600_000;
+export function recallBinding(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+// Candidate content is hashed in memory. Only the digest and previously
+// displayed IDs can cross the cache interface.
+export function rankBinding(cache: RecallRankingCache, backend: string, provider: string, query: string, limit: number,
+  entries: readonly PoolEntry[]): string {
+  return recallBinding([1, cache.scope, backend, provider, query, limit, entries.map(({ id, title, excerpt }) => [id, title, excerpt])]);
+}
+
+export function freshRankingHint(hint: RecallRankingHint, now: number): boolean {
+  return hint.createdAt <= now && now - hint.createdAt < RECALL_TTL_MS;
+}
+
+export async function reuseRanking(cache: RecallRankingCache, binding: string, entries: readonly PoolEntry[]) {
+  const { hint } = cache;
+  const now = cache.now ?? Date.now;
+  if (hint?.binding !== binding || !freshRankingHint(hint, now())) return;
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const chosen = hint.ids.map(id => byId.get(id));
+  if (!chosen.every(entry => entry !== undefined) || !await cache.revalidateLabels(hint.ids)
+    || !freshRankingHint(hint, now())) return;
+  const items = chosen.map(({ id, title, excerpt }) => ({ id, title, snippet: excerpt }));
+  return { titles: items.map(item => item.title), items };
+}
 
 export interface PoolEntry {
   id: string;

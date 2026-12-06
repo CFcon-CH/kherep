@@ -95,17 +95,18 @@ export async function readiness(options: { env: NodeJS.ProcessEnv; platform: str
   return { home, models, runtime, devices, bench };
 }
 
-export function sha256File(file: string): Promise<string> {
+export function sha256File(file: string, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = createHash("sha256");
-    createReadStream(file).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve(hash.digest("hex")));
+    createReadStream(file, { signal }).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve(hash.digest("hex")));
   });
 }
 
 // Lead decision 9: the full sha256 at approve and at every load.
-export async function hashFiles(models: string, manifest: LocalManifest = LOCAL_PIN): Promise<{ error: string } | null> {
+// A cached local ranking also verifies the model files before reuse.
+export async function hashFiles(models: string, manifest: LocalManifest = LOCAL_PIN, signal?: AbortSignal): Promise<{ error: string } | null> {
   for (const file of manifest.files) {
-    const digest = await sha256File(path.join(models, file.name)).catch(() => "");
+    const digest = await sha256File(path.join(models, file.name), signal).catch(() => "");
     if (digest !== file.sha256) return { error: `the local ranker file ${file.name} is missing or does not match its pin` };
   }
   return null;

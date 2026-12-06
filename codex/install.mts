@@ -282,7 +282,7 @@ export function install(options: InstallOptions = {}) {
     researchFirstHook: path.join(sourceRoot, "hooks", "research-first.mts"),
     researchStopHook: path.join(sourceRoot, "hooks", "research-stop.mts"),
     researchCommon: path.join(sourceRoot, "hooks", "research-common.mts"),
-    recallHooks: ["kb-recall.mts", "kb-recall-evidence.mts", "kb-recall-dispatch.mts", "privacy-boundary-policy.mts"]
+    recallHooks: ["kb-recall.mts", "kb-recall-evidence.mts", "kb-recall-cache.mts", "kb-recall-dispatch.mts", "privacy-boundary-policy.mts"]
       .map(name => path.join(sourceRoot, "hooks", name)),
     researchExecParser: path.join(sourceRoot, "hooks", "research-exec-parser.mts"),
     researchTranscript: path.join(sourceRoot, "hooks", "research-transcript.mts"),
@@ -800,7 +800,7 @@ export function install(options: InstallOptions = {}) {
       modelResolution: selection.pointer,
       canonicalTargetPolicy: capabilities.canonicalTargetPolicy,
       claudeModified: false,
-      recall: { workspace },
+      recall: { workspace, rankingCache: 1 },
       hooks: ["PreToolUse", "UserPromptSubmit", "PostToolUse", "SessionStart", "PreCompact", "Stop", "SubagentStart", "SubagentStop"],
       mcpServers: registryProjections.map((projection) => {
         const { name, transport } = projection;
