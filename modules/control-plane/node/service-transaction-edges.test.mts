@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { candidateFile, drainFile, receiptFile } from "./service-candidate-fixture.mts";
 import { activateManagedService, readServiceReceipt } from "./service-transaction.mts";
 import { seedManaged, setup, source } from "./service-transaction-fixture.mts";
 
@@ -100,4 +102,61 @@ test("a fresh service whose definition vanishes after the write is removed and r
       error.code === "SERVICE_ACTIVATION_FAILED" && error.stage === "verify" && error.recovery === "restored");
   assert.equal(readServiceReceipt(h.paths), null);
   assert.equal(h.adapter.events.includes("start:null"), false);
+});
+
+const ownerRechecks = [
+  { change: "daemon generation before preflight", refusal: /recorded daemon changed before/, preflights: 0 },
+  { change: "daemon generation after preflight", refusal: /recorded daemon ownership changed before/, preflights: 1 },
+  { change: "process ownership after preflight", refusal: /recorded daemon ownership changed before/, preflights: 1 },
+  { change: "remaining descendants after daemon exit", refusal: /STOP_BLOCKED_NATIVE_DESCENDANTS/, preflights: 2 },
+] as const;
+
+for (const { change, refusal, preflights } of ownerRechecks) {
+  test(`upgrade rechecks ${change} before stopping the prior service`, async t => {
+    const h = setup(t);
+    seedManaged(h);
+    const receipt = fs.readFileSync(receiptFile(h));
+    const native = await h.adapter.read();
+    const newerGeneration = () => {
+      h.adapter.state = { ...h.adapter.state!, startedAt: "2026-10-14T10:01:00.000Z" };
+    };
+    if (change === "daemon generation before preflight") {
+      const ownsProcess = h.adapter.processOwned.bind(h.adapter);
+      h.adapter.processOwned = async (...args) => {
+        const owned = await ownsProcess(...args);
+        newerGeneration();
+        return owned;
+      };
+    } else {
+      const preflight = h.adapter.preflightStop.bind(h.adapter);
+      h.adapter.preflightStop = async (...args) => {
+        await preflight(...args);
+        if (change === "daemon generation after preflight") newerGeneration();
+        else if (change === "process ownership after preflight") h.adapter.owned = false;
+        else { h.adapter.oldPidAlive = false; h.adapter.descendants = 1; }
+      };
+    }
+
+    await assert.rejects(activateManagedService({ mode: "upgrade", binding: h.candidate }, h.deps), refusal);
+
+    untouched(h);
+    assert.equal(h.adapter.preflightCalls.length, preflights);
+    assert.deepEqual(h.adapter.snapshot, native);
+    assert.deepEqual(fs.readFileSync(receiptFile(h)), receipt);
+    assert.equal(fs.existsSync(candidateFile(h)), false);
+    assert.equal(fs.existsSync(drainFile(h)), false);
+  });
+}
+
+test("a fresh definition cannot be written beside an already recorded live daemon", async t => {
+  const h = setup(t);
+  h.adapter.snapshot = null;
+
+  await assert.rejects(activateManagedService({ mode: "install", binding: h.candidate }, h.deps),
+    /live daemon is already recorded/);
+
+  assert.deepEqual(h.adapter.events, []);
+  assert.equal(h.adapter.snapshot, null);
+  assert.equal(readServiceReceipt(h.paths), null);
+  assert.equal(fs.existsSync(candidateFile(h)), false);
 });

@@ -33,3 +33,20 @@ test("launch permit is atomic, one-use, and bound to the complete supervisor gen
   assert.equal(claimServiceLaunchPermit(paths, candidate), true);
   cleanupReplacement();
 });
+
+test("cleanup of a superseded launch permit preserves the replacement generation", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-launch-permit-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = nodePaths(root);
+  const prior = binding(root, "11111111-1111-4111-8111-111111111111");
+  const replacement = binding(root, "22222222-2222-4222-8222-222222222222");
+  const priorCleanup = issueServiceLaunchPermit(paths, prior);
+  const replacementCleanup = issueServiceLaunchPermit(paths, replacement);
+
+  priorCleanup();
+
+  assert.equal(claimServiceLaunchPermit(paths, prior), false);
+  assert.equal(claimServiceLaunchPermit(paths, replacement), true);
+  assert.equal(claimServiceLaunchPermit(paths, replacement), false);
+  replacementCleanup();
+});

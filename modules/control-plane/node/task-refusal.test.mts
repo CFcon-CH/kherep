@@ -85,6 +85,41 @@ test("an intercom start the node made on its own leaves no refusal record", asyn
   assert.equal(readRefusal(node.paths, TASK), null);
 });
 
+test("delegated admission refuses the elevated mode even when local policy permits it", async (t) => {
+  const node = taskNode(t, { runtimes: ["claude", "codex"], ownTaskControl: true,
+    delegate: { accept: true }, permissionModes: ["auto", "default", "acceptEdits"] });
+  const context = { nodeId: TARGET, paths: node.paths, runner: node.deps(), now: () => T0 };
+  const reason = "a delegated task runs in permission mode auto or default";
+  await assert.rejects(startTask({ ...delegated(node.workspace), permissionMode: "acceptEdits" }, node.deps()), new RegExp(reason));
+  assert.deepEqual(node.calls, []);
+  assert.equal(readTask(node.paths, TASK), null);
+  assert.equal(readRefusal(node.paths, TASK)?.reason, reason);
+  assert.deepEqual(node.reports(), [{ taskId: TASK, state: "failed", reason }]);
+  const report = await executeTaskControl(execute(), context);
+  assert.deepEqual([report.state, report.taskState, report.processState, report.stopSupported], ["succeeded", "failed", "closed", false]);
+
+  const wrongRuntime = await executeTaskControl(execute("status", { runtime: "codex" }), context);
+  assert.deepEqual([wrongRuntime.state, wrongRuntime.errorCode], ["denied", "source_not_found"]);
+  fs.writeFileSync(path.join(node.paths.taskRefusals, TASK + ".json"), "{");
+  const unreadable = await executeTaskControl(execute(), context);
+  assert.deepEqual([unreadable.state, unreadable.errorCode, unreadable.stopConfirmed], ["failed", "task_unknown", false]);
+  assert.deepEqual(node.calls, []);
+});
+
+test("an unavailable refusal journal preserves the original rejected admission and safe report", async (t) => {
+  const { node, lines, deps } = refusingNode(t);
+  const reason = "cwd does not exist on this node";
+  fs.writeFileSync(node.paths.taskRefusals, "synthetic non-directory");
+  await assert.rejects(startTask(delegated(path.join(node.workspace, "missing")), deps()), new RegExp(reason));
+  assert.equal(readTask(node.paths, TASK), null);
+  assert.equal(readRefusal(node.paths, TASK), null);
+  assert.deepEqual(node.reports(), [{ taskId: TASK, state: "failed", reason }]);
+  assert.equal(lines[0], "kherep-node: task " + TASK + " refused: " + reason);
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /refusal record not written/);
+  assert.deepEqual(node.calls, []);
+});
+
 test("refusal records are bounded by age and count", (t) => {
   const node = taskNode(t);
   recordRefusal(node.paths, startArgs(taskId(1)), "old", T0);

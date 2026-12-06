@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { activateManagedService } from "./service-transaction.mts";
-import { readServiceCandidate, readServiceReceipt, writeServiceCandidate } from "./service-records.mts";
-import { candidateFile, caught, failedUpgrade, staleDrain } from "./service-candidate-fixture.mts";
+import {
+  readServiceBackup, readServiceCandidate, readServiceReceipt, serviceRoot, snapshotDigests, writeServiceCandidate,
+} from "./service-records.mts";
+import { candidateFile, caught, drainFile, failedUpgrade, receiptFile, staleDrain } from "./service-candidate-fixture.mts";
 import { seedManaged, setup } from "./service-transaction-fixture.mts";
 
 test("prepared persistence failure prevents native definition write and candidate start", async t => {
@@ -113,3 +116,58 @@ test("uncertain health retains exact ABSENCE_UNPROVEN evidence separately from a
   assert.equal(readServiceCandidate(h.paths)?.blocker, "RECOVERY_ABSENCE_UNPROVEN");
   assert.equal(h.adapter.events.includes("write:MANAGED_OLD_XML"), false);
 });
+
+for (const canStop of [true, false]) {
+  test(`a stale activation receipt readback ${canStop ? "restores the prior service" : "retains recovery evidence"}`, async t => {
+    const h = setup(t);
+    seedManaged(h);
+    const receipt = readServiceReceipt(h.paths);
+    const target = receiptFile(h);
+    const priorBytes = fs.readFileSync(target);
+    h.adapter.failCandidateRecoveryStop = !canStop;
+
+    const rename = fs.renameSync;
+    let replaced = false;
+    t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+      rename(from, to);
+      if (!replaced && String(to) === target) {
+        replaced = true;
+        fs.writeFileSync(target, priorBytes);
+      }
+    });
+
+    const error = await caught(activateManagedService({ mode: "upgrade", binding: h.candidate }, h.deps));
+    assert.equal(replaced, true);
+    assert.equal(error.code, "SERVICE_ACTIVATION_FAILED");
+    assert.equal(error.stage, "receipt");
+    assert.match(error.message, /managed service receipt persistence could not be verified/);
+    assert.deepEqual(fs.readFileSync(target), priorBytes);
+    const [backupId] = fs.readdirSync(path.join(serviceRoot(h.paths), "backups"));
+    assert.ok(backupId, "the original bytes remain backed up");
+    assert.deepEqual(readServiceBackup(h.paths, backupId).backup.priorReceipt, receipt);
+    assert.equal(fs.existsSync(path.join(serviceRoot(h.paths), "launch-permit.json")), false);
+
+    const pending = readServiceCandidate(h.paths);
+    if (canStop) {
+      assert.equal(error.recovery, "restored");
+      assert.equal(h.adapter.snapshot?.definition.toString(), "MANAGED_OLD_XML");
+      assert.equal(h.adapter.snapshot?.running, true);
+      assert.equal(h.adapter.state?.source?.commit, h.old.source.commit);
+      assert.equal(pending, null);
+      assert.equal(fs.existsSync(drainFile(h)), false);
+    } else {
+      assert.equal(error.recovery, "unknown");
+      assert.equal(error.blocker, "RECOVERY_CANDIDATE_LOADED");
+      assert.equal(h.adapter.snapshot?.definition.toString(), "RAW_NEW_XML");
+      assert.equal(h.adapter.snapshot?.running, true);
+      assert.ok(pending);
+      assert.equal(pending.phase, "attested");
+      assert.equal(pending.stage, "receipt");
+      assert.equal(pending.backupId, backupId);
+      assert.deepEqual(snapshotDigests(h.adapter.snapshot!), {
+        definitionDigest: pending.definitionDigest, securityDigest: pending.securityDigest,
+      });
+      assert.equal(fs.existsSync(drainFile(h)), true);
+    }
+  });
+}
