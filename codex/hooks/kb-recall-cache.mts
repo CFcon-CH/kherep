@@ -22,7 +22,6 @@ interface Entry extends RankingHint { key: string }
 // examines ACLs only; it never receives a prompt, binding, or page ID.
 const WINDOWS_CACHE_ACL = String.raw`
 $ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $me = $identity.Value
 $trusted = @($me, 'S-1-5-18', 'S-1-5-32-544')
@@ -58,13 +57,28 @@ function CheckPath($target, $leaf) {
   throw 'unsafe cache depth'
 }
 try {
-  $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
-  $leaf = $request.directory
+  # Keep one sentinel byte beyond a 3800-code-unit UTF-8 path and the frame overhead.
+  # ConvertFrom-Json can outlast the whole ACL deadline on Windows PowerShell.
+  $inputStream = [Console]::OpenStandardInput()
+  $bytes = [byte[]]::new(11415)
+  $length = 0
+  while ($length -lt $bytes.Length) {
+    $count = $inputStream.Read($bytes, $length, $bytes.Length - $length)
+    if ($count -eq 0) { break }
+    $length += $count
+  }
+  if ($length -eq $bytes.Length) { throw 'unsafe cache input' }
+  $fields = [Text.UTF8Encoding]::new($false, $true).GetString($bytes, 0, $length).Split([char]10)
+  if ($fields.Length -ne 3 -or $fields[1] -match '[\x00-\x1f]' -or
+    $fields[2] -cnotmatch '\A[a-f0-9]{2}\.json\z') { throw 'unsafe cache input' }
+  $create = [string]::Equals($fields[0], 'write', [StringComparison]::Ordinal)
+  if (-not $create -and -not [string]::Equals($fields[0], 'read', [StringComparison]::Ordinal)) { throw 'unsafe cache input' }
+  $leaf = $fields[1]
   if ($leaf -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($leaf) -ne $leaf -or
     $leaf.Substring(2).Contains(':') -or $leaf.Length -gt 3800 -or
-    $leaf -notmatch '\\\.cache\\kherep-recall-rankings$' -or $request.file -notmatch '^[a-f0-9]{2}\.json$') { throw 'unsafe cache target' }
+    $leaf -notmatch '\\\.cache\\kherep-recall-rankings$') { throw 'unsafe cache target' }
   $parent = [IO.Path]::GetDirectoryName($leaf)
-  if ($request.create -and -not [IO.Directory]::Exists($leaf)) {
+  if ($create -and -not [IO.Directory]::Exists($leaf)) {
     $baseDir = [IO.Path]::GetDirectoryName($parent)
     CheckPath $baseDir $leaf
     [void][IO.Directory]::CreateDirectory($parent)
@@ -77,9 +91,9 @@ try {
     [void][IO.Directory]::CreateDirectory($leaf, $rules)
   }
   CheckPath $leaf $leaf
-  $file = [IO.Path]::Combine($leaf, $request.file)
+  $file = [IO.Path]::Combine($leaf, $fields[2])
   # Test-Path also recognizes dangling links, which GetAttributes must reject.
-  if (-not $request.create -or (Test-Path -LiteralPath $file)) { CheckPath $file $leaf }
+  if (-not $create -or (Test-Path -LiteralPath $file)) { CheckPath $file $leaf }
   [Console]::Out.Write('ok')
 } catch { exit 1 }
 `;
@@ -90,11 +104,18 @@ const WINDOWS_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WI
 const WINDOWS_OPTIONS = { windowsHide: true, env: { SystemRoot: "C:\\Windows", WINDIR: "C:\\Windows",
   PSModulePath: path.join(WINDOWS_SYSTEM, "Modules") } };
 
+function windowsCacheInput(mode: "read" | "write", directory: string, file: string): string | undefined {
+  if (directory.length > 3800 || !directory.isWellFormed() || /[\x00-\x1f]/u.test(directory)) return undefined;
+  return [mode, directory, file].join("\n");
+}
+
 function checkWindows(directory: string, file: string, remainingMs?: () => number): void {
   const timeout = Math.min(WINDOWS_ACL_TIMEOUT_MS, remainingMs?.() ?? WINDOWS_ACL_TIMEOUT_MS);
   if (timeout <= 0) throw new Error("cache deadline expired");
+  const input = windowsCacheInput("read", directory, file);
+  if (input === undefined) throw new Error("unsafe cache path");
   const result = spawnSync(WINDOWS_COMMAND, WINDOWS_ARGS, { ...WINDOWS_OPTIONS,
-    input: JSON.stringify({ directory, file, create: false }), encoding: "utf8", timeout, maxBuffer: 4096 });
+    input, encoding: "utf8", timeout, maxBuffer: 4096 });
   if (result.status !== 0 || result.signal || result.error || result.stderr || result.stdout !== "ok") throw new Error("unsafe cache path");
   if (remainingMs?.() === 0) throw new Error("cache deadline expired");
 }
@@ -103,7 +124,8 @@ function checkWindows(directory: string, file: string, remainingMs?: () => numbe
 const SAVE_MARGIN_MS = 250;
 function checkWindowsWrite(directory: string, file: string, remainingMs?: () => number): Promise<boolean> {
   const timeout = Math.min(WINDOWS_ACL_TIMEOUT_MS, (remainingMs?.() ?? Infinity) - SAVE_MARGIN_MS);
-  if (timeout <= 0) return Promise.resolve(false);
+  const input = windowsCacheInput("write", directory, file);
+  if (timeout <= 0 || input === undefined) return Promise.resolve(false);
   const deadline = performance.now() + timeout;
   return new Promise(resolve => {
     const child = spawn(WINDOWS_COMMAND, WINDOWS_ARGS, WINDOWS_OPTIONS);
@@ -131,7 +153,7 @@ function checkWindowsWrite(directory: string, file: string, remainingMs?: () => 
       else output += chunk;
     });
     child.once("close", (code, signal) => finish(code === 0 && !signal && output === "ok" && performance.now() < deadline));
-    child.stdin.end(JSON.stringify({ directory, file, create: true }));
+    child.stdin.end(input);
   });
 }
 

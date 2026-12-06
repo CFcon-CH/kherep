@@ -8,16 +8,17 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 
+import { verifyWindowsCacheFrame } from "./kb-recall-cache-frame.fixture.mts";
 import { rankingCache } from "./kb-recall-cache.mts";
 import { recall } from "./kb-recall.mts";
 
 const HINT = { binding: "e".repeat(64), ids: ["37"], truncated: true, createdAt: 2_000_000 };
 const SCOPE = ["synthetic workspace", "SYNTH", "model", "synthetic installation", "synthetic query"];
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, prefix = "kherep-cache-test-") {
   const area = path.resolve(import.meta.dirname, "../../.kherep");
   fs.mkdirSync(area, { recursive: true, mode: 0o700 });
-  const home = fs.mkdtempSync(path.join(area, "kherep-cache-test-"));
+  const home = fs.mkdtempSync(path.join(area, prefix));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dir = path.join(home, ".cache", "kherep-recall-rankings");
   return { home, dir, store: rankingCache(home, SCOPE) };
@@ -220,6 +221,13 @@ test("an older Windows completion starting late leaves the newer same-key rank s
   await store.write(newer, newer.createdAt);
   await store.write(HINT, newer.createdAt);
   assert.deepEqual(store.read(newer.createdAt), newer);
+});
+
+test("Windows cache helper accepts a literal UTF-8 frame and rejects malformed requests", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const { dir, store } = fixture(t, "kherep-cache ü\u0085 \uFFFD fixture-");
+  await verifyWindowsCacheFrame(t, dir, store, HINT);
 });
 
 test("colliding rank slots never return another query's stored IDs", async t => {
