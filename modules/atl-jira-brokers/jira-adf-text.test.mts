@@ -17,6 +17,17 @@ test("headings keep their level", () => {
   );
 });
 
+test("headings with a missing or out-of-range level render as level one", () => {
+  assert.equal(
+    adfToText(doc(
+      { type: "heading", content: [text("Default")] },
+      { type: "heading", attrs: { level: 0 }, content: [text("Too low")] },
+      { type: "heading", attrs: { level: 7 }, content: [text("Too high")] },
+    )),
+    "# Default\n\n# Too low\n\n# Too high",
+  );
+});
+
 test("paragraphs are separated by a blank line and hard breaks by a single one", () => {
   assert.equal(
     adfToText(doc(
@@ -24,6 +35,18 @@ test("paragraphs are separated by a blank line and hard breaks by a single one",
       { type: "paragraph", content: [text("dritte")] },
     )),
     "erste\nzweite\n\ndritte",
+  );
+});
+
+test("a rule separates paragraphs and a list with missing content adds nothing", () => {
+  assert.equal(
+    adfToText(doc(
+      { type: "paragraph", content: [text("First section")] },
+      { type: "bulletList" },
+      { type: "rule" },
+      { type: "paragraph", content: [text("Second section")] },
+    )),
+    "First section\n\n---\n\nSecond section",
   );
 });
 
@@ -44,6 +67,20 @@ test("bullet lists and ordered lists come back as lists, not as one sentence", (
     adfToText(doc({ type: "orderedList", attrs: { order: 5 }, content: items("fuenf", "sechs") })),
     "5. fuenf\n6. sechs",
   );
+});
+
+test("an invalid ordered-list start falls back to one and an empty item keeps its number", () => {
+  const content = [
+    { type: "listItem", content: [{ type: "paragraph", content: [text("First")] }] },
+    { type: "listItem", content: [{ type: "paragraph", content: [text("Second")] }] },
+    { type: "listItem" },
+  ];
+  for (const order of [0, "unknown"]) {
+    assert.equal(
+      adfToText(doc({ type: "orderedList", attrs: { order }, content })),
+      "1. First\n2. Second\n3.",
+    );
+  }
 });
 
 test("a list inside a list item is indented under it", () => {
@@ -112,6 +149,30 @@ test("an unknown node type degrades to its text instead of vanishing or throwing
       ],
     })),
     "hallo @Ada Lovelace und :wave: siehe https://example.invalid/OP-1",
+  );
+});
+
+test("unknown inline containers preserve nested text and marks in paragraph order", () => {
+  assert.equal(
+    adfToText(doc({
+      type: "paragraph",
+      content: [
+        text("Run "),
+        {
+          type: "outerInline",
+          content: [{
+            type: "innerInline",
+            content: [
+              text("check", [{ type: "code" }]),
+              text(" "),
+              { type: "emoji", content: [], attrs: { shortName: ":wave:" } },
+            ],
+          }],
+        },
+        text(" before continuing."),
+      ],
+    })),
+    "Run `check` :wave: before continuing.",
   );
 });
 
