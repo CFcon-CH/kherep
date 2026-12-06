@@ -4,7 +4,7 @@ import https from "node:https";
 import path from "node:path";
 
 import type { BackendSpec } from "./config.mts";
-import { assertLoopback, endpointUrl } from "./profile.mts";
+import { assertLoopback, directLocalSpec, endpointUrl } from "./profile.mts";
 
 export type JsonRequest = (url: string, method?: string, body?: unknown, timeoutMs?: number) => Promise<unknown>;
 export type BackendCall = <T = unknown>(route: string, method?: string, body?: unknown, timeoutMs?: number) => Promise<T>;
@@ -38,13 +38,13 @@ const SSH_OPTIONS = [
   "-o", "ConnectTimeout=5",
 ];
 
-export function requestJson(urlString: string, method = "GET", body?: unknown, timeoutMs = 120_000): Promise<unknown> {
+export function requestJson(urlString: string, method = "GET", body?: unknown, timeoutMs = 120_000, direct = false): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const url = new URL(urlString);
     const lib = url.protocol === "https:" ? https : http;
     const data = body === undefined ? null : JSON.stringify(body);
     const req = lib.request(url, {
-      method, timeout: timeoutMs,
+      method, timeout: timeoutMs, ...(direct ? { agent: false } : {}),
       headers: data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {},
     }, (res) => {
       let raw = "";
@@ -124,6 +124,14 @@ export function transportCall(spec: BackendSpec, dependencies: TransportDependen
       Promise.resolve(sshJson(spec, route, method, body, timeout, spawn) as T)
     : <T,>(route: string, method?: string, body?: unknown, timeout?: number) =>
       httpRequest(endpointUrl(spec.endpoint, route), method, body, timeout) as Promise<T>;
+}
+
+// This caller may use an existing loopback server, but never starts any process.
+export async function connectLocalBackend(spec: BackendSpec, dependencies: TransportDependencies = {}): Promise<Backend> {
+  const call = transportCall(directLocalSpec(spec), {
+    requestJson: dependencies.requestJson ?? ((url, method, body, timeout) => requestJson(url, method, body, timeout, true)),
+  });
+  return { call, models: await call<ModelList>("/models", "GET", undefined, 3_000), close() {} };
 }
 
 export async function ensureBackend(spec: BackendSpec, home: string, dependencies: TransportDependencies = {}): Promise<Backend> {
