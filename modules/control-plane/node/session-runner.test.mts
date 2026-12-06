@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -12,6 +14,63 @@ import { beginServiceDrain, serviceAdmissionsIdle } from "./service-drain.mts";
 import { continueTask, markClaudeStopped, startTask, stopTask } from "./session-runner.mts";
 import { startArgs, TASK, taskId, taskNode, testServiceOwner } from "./task-fixture.mts";
 import { readTask, writeTask } from "./task-records.mts";
+
+test("normal Codex task admission records the synthetic process and never launches a resent task twice", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"] });
+  const sessionId = taskId(90);
+  const child = Object.assign(new EventEmitter(), { pid: 4_000_001, stdin: new PassThrough(), unref() {} });
+  const prompts: string[] = [];
+  child.stdin.on("data", (chunk: Buffer) => { prompts.push(chunk.toString("utf8")); });
+  const launches: string[][] = [];
+  const executable = path.join(node.root, "synthetic-codex.exe");
+  const args = startArgs(TASK, { runtime: "codex", prompt: "synthetic launch content" });
+  const deps = { ...node.deps(), codex: {
+    platform: "linux" as const,
+    findCodex: () => executable,
+    processStart: (pid: number) => {
+      assert.equal(pid, child.pid);
+      return "recorded-start";
+    },
+    spawn: ((file: string, argv: string[], options: { cwd: string; stdio: [string, number, number] }) => {
+      assert.equal(file, executable);
+      assert.equal(options.cwd, fs.realpathSync.native(node.workspace));
+      launches.push(argv);
+      fs.writeSync(options.stdio[1], JSON.stringify({ type: "thread.started", thread_id: sessionId }) + "\n");
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    }) as unknown as typeof spawn,
+    startWaitMs: 0,
+  } };
+
+  try {
+    const started = await startTask(args, deps);
+    assert.deepEqual(started, { taskId: TASK, state: "started", sessionId });
+    const stored = readTask(node.paths, TASK);
+    assert.ok(stored);
+    assert.deepEqual([stored.pid, stored.pidStart, stored.sessionId], [child.pid, "recorded-start", sessionId]);
+    assert.deepEqual(await startTask({ ...args, prompt: "a different resend" }, deps), { taskId: TASK, state: "started" });
+    assert.deepEqual(readTask(node.paths, TASK), stored);
+    assert.equal(launches.length, 1);
+    assert.equal(launches[0].some(arg => arg.includes(args.prompt)), false);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /synthetic launch content/);
+    assert.deepEqual(node.reports(), [{ taskId: TASK, state: "started", sessionId }]);
+  } finally {
+    child.emit("exit", 0, null);
+  }
+});
+
+test("missing Codex executable fails an admitted task without starting a process", async (t) => {
+  const node = taskNode(t, { runtimes: ["codex"] });
+  const reason = "codex is not installed on this node";
+  await assert.rejects(startTask(startArgs(TASK, { runtime: "codex" }), { ...node.deps(), codex: {
+    findCodex: () => null,
+    spawn: () => assert.fail("an absent executable must never spawn"),
+  } }), new RegExp(reason));
+  const record = readTask(node.paths, TASK);
+  assert.deepEqual([record?.state, record?.reason, record?.pid], ["failed", reason, undefined]);
+  assert.deepEqual(node.reports(), [{ taskId: TASK, state: "failed", reason }]);
+});
 
 const FRAMED = `Task ${TASK} from the operator via the Kherep Control Plane: fix the flaky test\n\nWhen you are done, report with: `
   + `kherep-node task done ${TASK} --summary "...". Coordinate with other sessions of this task through \`kherep-node msg\` `
