@@ -9,6 +9,7 @@ import {
   isMessageId, isMessageText, MAX_MESSAGE_TEXT, OPERATOR_NODE_ID, type MessageAddress,
 } from "../protocol-messages.mts";
 import { BIONIC_ACTIVE_MS, BIONIC_SESSION_ENV, bionicSessionStatuses, deregisterBionicSession, heartbeatBionicSession, isBionicSessionId, readBionicSession, registerBionicSession } from "./bionic-sessions.mts";
+import { AGENT_ACTIVE_MS, AGENT_SESSION_ENV, agentSessionStatuses, agentStatusesAll, deregisterAgentSessionAny, findAgentSession, heartbeatAgentSessionAny, isAgentSessionId, isAgentName, isRuntimeLabel, registerAgentSession } from "./agent-sessions.mts";
 import type { NodePaths } from "./config.mts";
 import { getOutbox, getSent, writeOutbox, type OutboxRecord } from "./exchange.mts";
 import { getMessage, markAnswered } from "./inbox.mts";
@@ -66,7 +67,11 @@ export const MSG_USAGE = `usage:
   kherep-node msg bionic heartbeat [--id <session id>]
   kherep-node msg bionic status [--id <session id>]
   kherep-node msg bionic deregister [--id <session id>]
-Without --from the session is named by ${SESSION_ENV} (Claude Code), ${CODEX_THREAD_ENV} (Codex), ${KHEREP_SESSION_ENV} (the node's Codex runs) or ${BIONIC_SESSION_ENV} (a Bionic session registered with msg bionic register). --from names the resolved current session, or the full id of a Codex session recorded by a Kherep hook within 12 hours, or the full id of a Bionic session registered within 12 hours. The recorded-session alternative must match any node task binding from ${KHEREP_SESSION_ENV}.`;
+  kherep-node msg agent register --runtime <label> [--name <display name>]
+  kherep-node msg agent heartbeat [--id <session id>]
+  kherep-node msg agent status [--runtime <label> | --id <session id>]
+  kherep-node msg agent deregister [--id <session id>]
+Without --from the session is named by ${SESSION_ENV} (Claude Code), ${CODEX_THREAD_ENV} (Codex), ${KHEREP_SESSION_ENV} (the node's Codex runs), ${BIONIC_SESSION_ENV} (a Bionic session registered with msg bionic register) or ${AGENT_SESSION_ENV} (a session of any runtime registered with msg agent register). --from names the resolved current session, or the full id of a Codex session recorded by a Kherep hook within 12 hours, or the full id of a Bionic or agent session registered within 12 hours. The recorded-session alternative must match any node task binding from ${KHEREP_SESSION_ENV}.`;
 
 const FINAL_OK = ["accepted", "delivered", "replied"];
 const WAIT_POLL_MS = 250;
@@ -90,7 +95,7 @@ function fail(io: Io, message: string): number {
 
 export interface MsgArgs {
   positionals: string[];
-  values: { from?: string; to?: string; "reply-to"?: string; wait?: string; all?: boolean; receive?: boolean; ack?: string; new?: string; cwd?: string; directive?: string; id?: string;
+  values: { from?: string; to?: string; "reply-to"?: string; wait?: string; all?: boolean; receive?: boolean; ack?: string; new?: string; cwd?: string; directive?: string; id?: string; runtime?: string; name?: string;
     "expected-run-version"?: string; "message-id"?: string; "expect-node"?: string; "expect-session"?: string;
     "expect-target-session"?: string; "expect-reply-to"?: string; "expect-text-sha256"?: string };
 }
@@ -99,7 +104,7 @@ export function parseMsgArgs(argv: string[]): MsgArgs {
   const parsed = parseArgs({
     args: argv, allowPositionals: true, tokens: true,
     options: { from: { type: "string" }, to: { type: "string" }, "reply-to": { type: "string" }, wait: { type: "string" }, all: { type: "boolean" }, receive: { type: "boolean" }, ack: { type: "string" },
-      new: { type: "string" }, cwd: { type: "string" }, directive: { type: "string" }, id: { type: "string" }, "expected-run-version": { type: "string" },
+      new: { type: "string" }, cwd: { type: "string" }, directive: { type: "string" }, id: { type: "string" }, runtime: { type: "string" }, name: { type: "string" }, "expected-run-version": { type: "string" },
       "message-id": { type: "string" }, "expect-node": { type: "string" }, "expect-session": { type: "string" },
       "expect-target-session": { type: "string" }, "expect-reply-to": { type: "string" }, "expect-text-sha256": { type: "string" } },
   });
@@ -134,6 +139,7 @@ export async function runMsgArgs({ positionals, values }: MsgArgs, context: MsgC
   const [command, ...rest] = positionals;
   if (command === "sessions") return sessions(io, values.from);
   if (command === "bionic") return bionic(io, rest, values);
+  if (command === "agent") return agent(io, rest, values);
   if (command === "send") return send(io, rest, values);
   if (command === "inbox") return inbox(io, values, rest);
   if (command === "status" && rest.length === 1) return status(io, rest[0]);
@@ -196,6 +202,9 @@ async function send(io: Io, rest: string[], values: MsgArgs["values"]): Promise<
   // changes nothing: the send just went out with a fresh record.
   const bionicMarker = io.env[BIONIC_SESSION_ENV];
   if (bionicMarker && isBionicSessionId(bionicMarker)) heartbeatBionicSession(io.paths, bionicMarker, io.now());
+  // Issue #1156: the same refresh for a session of any registered runtime.
+  const agentMarker = io.env[AGENT_SESSION_ENV];
+  if (agentMarker && isAgentSessionId(agentMarker)) heartbeatAgentSessionAny(io.paths, agentMarker, io.now());
   const wait = values.wait === undefined ? 0 : Number(values.wait);
   if (!Number.isFinite(wait) || wait < 0) return fail(io, `--wait needs a number of seconds, got "${values.wait}"`);
 
@@ -250,6 +259,65 @@ async function bionic(io: Io, rest: string[], values: MsgArgs["values"]): Promis
     case "deregister": {
       if (!id) return fail(`deregister needs --id <session id> or ${BIONIC_SESSION_ENV} set`);
       deregisterBionicSession(io.paths, id);
+      io.out(`ok: ${id} deregistered`);
+      return 0;
+    }
+    default:
+      io.err(MSG_USAGE);
+      return 2;
+  }
+}
+
+// Issue #1156: the generic runtime adapter. A session of any registered agent
+// runtime registers itself with the node (register --runtime <label>), refreshes
+// its record while it is active (heartbeat, and every msg send with the marker
+// set), and leaves it again (deregister). The record in agent-sessions/ (or
+// bionic-sessions/ for the bionic label) is the identity: msg send and msg inbox
+// verify KHEREP_AGENT_SESSION_ID against it (msg-resolve.mts). The runtime
+// label comes from the record, never from the marker.
+async function agent(io: Io, rest: string[], values: MsgArgs["values"]): Promise<number> {
+  const fail = (message: string): number => { io.err("kherep-node msg: " + message); return 1; };
+  const [command] = rest;
+  if (rest.length > 1) return fail(`msg agent ${command ?? ""} takes no further arguments\n${MSG_USAGE}`);
+  const marker = io.env[AGENT_SESSION_ENV];
+  const id = values.id ?? (marker && isAgentSessionId(marker) ? marker : undefined);
+  switch (command) {
+    case "register": {
+      const runtime = values.runtime;
+      if (!runtime) return fail("register needs --runtime <label>, a plain lowercase name like unsloth");
+      if (!isRuntimeLabel(runtime)) return fail(`--runtime ${JSON.stringify(runtime)} is not a plain runtime label (a-z, 0-9 and -, 1 to 32 characters)`);
+      if (values.name !== undefined && !isAgentName(values.name)) return fail(`--name ${JSON.stringify(values.name)} is not a plain display name (1 to 64 characters, no path separators or control characters)`);
+      const record = registerAgentSession(io.paths, runtime, values.name, io.now());
+      io.out(JSON.stringify({ sessionId: record.sessionId, runtime: record.runtime, name: record.name, registeredAt: record.registeredAt, lastSeen: record.lastSeen }));
+      io.out(`set ${AGENT_SESSION_ENV}=${record.sessionId} inline on every kherep-node command of this session, never exported`);
+      return 0;
+    }
+    case "heartbeat": {
+      if (!id) return fail(`heartbeat needs --id <session id> or ${AGENT_SESSION_ENV} set`);
+      if (!heartbeatAgentSessionAny(io.paths, id, io.now())) return fail(`no registered session ${id} on this node; run msg agent register --runtime <label>`);
+      io.out(`ok: ${id}`);
+      return 0;
+    }
+    case "status": {
+      if (values.runtime !== undefined) {
+        const runtime = values.runtime;
+        if (!isRuntimeLabel(runtime)) return fail(`--runtime ${JSON.stringify(runtime)} is not a plain runtime label (a-z, 0-9 and -, 1 to 32 characters)`);
+        for (const status of agentSessionStatuses(io.paths, runtime, io.now())) io.out(`${status.live ? "live" : "stale"}  ${status.sessionId}  seen ${status.lastSeen}`);
+        return 0;
+      }
+      if (id) {
+        const found = findAgentSession(io.paths, id);
+        if (!found || found.record.sessionId !== id) return fail(`no registered session ${id} on this node; run msg agent register --runtime <label>`);
+        const live = Date.parse(found.record.lastSeen) <= io.now() + 5_000 && io.now() - Date.parse(found.record.lastSeen) <= AGENT_ACTIVE_MS;
+        io.out(JSON.stringify({ ...found.record, live }));
+        return 0;
+      }
+      for (const status of agentStatusesAll(io.paths, io.now())) io.out(`${status.live ? "live" : "stale"}  ${status.runtime}  ${status.sessionId}  seen ${status.lastSeen}`);
+      return 0;
+    }
+    case "deregister": {
+      if (!id) return fail(`deregister needs --id <session id> or ${AGENT_SESSION_ENV} set`);
+      deregisterAgentSessionAny(io.paths, id);
       io.out(`ok: ${id} deregistered`);
       return 0;
     }
