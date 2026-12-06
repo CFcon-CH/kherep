@@ -175,6 +175,20 @@ test('renderReport: verbatim proposals, passive labels, no titles or bodies, det
   assert.ok(report.indexOf('## Page 1') < report.indexOf('## Page 2'));
 });
 
+test('renderReport shows missing metadata and counts undecided records as failed', () => {
+  const report = renderReport([
+    { pageId: '10', measurement: M({ command: 'unreviewed command', excerpt: 'unreviewed excerpt' }) },
+    { pageId: '2', excluded: 'unavailable' },
+  ]);
+  assert.deepEqual(report.split('\n\n').slice(1, 4), [
+    ['## Page 2', '- excluded: unavailable', '- reason: none'].join('\n'),
+    ['## Page 10', '- read version: UNKNOWN', '- kind: UNKNOWN', '- outcome: not decided'].join('\n'),
+    ['## Totals', '- confirmed: 0', '- refuted: 0', '- superseded: 0', '- holds: 0', '- unknown: 0',
+      '- reported-only: 0', '- excluded: 1', '- failed: 1'].join('\n'),
+  ]);
+  assert.doesNotMatch(report, /^- (measurement|verdict|command|excerpt):|unreviewed/m);
+});
+
 test('renderReport shows a --kind override with its classification and the measured reason', () => {
   const c = classifyClaim(snap(LIVE + FOOTER), true, 'doc');
   const m = M({ kind: 'doc', sourceClass: 'official-doc', command: 'curl -sL https://docs.example.org/queue', excerpt: 'Default port: 8443',
