@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { nativeQueueText } from "../../modules/control-plane/node/codex-queue-text.mts";
+
 import { recall, runRecallBroker, type BrokerResult } from "./kb-recall.mts";
 
 const QUERY = "How does the synthetic dispatch queue verify owner delivery?";
@@ -346,4 +348,20 @@ test("a tree kill slower than its grace period still ends the broker's child", a
   assert.equal(result.timedOut, true);
   if (process.platform === "win32") assert.equal(result.treeKill, "grace");
   await assertEnded(await child.pid(), () => late.detail() + evidence(result, recorded));
+});
+
+test("only the human question after a native queue notice reaches the broker", async (t) => {
+  const f = harness(t);
+  const notice = nativeQueueText(2);
+  assert.equal(await f.fetch(notice), null);
+  const outcome = await f.fetch(notice + "\r\n\r\n" + QUERY);
+  assert.equal(outcome?.status, "hit");
+  assert.deepEqual(f.queries, [QUERY]);
+});
+
+test("an ordinary CI-prefixed investigation reaches the broker as written", async (t) => {
+  const f = harness(t);
+  const input = "[ci] Investigate why our deployment is failing";
+  assert.equal((await f.fetch(input))?.status, "hit");
+  assert.deepEqual(f.queries, [input]);
 });

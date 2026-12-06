@@ -81,7 +81,7 @@ export const FLAGS = {
   space: { required: { space: "<key>" } },
   children: { required: { id: "<id>" } },
   related: { required: { space: "<key>", title: "<title>" }, optional: { topic: "<text>", id: "<id>", limit: "<n>" } },
-  search: { required: { space: "<key>", query: "<terms>" }, optional: { limit: "<n>", format: "recall" } },
+  search: { required: { space: "<key>", query: "<terms>" }, optional: { limit: "<n>", format: "recall|recall-cache-v1" } },
   list: { required: { space: "<key>" }, optional: { "title-contains": "<text>", label: "<name>", limit: "<n>" } },
   context: { required: { space: "<key>", id: "<id>" } },
   orphans: { required: { space: "<key>" } },
@@ -155,7 +155,7 @@ async function readRecallQuery(): Promise<Uint8Array> {
   let size = 0;
   for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
     size += chunk.byteLength;
-    if (size > 2400) throw new ConfluenceError("Recall query exceeds its byte limit.");
+    if (size > 4096) throw new ConfluenceError("Recall query exceeds its byte limit.");
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);

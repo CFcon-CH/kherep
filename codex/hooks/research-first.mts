@@ -7,7 +7,7 @@ import {
   brainSearchCommand, codexConfigPath, gitRepositoryOf, workspaceFor, type EnvLike,
 } from "./research-common.mts";
 import type { Exists } from "./research-transcript.mts";
-import { installedRecallEnvironment, recall, recallContext, type RecallOutput } from "./kb-recall.mts";
+import { installedRecallEnvironment, peerNoticeOnly, recall, recallContext, type RecallOutput } from "./kb-recall.mts";
 import { saveRecallEvidence } from "./kb-recall-evidence.mts";
 
 export function promptContext(
@@ -19,7 +19,8 @@ export function promptContext(
 ): string {
   const workspace = workspaceFor(value, env);
   if (!workspace) return "";
-  const payload = value as { cwd?: unknown };
+  const payload = value as { cwd?: unknown; prompt?: unknown };
+  if (peerNoticeOnly(payload.prompt)) return "";
   const lines = [
     "RESEARCH FIRST (ROUTING.md, Evidence first): classify this prompt. Answer a banal prompt directly. For a relevant prompt, research before answering:",
   ];

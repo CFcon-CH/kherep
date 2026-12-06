@@ -70,9 +70,10 @@ NEXT: <milestone> by <YYYY-MM-DD HH:MM> <zone>"
 Stay in that thread. If the Control Plane reports a held or limited exchange, stop and tell the
 operator; a new thread does not release it.
 
-Report at every state change, at every NEXT deadline, and before any deadline you will miss
-(`at-risk`, with the new NEXT). A failing required check is reported in the turn you learn of it, as
-`blocked` or `in-progress` with the check named in EVIDENCE. EVIDENCE is measured in this session or
+Send a REPORT only on a state change or when a deadline is due. Never send an `in-progress` REPORT.
+Send `at-risk` as soon as you know you will miss a deadline, with the new NEXT. Name a failing
+required check in EVIDENCE when it changes the state to `blocked`, `failed` or `at-risk`, or at the
+next due report. EVIDENCE is measured in this session or
 carries the worker's receipt line and the revision; a worker self-claim is not evidence. Ask one
 decision at a time with `QUESTION: <id> ...`, options named; the lead answers with
 `ANSWER: <id> ...`. The lead closes a package with `PACKAGE-CLOSED: <id> accepted` or
