@@ -281,3 +281,74 @@ test("LCOV function records may repeat a function name", () => {
     assert.deepEqual(validateLcov("SF:src/typed.mts\nDA:3,1\nFN:1,f\nFN:2,f\nFNDA:1,f\nFNDA:0,f\nFNF:2\nFNH:1\nend_of_record\n", root), { files: 1, lines: 1, hit: 1 });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("LCOV requires complete records with distinct relative source names", () => {
+  const root = fixture();
+  try {
+    const record = "SF:src/typed.mts\nDA:3,1\nend_of_record\n";
+    const absolute = join(root, "src/typed.mts").replaceAll("\\", "/");
+    const cases = [
+      ["blank report", " \n", /empty LCOV report/],
+      ["unterminated final record", record + "SF:src/zero.mts\nDA:1,0\n", /unterminated LCOV record/],
+      ["missing source", "DA:3,1\nend_of_record\n", /malformed LCOV source/],
+      ["multiple sources in one record", "SF:src/zero.mts\n" + record, /malformed LCOV source/],
+      ["repeated source record", record + record, /absolute or duplicate LCOV source/],
+      ["absolute source", `SF:${absolute}\nDA:3,1\nend_of_record\n`, /absolute or duplicate LCOV source/],
+    ] as const;
+    for (const [name, lcov, error] of cases) {
+      assert.throws(() => validateLcov(lcov, root), error, name);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("LCOV rejects malformed fields, unsafe counts, and repeated data records", () => {
+  const root = fixture();
+  try {
+    const unsafeCount = Number.MAX_SAFE_INTEGER + 1;
+    const cases = [
+      ["DA:2,-1", /malformed LCOV DA/],
+      [`DA:2,${unsafeCount}`, /LCOV line outside source or duplicate/],
+      ["DA:0,1", /LCOV line outside source or duplicate/],
+      ["DA:3,2", /LCOV line outside source or duplicate/],
+      ["BRDA:3,0,0", /malformed LCOV branch/],
+      ["BRDA:0,0,0,1", /malformed LCOV branch/],
+      ["BRDA:3,0,0,1\nBRDA:3,0,0,2", /duplicate or malformed LCOV branch/],
+      [`BRDA:3,0,0,${unsafeCount}`, /duplicate or malformed LCOV branch/],
+      ["FN:0,typed", /malformed LCOV function/],
+      ["FN:3,2,typed", /malformed LCOV function/],
+      ["FN:1,999,typed", /malformed LCOV function/],
+      [`FNDA:${unsafeCount},typed`, /malformed LCOV function hits/],
+      ["LF:1.5", /malformed LCOV totals/],
+      ["LF:1\nLF:1", /LCOV totals mismatch/],
+      ["BOGUS:1", /unknown LCOV record/],
+    ] as const;
+    for (const [fields, error] of cases) {
+      assert.throws(() => validateLcov(`SF:src/typed.mts\nDA:3,1\n${fields}\nend_of_record\n`, root), error, fields);
+    }
+    writeFileSync(join(root, "src/empty.mts"), "");
+    assert.throws(() => validateLcov("SF:src/empty.mts\nDA:1,1\nend_of_record\n", root), /LCOV line outside source or duplicate/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("LCOV requires line data, matching function identities, and actual line hits", () => {
+  const root = fixture();
+  try {
+    const cases = [
+      ["end_of_record\n", /LCOV has no actual hit data/],
+      ["SF:src/typed.mts\nLF:0\nLH:0\nend_of_record\n", /LCOV source has no line records/],
+      ["SF:src/typed.mts\nDA:3,1\nFN:1,6,typed\nFNDA:1,renamed\nend_of_record\n", /LCOV function records mismatch/],
+      ["SF:src/typed.mts\nDA:3,0\nFN:1,6,typed\nFNDA:1,typed\nBRDA:3,0,0,1\nend_of_record\n", /LCOV has no actual hit data/],
+    ] as const;
+    for (const [lcov, error] of cases) {
+      assert.throws(() => validateLcov(lcov, root), error, lcov);
+    }
+
+    const valid = [
+      "SF:src/typed.mts", "DA:3,1", "DA:5,0", "LF:2", "LH:1",
+      "FN:1,6,typed", "FNDA:1,typed", "FNF:1", "FNH:1",
+      "BRDA:3,0,0,1", "BRDA:3,0,1,0", "BRDA:3,0,2,-", "BRF:3", "BRH:1", "end_of_record",
+      "SF:src/zero.mts", "DA:1,0", "LF:1", "LH:0", "end_of_record",
+    ].join("\n");
+    assert.deepEqual(validateLcov(valid, root), { files: 2, lines: 3, hit: 1 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

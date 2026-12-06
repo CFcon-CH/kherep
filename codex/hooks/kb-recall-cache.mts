@@ -25,6 +25,8 @@ $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $me = $identity.Value
 $trusted = @($me, 'S-1-5-18', 'S-1-5-32-544')
+$sections = ([Security.AccessControl.AccessControlSections]::Access -bor
+  [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group)
 function CheckPath($target, $leaf) {
   $at = $target
   for ($depth = 0; $depth -lt 64; $depth++) {
@@ -33,7 +35,11 @@ function CheckPath($target, $leaf) {
     if (($attributes -band 1024) -ne 0 -or ($at -ne $target -and -not $directory)) { throw 'unsafe cache path' }
     $isRoot = $at -eq [IO.Path]::GetPathRoot($at)
     $private = $at -eq $leaf -or $at.StartsWith($leaf + '\', [StringComparison]::OrdinalIgnoreCase)
-    $acl = Get-Acl -LiteralPath $at -ErrorAction Stop
+    $acl = if ($directory) {
+      [IO.Directory]::GetAccessControl($at, $sections)
+    } else {
+      [IO.File]::GetAccessControl($at, $sections)
+    }
     $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
     $owners = $trusted
     if ($isRoot) { $owners += 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' }

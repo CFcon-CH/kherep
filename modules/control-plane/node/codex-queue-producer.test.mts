@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { takeTurn, TURN_SPACING_MS } from "./autonomy.mts";
 import { codexQueueIdle, pollCodexQueue } from "./codex-queue.mts";
+import { nativeQueueIdle, scheduleNativeQueue } from "./codex-queue-producer.mts";
 import { nativeQueueNode as fixture, NATIVE_OWNER as OWNER } from "./codex-queue-producer-fixture.mts";
 import { getMessage, getMessageProgress, markOffered, storeMessage } from "./inbox.mts";
 import { serviceAdmissionsIdle } from "./service-drain.mts";
@@ -173,4 +176,71 @@ test("S18: deferred native Queue rechecks revoked policy after the scheduled ser
   assert.equal(serviceAdmissionsIdle(node.paths, testServiceOwner), true);
   assert.deepEqual(getMessage(node.paths.inbox, id), original);
   assert.deepEqual(fs.readFileSync(file), bytes);
+});
+
+test("a pending producer submits one pointer for duplicated IDs and leaves later intake pending", async (t) => {
+  const node = fixture(t);
+  const first = node.add("synthetic first message");
+  const later = node.add("synthetic later message");
+  const queueId = "019d0000-0000-7000-8000-000000000001";
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+  const launches: string[][] = [];
+  const logs: string[] = [];
+  const base = node.deps();
+  const deps = { ...base, codex: {
+    ...base.codex,
+    spawn: ((_file: string, args: string[]) => {
+      launches.push(args);
+      queueMicrotask(() => {
+        child.stdout.write(`Queued message ${queueId} for thread ${OWNER}.\n`);
+        child.emit("exit", 0, null);
+        child.emit("close", 0, null);
+      });
+      return child;
+    }) as never,
+    reconcileQueue: async () => {},
+  } };
+  const log = (line: string) => logs.push(line);
+  scheduleNativeQueue(deps, OWNER, [first, first], undefined, log);
+  scheduleNativeQueue(deps, OWNER, [first, later], undefined, log);
+  await nativeQueueIdle();
+
+  assert.deepEqual(logs, []);
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0]?.at(-1), "Kherep: 1 peer message(s) waiting in your inbox.");
+  const dir = path.join(node.paths.dir, "codex-native-attempts", OWNER);
+  assert.deepEqual(fs.readdirSync(dir), [`${first}.json`]);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, `${first}.json`), "utf8"));
+  assert.deepEqual([saved.state, saved.queueId, saved.groupMessageIds], ["submitted", queueId, [first]]);
+  assert.equal(getMessage(node.paths.inbox, first)?.state, "accepted");
+  assert.equal(getMessage(node.paths.inbox, later)?.state, "accepted");
+  assert.deepEqual(node.fake.runs(), []);
+});
+
+test("a message offered during claim cancels the whole native batch before submission", async (t) => {
+  const node = fixture(t);
+  const ids = [node.add(), node.add()];
+  const dir = path.join(node.paths.dir, "codex-native-attempts", OWNER);
+  const calls: string[] = [];
+  const base = node.deps();
+  let offered = false;
+  const deps = { ...base, now: () => {
+    if (!offered && fs.existsSync(path.join(dir, `${ids[1]}.json`))) {
+      offered = true;
+      markOffered(node.paths.inbox, ids[0]!, T0);
+    }
+    return T0;
+  }, codex: { ...base.codex, spawn: () => assert.fail("a changed batch must never spawn"), reconcileQueue: async () => {} } };
+  scheduleNativeQueue(deps, OWNER, ids, undefined, line => calls.push(line));
+  await nativeQueueIdle();
+
+  assert.equal(offered, true);
+  assert.deepEqual(calls, []);
+  for (const id of ids) {
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, `${id}.json`), "utf8"));
+    assert.deepEqual([saved.state, saved.groupMessageIds, saved.queueId], ["cancelled-before-submit", ids, undefined]);
+  }
+  assert.equal(fs.existsSync(path.join(node.paths.dir, "codex-native-pending", `${OWNER}.json`)), false);
+  assert.equal(getMessage(node.paths.inbox, ids[0]!)?.state, "offered");
+  assert.equal(getMessage(node.paths.inbox, ids[1]!)?.state, "accepted");
 });

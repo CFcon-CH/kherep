@@ -17,7 +17,10 @@ export async function verifyWindowsCacheFrame(t: TestContext, directory: string,
   const spy = t.mock.method(childProcess, "spawnSync",
     (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => {
       request = { command, args, options };
-      return launch(command, args, options);
+      const script = args.at(-1);
+      assert.ok(script);
+      const noAutoload = "$PSModuleAutoLoadingPreference='None'\n";
+      return launch(command, [...args.slice(0, -1), noAutoload + script], options);
     });
   syncBuiltinESMExports();
   try {
@@ -70,7 +73,7 @@ const TRACE_STAGES = [
   ["if ($length -eq $bytes.Length)", "frame-eof", false],
   ["$leaf = $fields[1]", "frame-valid", false],
   ["$parent = [IO.Path]::GetDirectoryName($leaf)", "path-valid", false],
-  ["$acl = Get-Acl -LiteralPath $at -ErrorAction Stop", "first-acl-in", false],
+  ["$acl = if ($directory) {", "first-acl-in", false],
   ["$raw = [Security.AccessControl.RawSecurityDescriptor]::new", "first-acl-out", false],
   ["[Console]::Out.Write('ok')", "ready-to-reply", false],
 ] as const;

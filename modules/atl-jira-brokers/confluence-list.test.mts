@@ -59,13 +59,15 @@ function harness(env: string, route: Route) {
   const out: string[] = [];
   const err: string[] = [];
   const urls: string[] = [];
+  const methods: string[] = [];
   const injected: Injected = {
     env: { KHEREP_ATL_SITE: SITE, [env]: CRED_PATH },
     async readFile(path) {
       if (path !== CRED_PATH) throw new Error("no such file");
       return CRED_TEXT;
     },
-    async fetch(url) {
+    async fetch(url, options) {
+      methods.push(options?.method ?? "GET");
       if (new URL(url).origin === "https://auth.atlassian.com") return response(200, { access_token: "token", expires_in: 3600 });
       if (url.endsWith("/_edge/tenant_info")) return response(200, { cloudId: "cloud" });
       urls.push(url);
@@ -73,10 +75,11 @@ function harness(env: string, route: Route) {
     },
     log: (line) => { out.push(line); },
     logError: (line) => { err.push(line); },
+    writeOut: (chunk) => { out.push(chunk); },
     now: () => 1_000_000,
     semantic: async () => { throw new Error("list must not use the semantic search"); },
   };
-  return { out, err, urls, injected };
+  return { out, err, urls, methods, injected };
 }
 
 const rows = (out: string[]) => out.filter((line) => line.startsWith("page\t"));
@@ -154,6 +157,58 @@ for (const broker of BROKERS) {
     assert.deepEqual(out.slice(-3), ["total: 3", "shown: 3", "truncated: false"], "totalSize is not the total");
   });
 
+  test(`${broker.name} list rejects a blank label before any request`, async () => {
+    const { out, err, methods, injected } = harness(broker.env, INDEX);
+    assert.equal(await broker.run(["list", "--space", "KB", "--label", " \t "], injected), 1);
+    assert.deepEqual(err, ["--label is empty."]);
+    assert.deepEqual(out, []);
+    assert.deepEqual(methods, []);
+  });
+
+  test(`${broker.name} list follows a wiki-prefixed label cursor as given`, async () => {
+    const next = "/wiki/rest/api/search?cursor=label-next";
+    const search: Route = (url) => {
+      if (!url.includes("/wiki/rest/api/search")) return undefined;
+      if (url.endsWith(next)) return response(200, { results: [{ content: { id: "10003" } }] });
+      return response(200, {
+        results: [{ content: { id: "10002" } }],
+        _links: { next },
+      });
+    };
+    const { out, err, urls, methods, injected } = harness(broker.env, (url) => search(url) ?? INDEX(url));
+    assert.equal(await broker.run(["list", "--space", "KB", "--label", "reviewed"], injected), 0);
+    assert.deepEqual(err, []);
+    const searchUrls = urls.filter((url) => url.includes("/rest/api/search"));
+    assert.equal(searchUrls.length, 2);
+    assert.equal(searchUrls[1], "https://api.atlassian.com/ex/confluence/cloud" + next);
+    assert.deepEqual(methods, ["POST", "GET", "GET", "GET", "GET", "GET", "GET"], "only the token request uses POST");
+    assert.deepEqual(out, [
+      `page\t10002\tDecision 2\t${SITE}/wiki/spaces/KB/pages/10002`,
+      `page\t10003\tRunbook 3\t${SITE}/wiki/spaces/KB/pages/10003`,
+      "total: 2", "shown: 2", "truncated: false",
+    ]);
+  });
+
+  test(`${broker.name} list keeps observed label matches when a CQL page omits results`, async () => {
+    const noResults = "/rest/api/search?cursor=no-results";
+    const search: Route = (url) => {
+      if (!url.includes("/wiki/rest/api/search")) return undefined;
+      if (url.endsWith(noResults)) return response(200, { _links: { next: "/rest/api/search?cursor=unused" } });
+      if (url.includes("cursor=")) return undefined;
+      return response(200, {
+        results: [{ content: { id: "10002" } }],
+        _links: { next: noResults },
+      });
+    };
+    const { out, err, urls, injected } = harness(broker.env, (url) => search(url) ?? INDEX(url));
+    assert.equal(await broker.run(["list", "--space", "KB", "--label", "reviewed"], injected), 0);
+    assert.deepEqual(err, []);
+    assert.deepEqual(rows(out), [`page\t10002\tDecision 2\t${SITE}/wiki/spaces/KB/pages/10002`]);
+    const searchUrls = urls.filter((url) => url.includes("/rest/api/search"));
+    assert.equal(searchUrls.length, 2);
+    assert.equal(new URL(searchUrls[1]).searchParams.get("cursor"), "no-results");
+  });
+
   test(`${broker.name} list --label ends on a label cursor that repeats`, async () => {
     let calls = 0;
     const search: Route = (url) => {
@@ -192,6 +247,20 @@ for (const broker of BROKERS) {
     const missing = harness(broker.env, INDEX);
     assert.equal(await broker.run(["list"], missing.injected), 1);
     assert.deepEqual(missing.out, []);
+  });
+
+  test(`${broker.name} list refuses a nonnumeric space ID before reading its inventory`, async () => {
+    const malformedSpace: Route = (url) => {
+      if (url.endsWith("/wiki/api/v2/spaces?keys=KB")) {
+        return response(200, { results: [{ ...SPACES.KB, id: "not-a-number" }] });
+      }
+      return undefined;
+    };
+    const { out, err, urls, injected } = harness(broker.env, malformedSpace);
+    assert.equal(await broker.run(["list", "--space", "KB"], injected), 1);
+    assert.deepEqual(err, ["Space id must be numeric."]);
+    assert.deepEqual(out, []);
+    assert.deepEqual(urls, ["https://api.atlassian.com/ex/confluence/cloud/wiki/api/v2/spaces?keys=KB"]);
   });
 
   test(`${broker.name} list prints total 0 with exit 0 when nothing matches`, async () => {
