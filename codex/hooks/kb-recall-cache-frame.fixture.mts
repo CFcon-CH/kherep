@@ -78,34 +78,74 @@ const TRACE_STAGES = [
   ["[Console]::Out.Write('ok')", "ready-to-reply", false],
 ] as const;
 
+const TRACE_ROLES = ["setup", "base", "parent", "leaf", "slot"] as const;
+const TRACE_DEPTHS = ["outside", "first", "ancestor"] as const;
+const GUARD_REASONS = ["path", "owner", "ACL", "ACE", "access", "ancestor", "depth", "input", "target"] as const;
+const SITE_MARKERS = [
+  ["$attributes = [int][IO.File]::GetAttributes($at)", "attributes"],
+  ["$acl = if ($directory) {", "acl-retrieval"],
+  ["$raw = [Security.AccessControl.RawSecurityDescriptor]::new", "descriptor-decode"],
+  ["$owners = $trusted", "descriptor-policy"],
+  ["[void][IO.Directory]::CreateDirectory($parent)", "directory-create", "parent"],
+  ["$rules = [Security.AccessControl.DirectorySecurity]::new()", "directory-policy", "leaf"],
+  ["[void][IO.Directory]::CreateDirectory($leaf, $rules)", "directory-create", "leaf"],
+  ["if (-not $create -or (Test-Path -LiteralPath $file))", "slot-exists", "slot"],
+] as const;
+
 function diagnosticCommand(bin: string, args: string[]): string[] | undefined {
   if (bin !== "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" ||
     !Array.isArray(args) || args.length !== 5 || args.slice(0, 4).join(" ") !== "-NoLogo -NoProfile -NonInteractive -Command") return;
   const lines = args[4].split("\n");
   const fixed = (stage: string) => "[Console]::Error.WriteLine('" + TRACE_PREFIX + stage + "'); [Console]::Error.Flush()";
-  for (const [anchor, stage, after] of TRACE_STAGES) {
+  const roleDepth = (role: string) => "$script:kherepDiagRole = '" + role + "'; $script:kherepDiagDepth = 'outside'";
+  function insert(anchor: string, marker: string, after = false): boolean {
     const indexes = lines.flatMap((line, index) => line.trimStart().startsWith(anchor) ? [index] : []);
-    if (indexes.length !== 1) return;
+    if (indexes.length !== 1) return false;
+    lines.splice(indexes[0] + Number(after), 0, marker);
+    return true;
+  }
+  for (const [anchor, stage, after] of TRACE_STAGES) {
     let marker = fixed(stage);
-    if (stage === "entered") marker += "; $script:kherepDiagFirstAcl = $true";
+    if (stage === "entered") marker += "; $script:kherepDiagFirstAcl = $true; $script:kherepDiagSite = 'setup'; " + roleDepth("setup");
     if (stage === "first-acl-in") marker = "if ($script:kherepDiagFirstAcl) { " + marker + " }";
     if (stage === "first-acl-out") marker = "if ($script:kherepDiagFirstAcl) { " + marker + "; $script:kherepDiagFirstAcl = $false }";
-    lines.splice(indexes[0] + Number(after), 0, marker);
+    if (!insert(anchor, marker, after)) return;
+  }
+  if (!insert("for ($depth = 0; $depth -lt 64; $depth++) {",
+    "$script:kherepDiagDepth = if ($depth -eq 0) { 'first' } else { 'ancestor' }", true)) return;
+  for (const [anchor, stage, role] of SITE_MARKERS) {
+    if (!insert(anchor, (role ? roleDepth(role) + "; " : "") + "$script:kherepDiagSite = '" + stage + "'")) return;
+  }
+  let script = lines.join("\n");
+  for (const [target, role] of [["baseDir", "base"], ["parent", "parent"], ["leaf", "leaf"], ["file", "slot"]]) {
+    const invocation = "CheckPath $" + target + " $leaf";
+    if (script.split(invocation).length !== 2) return;
+    script = script.replace(invocation, () => roleDepth(role) + "; " + invocation);
   }
   const tail = "} catch { exit 1 }";
-  if (lines.filter(line => line === tail).length !== 1) return;
-  return [...args.slice(0, -1), lines.join("\n").replace(tail, () => "} catch { " + fixed("refused") + "; exit 1 }")];
+  if (script.split(tail).length !== 2) return;
+  // Only exact messages from the existing explicit guards can name a guard. Native failures use the last fixed site.
+  const guards = GUARD_REASONS.map(reason => "'unsafe cache " + reason + "' { 'guard-" + reason.toLowerCase() + "' }").join("; ");
+  const refusal = "$kind = switch -CaseSensitive -Exact ($_.Exception.Message) { " + guards +
+    "; default { $script:kherepDiagSite } }; [Console]::Error.WriteLine('" + TRACE_PREFIX +
+    "refused:' + $kind + '/' + $script:kherepDiagRole + '/' + $script:kherepDiagDepth); [Console]::Error.Flush()";
+  return [...args.slice(0, -1), script.replace(tail, () => "} catch { " + refusal + "; exit 1 }")];
 }
 
 function diagnosticStderr(forward: (data: Buffer) => void) {
   const labels = [...TRACE_STAGES.map(stage => stage[1]), "refused"];
-  const known = labels.flatMap(label => ["\n", "\r\n"].map(end => [TRACE_PREFIX + label + end, label] as const));
+  const reasons = ["setup", ...SITE_MARKERS.map(item => item[1]), ...GUARD_REASONS.map(reason => "guard-" + reason.toLowerCase())];
+  const refusals = reasons.flatMap(reason => TRACE_ROLES.flatMap(role => TRACE_DEPTHS.map(depth => [reason, role, depth].join("/"))));
+  const fields = [...TRACE_STAGES.map(stage => stage[1]), ...refusals.map(value => "refused:" + value)];
+  const known = fields.flatMap(label => ["\n", "\r\n"].map(end => [TRACE_PREFIX + label + end, label] as const));
   const phases: string[] = [];
+  let refusal: string | undefined;
   let pending = "";
   let atLineStart = true;
   const pass = (text: string) => forward(Buffer.from(text, "latin1"));
   return {
     phases,
+    get refusal() { return refusal; },
     write(input: Buffer) {
       const bytes = input.toString("latin1");
       for (let offset = 0; offset < bytes.length;) {
@@ -118,7 +158,10 @@ function diagnosticStderr(forward: (data: Buffer) => void) {
           const candidate = pending + fragment;
           pending = "";
           const record = phases.length < labels.length ? known.find(item => item[0] === candidate) : undefined;
-          if (record) phases.push(record[1]);
+          if (record && record[1].startsWith("refused:") && refusal === undefined) {
+            refusal = record[1].slice("refused:".length);
+            phases.push("refused");
+          } else if (record && !record[1].startsWith("refused:")) phases.push(record[1]);
           else if (newline < 0 && phases.length < labels.length && known.some(item => item[0].startsWith(candidate))) {
             pending = candidate;
             return;
@@ -146,7 +189,7 @@ beforeEach(t => {
   let reportIncomplete: (() => void) | undefined;
   function report(mode: string, started: number, trace: ReturnType<typeof diagnosticStderr>, outcome: string) {
     context.diagnostic("Windows ACL " + mode + ": " + outcome + ", after " + Math.round(performance.now() - started) +
-      "ms, phases=" + (trace.phases.join(",") || "none"));
+      "ms, phases=" + (trace.phases.join(",") || "none") + (trace.refusal ? ", refusal=" + trace.refusal : ""));
   }
 
   const write = context.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
