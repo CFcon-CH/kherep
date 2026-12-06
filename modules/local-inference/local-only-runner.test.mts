@@ -68,3 +68,44 @@ for (const status of [200, 302]) {
     assert.equal(calls[0]?.path, "/v1/models");
   });
 }
+
+test("local-only rejects an endpoint with a query or fragment before transport", async t => {
+  for (const suffix of ["?fixture=1", "#fixture"]) {
+    const { runtime, activity, args } = setup(t, "local", "http://localhost:1/v1" + suffix);
+    runtime.requestJson = async () => { activity.push("request"); return {}; };
+    await assert.rejects(run([...args, "--local-only"], runtime), /unadorned loopback endpoint/);
+    assert.deepEqual(activity, []);
+  }
+});
+
+test("the generic option parser cannot supply a value for the local-only flag", async t => {
+  const { runtime, activity, args } = setup(t, "local");
+  runtime.requestJson = async () => { activity.push("request"); return {}; };
+  await assert.rejects(run([...args, "--localOnly", "false"], runtime), /Use --local-only without a value/);
+  assert.deepEqual(activity, []);
+});
+
+for (const localOnly of [true, false]) {
+  test((localOnly ? "local-only" : "ordinary") + " uses the configured file when no config is injected", async t => {
+    const { runtime, activity, args } = setup(t, "local");
+    const config = runtime.config!;
+    delete config.backends.mac!.keepAlive;
+    const configPath = path.join(runtime.env!.KHEREP_WORKSPACE!, "inference-config.json");
+    writeFileSync(configPath, JSON.stringify(config));
+    delete runtime.config;
+    runtime.env!.KHEREP_LOCAL_CONFIG = configPath;
+    const calls: string[] = [];
+    runtime.requestJson = async (url) => {
+      const pathname = new URL(url).pathname;
+      calls.push(pathname);
+      return pathname.endsWith("/models")
+        ? { data: [{ id: "fixture-model" }] }
+        : { choices: [{ message: { content: "synthetic result" } }] };
+    };
+    const result = await run(localOnly ? [...args, "--local-only"] : args, runtime);
+    assert.deepEqual(calls, ["/v1/models", "/v1/chat/completions"]);
+    assert.equal(result.model, "fixture-model");
+    assert.equal(result.transport, "local");
+    assert.deepEqual(activity, []);
+  });
+}

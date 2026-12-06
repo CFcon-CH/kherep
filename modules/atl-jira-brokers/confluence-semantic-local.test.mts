@@ -386,3 +386,78 @@ test("a held lock of a live process makes the second caller fail closed as busy;
   stale.box.write("ranker.lock", JSON.stringify({ pid: 999_999, at: Date.now() }));
   assert.equal((await stale.search()).error, undefined);
 });
+
+for (const reason of ["no-ep", "ep-init", "oom"] as const) {
+  test("explicit search reports the recognized GPU verify failure " + reason, async (t) => {
+    const s = setup({ devices: { devices: { dml: { ok: false, reason }, cpu: { ok: true } } } });
+    t.after(s.remove);
+    assert.equal((await s.search()).error, undefined);
+    assert.deepEqual(s.workers.launches, ["cpu"]);
+    assert.match(s.traces[0]!, new RegExp("\\tdevice=cpu\\tfallback=" + reason + "\\t"));
+  });
+}
+
+test("recall reuses an eligible worker and refuses to rank after its free memory drops", async (t) => {
+  const start = Date.now();
+  const s = setup({}, { env: RECALL, start, now: () => start });
+  t.after(s.remove);
+  assert.equal((await s.search()).error, undefined);
+  assert.equal((await s.search()).error, undefined);
+  assert.match(s.traces[1]!, /\tworker=reused\t/);
+  const scored = s.scorer.scored.length;
+  const request = s.session.session.request;
+  let free = 16;
+  s.deps.localRanker!.freemem = () => free * GB;
+  s.session.session.request = async (spec) => {
+    free = 1;
+    return request(spec);
+  };
+  assert.match((await s.search()).error ?? "", /not enough free memory/);
+  assert.equal(s.scorer.scored.length, scored);
+  assert.deepEqual(s.workers.launches, ["dml"]);
+  assert.equal(s.traces.length, 2);
+});
+
+test("startup rechecks the absolute deadline after taking an otherwise available worker lock", async (t) => {
+  const start = Date.now();
+  let clock = start;
+  const s = setup({}, { start, now: () => clock, env: { KHEREP_LOCAL_TIMEOUT_MS: "1000" } });
+  t.after(s.remove);
+  s.deps.localRanker!.lock!.now = () => (clock = start + 1000);
+  assert.match((await s.search()).error ?? "", /exceeded 1 s before the model loaded/);
+  assert.equal(s.session.specs.length, 1);
+  assert.deepEqual(s.workers.launches, []);
+});
+
+for (const refusal of ["unverified", "memory", "deadline"] as const) {
+  test("GPU startup memory refusal does not start an ineligible CPU: " + refusal, async (t) => {
+    const start = Date.now();
+    let clock = start;
+    const s = setup({}, { ...MAC, start, now: () => clock, env: { KHEREP_LOCAL_TIMEOUT_MS: "1000" } });
+    t.after(s.remove);
+    if (refusal === "unverified") verdicts(s, { coreml: { ok: true }, cpu: { ok: false } });
+    bench(s, { coreml: benchEntry(100, 5200), cpu: benchEntry(100, 1600) });
+    let readings = 0;
+    s.deps.localRanker!.freemem = () => {
+      readings++;
+      if (readings === 3 && refusal === "deadline") clock = start + 1000;
+      return (readings === 1 ? 8 : refusal === "memory" ? 1 : 2) * GB;
+    };
+    const expected = { unverified: /CPU device.*did not pass verify/, memory: /not enough free memory/, deadline: /exceeded 1 s before the model loaded/ };
+    assert.match((await s.search()).error ?? "", expected[refusal]);
+    assert.equal(s.session.specs.length, 1);
+    assert.deepEqual(s.workers.launches, []);
+    assert.deepEqual(s.traces, []);
+  });
+}
+
+test("a late GPU load failure cannot fall back to an unverified CPU", async (t) => {
+  const s = setup({ devices: { devices: { dml: { ok: true }, cpu: { ok: false } } } }, {
+    failLoad: { dml: new ScorerError("ep-init", "synthetic GPU initialization failure") },
+  });
+  t.after(s.remove);
+  assert.match((await s.search()).error ?? "", /no device of the local ranker passed verify/);
+  assert.deepEqual(s.workers.launches, ["dml"]);
+  assert.deepEqual(s.scorer.scored, []);
+  assert.deepEqual(s.traces, []);
+});
