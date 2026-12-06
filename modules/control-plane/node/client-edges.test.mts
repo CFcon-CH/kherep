@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { makeEnvelope, parseEnvelope, type Envelope } from "../protocol.mts";
+import { makeEnvelope, parseEnvelope, type Envelope, type SessionInfo } from "../protocol.mts";
+import { messageStatusAck } from "../protocol-messages.mts";
 import { NodeClient, type ClientOptions } from "./client.mts";
 import { generateIdentity } from "./identity.mts";
 import { DEFAULT_POLICY, type NodePolicy } from "./policy.mts";
@@ -119,4 +120,45 @@ test("an enabled remote MCP without a stored credential marks the registration f
   present = false;
   const frames = decode(await node.refreshPolicy(MCP_POLICY));
   assert.ok(frames.length > 0, "the registration is published again");
+});
+
+test("failed session discovery preserves the last announced snapshot and does not start MCP publication", async () => {
+  const initial: SessionInfo[] = [{ sessionId: "session-a", runtime: "codex", state: "running" }];
+  let rows = initial, discoveryFails = false, publicationAttempts = 0;
+  const { node, log } = client(MCP_POLICY, { sessions: async () => {
+    if (discoveryFails) throw new Error("synthetic listing failure");
+    return rows;
+  } });
+  const first = decode(await node.onFrame(frame("event", { name: "auth.ok" })));
+  assert.deepEqual(first.find(entry => entry.type === "sessions.snapshot")?.body, { sessions: initial });
+
+  discoveryFails = true;
+  assert.deepEqual(await node.sessionsSnapshot(), []);
+  assert.equal(await node.sessionsBeforeMcpIntents(async () => { publicationAttempts++; return true; }), null);
+  assert.equal(publicationAttempts, 0);
+  assert.deepEqual(log, [
+    "kherep-node: session listing failed, snapshot skipped: synthetic listing failure",
+    "kherep-node: native session discovery failed, registration skipped: synthetic listing failure",
+  ]);
+
+  discoveryFails = false;
+  assert.deepEqual(await node.sessionsSnapshot(), [], "recovery with unchanged sessions needs no duplicate snapshot");
+  rows = [];
+  const recovered = decode(await node.sessionsSnapshot());
+  assert.deepEqual(recovered.map(entry => ({ type: entry.type, body: entry.body })), [
+    { type: "sessions.snapshot", body: { sessions: [] } },
+  ]);
+});
+
+test("a malformed final message status reaches neither local storage nor the Worker acknowledgement lane", async () => {
+  const updates: unknown[] = [];
+  const { node } = await authed(DEFAULT_POLICY, { sentUpdate: (messageId, state) => updates.push({ messageId, state }) });
+  assert.deepEqual(await node.onFrame(frame("message.status", { messageId: "invalid", state: "delivered" })), []);
+  assert.deepEqual(updates, []);
+  const valid = { messageId: MESSAGE, state: "delivered" };
+  const acknowledgements = decode(await node.onFrame(frame("message.status", valid)));
+  assert.deepEqual(updates, [valid]);
+  assert.deepEqual(acknowledgements.map(entry => ({ type: entry.type, body: entry.body })), [
+    { type: "event", body: messageStatusAck(MESSAGE, "delivered") },
+  ]);
 });
