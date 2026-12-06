@@ -15,7 +15,10 @@ test("normalizes UTF-8 text to LF without changing binary files", (t) => {
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   fs.writeFileSync(path.join(root, "text.md"), "one\r\ntwo\r\n");
   fs.writeFileSync(path.join(root, "binary.bin"), Buffer.from([0, 13, 10, 255]));
+  const malformed = Buffer.from([0xc3, 0x28, 13, 10]);
+  fs.writeFileSync(path.join(root, "malformed-utf8.bin"), malformed);
   normalizeTextTree(root);
+  assert.deepEqual(fs.readFileSync(path.join(root, "malformed-utf8.bin")), malformed);
   assert.equal(fs.readFileSync(path.join(root, "text.md"), "utf8"), "one\ntwo\n");
   assert.deepEqual(fs.readFileSync(path.join(root, "binary.bin")), Buffer.from([0, 13, 10, 255]));
 });
@@ -136,4 +139,43 @@ test("a linked component directory is refused", (t) => {
   fs.rmSync(path.join(ctx.plugin, "agents"), { recursive: true });
   fs.symlinkSync(path.join(ctx.plugin, "commands"), path.join(ctx.plugin, "agents"), "junction");
   assert.throws(() => ctx.run(), /component link is not allowed/);
+});
+
+test("an existing snapshot and its manifest are never replaced", t => {
+  const ctx = fixture(t);
+  const entries = ctx.run();
+  const manifest = path.join(ctx.destination, "manifest.json");
+  const before = fs.readFileSync(manifest);
+  write(path.join(ctx.plugin, "agents", "helper.md"), "changed source\n");
+
+  assert.throws(() => ctx.run(), /Snapshot target already exists/);
+  assert.deepEqual(fs.readFileSync(manifest), before);
+  assert.equal(fs.readFileSync(path.join(ctx.bundled, "agents", "helper.md"), "utf8"), "agent\n");
+  assert.equal(ctx.load().get("demo@market")?.contentSha256, entries[0].contentSha256);
+  assert.deepEqual(fs.readdirSync(ctx.root), ["installed", "plugin-sources"]);
+});
+
+test("a missing second source aborts the entire snapshot and removes staged files", t => {
+  const ctx = fixture(t);
+  const registry = {
+    "demo@market": [{ installPath: ctx.plugin, version: "1.2.3" }],
+    "missing@market": [{ installPath: path.join(ctx.root, "not-installed"), version: "1.0.0" }],
+  };
+  const capabilities: Pick<Capabilities, "plugins"> = { plugins: [
+    { id: "demo@market", mode: "project" },
+    { id: "missing@market", mode: "agent" },
+  ] };
+  assert.throws(() => snapshot(registry, ctx.destination, { capabilities, overlay: {} }),
+    /plugin directory is missing or linked: missing@market/);
+  assert.deepEqual(fs.readdirSync(ctx.root), ["installed"]);
+});
+
+test("a source without registry version metadata gets an explicit unknown version", t => {
+  const ctx = fixture(t);
+  const entries = snapshot({ "demo@market": [{ installPath: ctx.plugin }] }, ctx.destination,
+    { capabilities: { plugins: [{ id: "demo@market", mode: "project" }] }, overlay: {} });
+  assert.equal(entries[0].version, "unknown");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(ctx.destination, "manifest.json"), "utf8")),
+    { schemaVersion: 1, plugins: entries });
+  assert.equal(ctx.load().get("demo@market")?.contentSha256, entries[0].contentSha256);
 });

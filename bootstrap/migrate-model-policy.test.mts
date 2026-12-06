@@ -103,9 +103,9 @@ test("a host the policy installer reached, or with a user file, is never migrate
   assert.equal(migrate(owned, SHIPPED, { KHEREP_ALLOWED_MODELS: "x" }), null);
 });
 
-function cli(home: string, env: Record<string, string | undefined>) {
+function cli(home: string, env: Record<string, string | undefined>, shipped = SHIPPED) {
   const out = path.join(home, "migrated.json");
-  const result = spawnSync(process.execPath, [CLI, home, SHIPPED, out], {
+  const result = spawnSync(process.execPath, [CLI, home, shipped, out], {
     encoding: "utf8", env: { ...process.env, KHEREP_ALLOWED_MODELS: undefined, KHEREP_AGENT_MODEL_POLICY: undefined, ...env },
   });
   return { ...result, out };
@@ -129,6 +129,8 @@ test("the CLI writes a loadable override only when it captured something and pri
 // Issue #906: a value is the rest of its line after "model:" or "effort:", trimmed in code.
 test("frontmatter values are trimmed, and a line break inside a value drops the line", () => {
   const cases: [string, Record<string, string>][] = [
+    ["Body text\nmodel: opus\n", {}],
+    ["---\nmodel: opus\nwithout a closing marker", {}],
     ["---\nmodel:  opus  \neffort:\thigh\n---\n", { model: "opus", effort: "high" }],
     ["---\nmodel:\n---\n", { model: "" }],
     ["---\nmodel: a b \r\n---\n", { model: "a b" }],
@@ -139,4 +141,51 @@ test("frontmatter values are trimmed, and a line break inside a value drops the 
   const started = performance.now();
   assert.deepEqual(liveFrontmatter(`---\nmodel:${" ".repeat(50_000)}x${" ".repeat(50_000)}\ry\n---\n`), {});
   assert.ok(performance.now() - started < 200, "linear on a long blank run");
+});
+
+test("malformed legacy model declarations are diagnosed without discarding a valid choice", () => {
+  const instance = legacyHome({ "win-agent": legacyAgent("win-agent", ["model: multiple words"]) });
+  const result = migrate(instance, SHIPPED, {
+    KHEREP_ALLOWED_MODELS: "not a model,sonnet",
+    KHEREP_AGENT_MODEL_POLICY: JSON.stringify({
+      "kherep-builder": ["sonnet"], "atlassian-broker": 7, "mac-agent": "unlisted-model",
+    }),
+  });
+  assert.ok(result);
+  assert.deepEqual(result.policy.agents, { "kherep-builder": { model: "sonnet" } });
+  assert.ok(!Object.hasOwn(result.policy.models, "not a model"));
+  assert.ok(!Object.hasOwn(result.policy.models, "unlisted-model"));
+  assert.match(result.notes.join("\n"), /KHEREP_ALLOWED_MODELS lists a value that is not one model name/);
+  assert.match(result.notes.join("\n"), /KHEREP_AGENT_MODEL_POLICY gives atlassian-broker a model outside the catalog/);
+  assert.match(result.notes.join("\n"), /KHEREP_AGENT_MODEL_POLICY gives mac-agent a model outside the catalog/);
+  assert.match(result.notes.join("\n"), /win-agent\.md model is not one model name/);
+});
+
+test("the CLI leaves an existing user override unchanged and writes no second file", () => {
+  const instance = legacyHome();
+  const policy = path.join(instance, "kherep", "model-policy.user.json");
+  fs.mkdirSync(path.dirname(policy));
+  const saved = '{"schema_version":1,"agents":{}}\n';
+  fs.writeFileSync(policy, saved);
+
+  const result = cli(instance, { KHEREP_ALLOWED_MODELS: "sonnet" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no migration/);
+  assert.equal(fs.existsSync(result.out), false);
+  assert.equal(fs.readFileSync(policy, "utf8"), saved);
+});
+
+test("invalid CLI arguments and a malformed shipped policy cannot publish an override", () => {
+  const usage = spawnSync(process.execPath, [CLI], { encoding: "utf8" });
+  assert.equal(usage.status, 2);
+  assert.match(usage.stderr, /usage: migrate-model-policy\.mts/);
+
+  const instance = legacyHome();
+  const malformed = path.join(instance, "malformed.json");
+  fs.writeFileSync(malformed, "{");
+  const result = cli(instance, { KHEREP_ALLOWED_MODELS: "sonnet" }, malformed);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^FATAL: /);
+  assert.equal(result.stdout, "");
+  assert.equal(fs.existsSync(result.out), false);
 });

@@ -133,3 +133,32 @@ test("a missing file and an unedited old template both become the block alone", 
   assert.match(drift.out, /ok\s+project\/CLAUDE\.md/);
   assert.match(drift.out, /ok\s+project\/AGENTS\.md/);
 });
+
+test("capture writes only the LF managed body and preserves output when the block is missing", (t) => {
+  const f = fixture(t);
+  const live = path.join(f.ws, "CLAUDE.md");
+  const output = path.join(f.root, "captured-project.md");
+  const managed = ["# Synthetic project rules", "", "- managed rule only"];
+  const original = Buffer.from([
+    "# Operator prefix", "", PROJECT_RULES_START, ...managed, PROJECT_RULES_END, "", "Operator suffix", "",
+  ].join("\r\n"));
+  fs.writeFileSync(live, original);
+  fs.writeFileSync(output, "previous synthetic template\n");
+  const capture = () => spawnSync(process.execPath, [path.join(HERE, "project-rules-block.mts"), "capture", live, output],
+    { cwd: f.ws, env: env(f), encoding: "utf8" });
+
+  const captured = capture();
+  assert.ifError(captured.error);
+  assert.equal(captured.status, 0, captured.stderr);
+  const expected = Buffer.from(managed.join("\n") + "\n");
+  assert.deepEqual(fs.readFileSync(output), expected);
+  assert.deepEqual(fs.readFileSync(live), original);
+
+  const unmarked = Buffer.from(OPERATOR.AGENTS);
+  fs.writeFileSync(live, unmarked);
+  const refused = capture();
+  assert.ifError(refused.error);
+  assert.equal(refused.status, 3, refused.stderr);
+  assert.deepEqual(fs.readFileSync(output), expected);
+  assert.deepEqual(fs.readFileSync(live), unmarked);
+});
