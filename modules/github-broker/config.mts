@@ -37,7 +37,7 @@ export function validatePolicy(value: unknown, runtime: Runtime, request: Reques
     if (p.enabled !== true) fail('policy-disabled');
     if (p.version !== 1 && p.version !== 2) fail('policy-invalid');
     const v2 = p.version === 2, admitted: readonly string[] = v2 ? [...ISSUE_OPERATIONS, ...GITHUB_OPERATIONS] : ISSUE_OPERATIONS;
-    const runtimes = object(p.runtimes); exact(runtimes, ['claude','codex']);
+    const runtimes = object(p.runtimes); exact(runtimes, ['claude','codex','qwen']);
     for (const v of Object.values(runtimes)) {
       const i = object(v); exact(i,['appId','clientId','botId','botLogin','installationId','keyRef','operations','repositories',...(v2?['allowedAuthorBotIds']:[])]);
       if (![i.appId,i.botId,i.installationId].every(positive) || typeof i.clientId !== 'string' || !/^[A-Za-z0-9_.-]{1,100}$/.test(i.clientId) || typeof i.botLogin !== 'string' || !/^[A-Za-z0-9_-]{1,100}\[bot\]$/.test(i.botLogin) || typeof i.keyRef !== 'string' || !/^[A-Za-z0-9_-]{1,80}\.pem$/.test(i.keyRef)) fail('policy-invalid');
@@ -48,7 +48,9 @@ export function validatePolicy(value: unknown, runtime: Runtime, request: Reques
           || repo.ready !== undefined && !validReady(repo.ready)) fail('policy-invalid'); }
     }
     const values = Object.values(runtimes) as Identity[];
-    if (values.length === 2 && ['appId','clientId','botId','installationId','keyRef'].some(k => values[0][k as keyof Identity] === values[1][k as keyof Identity])) fail('policy-invalid');
+    // Distinct identities are required between every pair of configured runtimes.
+    for (let a=0;a<values.length;a++) for (let b=a+1;b<values.length;b++)
+      if (['appId','clientId','botId','installationId','keyRef'].some(k => values[a][k as keyof Identity] === values[b][k as keyof Identity])) fail('policy-invalid');
     for (const i of values) {
       const ids = i.allowedAuthorBotIds;
       if (ids !== undefined && (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length || ids.some(id => !values.some(o => o.botId === id)))) fail('policy-invalid');

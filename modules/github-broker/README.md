@@ -1,8 +1,9 @@
 # GitHub App broker
 
-Two local Node entrypoints share one implementation: `github-claude.mts` binds
-Claude; `github-codex.mts` binds Codex. Two more, `github-claude-credential.mts`
-and `github-codex-credential.mts`, are the git credential helpers that only the
+Three local Node entrypoints share one implementation: `github-claude.mts` binds
+Claude, `github-codex.mts` binds Codex and `github-qwen.mts` binds Qwen. Three
+more, `github-claude-credential.mts`, `github-codex-credential.mts` and
+`github-qwen-credential.mts`, are the git credential helpers that only the
 broker's own `branch.push` starts. Source installation is disabled by default.
 No App, key, installation, repository policy or permission is provisioned by an
 installer. Actual operator identities and native activation are separate gates.
@@ -284,8 +285,8 @@ To enable `pr.ready`, list it in the selected runtime's operations and add
 `"ready": {"workflowId": 123}` to its repository entry. Use the positive numeric
 ID of the trusted Actions workflow. An omitted opt-in returns `policy-invalid`
 before any key read or provider call.
-Policy schema version 1 contains `enabled`, `runtimes.claude` and/or
-`runtimes.codex`. Each runtime names appId, clientId, botId, botLogin,
+Policy schema version 1 contains `enabled`, `runtimes.claude`, `runtimes.codex` and/or
+`runtimes.qwen`. Each runtime names appId, clientId, botId, botLogin,
 installationId, keyRef (a flat `.pem` reference), allowed operations and
 repositories (`slug`, numeric `id`, optional `moduleLabels`, in version 2 optional
 `merge` and `ready`). Configuration is maintained outside source

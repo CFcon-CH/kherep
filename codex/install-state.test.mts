@@ -126,6 +126,58 @@ test("refuses duplicate tables in the written config and rolls back owned target
   assert.equal(fs.existsSync(receiptTarget), false);
 });
 
+for (const [problem, invalidAssignments] of [
+  ["an invalid bare value", "value = unquoted_text\n"],
+  ["a duplicate key", 'value = "keep"\nvalue = "second"\n'],
+] as const) {
+  test("refuses " + problem + " in the written config and restores prior bytes", (t) => {
+    const { root, codexHome, installOptions, workspace } = fixture();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const configTarget = path.join(codexHome, "config.toml");
+    const receiptTarget = path.join(codexHome, "orchestra", "parity-receipt.json");
+    const tool = path.join(workspace, "tools", "observation-stdio.mts");
+    const table = "[fixture_preferences]\n";
+    const priorConfig = Buffer.from(table + 'value = "keep"\n');
+    const priorTool = Buffer.from("// prior synthetic workspace file\r\n");
+    fs.writeFileSync(configTarget, priorConfig);
+    fs.mkdirSync(path.dirname(tool), { recursive: true });
+    fs.writeFileSync(tool, priorTool);
+
+    const writeFile = InstallTransaction.prototype.writeFile;
+    let validations = 0;
+    let validationError: unknown;
+    t.mock.method(InstallTransaction.prototype, "writeFile", function (this: InstallTransaction,
+      target: string, content: string, validateWritten?: (bytes: Buffer) => void) {
+      if (target !== configTarget || !content.includes(CONFIG_START)) return writeFile.call(this, target, content, validateWritten);
+      const malformed = content.replace(priorConfig.toString("utf8"), table + invalidAssignments);
+      assert.notEqual(malformed, content, "the fixture changes the operator table in the final write");
+      assert.ok(validateWritten);
+      return writeFile.call(this, target, malformed, (bytes) => {
+        validations++;
+        assert.deepEqual(bytes, Buffer.from(malformed));
+        assert.deepEqual(fs.readFileSync(configTarget), bytes);
+        assert.notDeepEqual(fs.readFileSync(tool), priorTool, "the workspace file was written before validation");
+        try {
+          validateWritten(bytes);
+        } catch (error) {
+          validationError = error;
+          throw error;
+        }
+      });
+    });
+
+    try {
+      assert.throws(() => install(installOptions), (error) => error === validationError,
+        "the installer must propagate rejection from the written-config validator");
+    } finally {
+      assert.equal(validations, 1, "the written-config validator received the malformed file exactly once");
+    }
+    assert.deepEqual(fs.readFileSync(configTarget), priorConfig);
+    assert.deepEqual(fs.readFileSync(tool), priorTool);
+    assert.equal(fs.existsSync(receiptTarget), false);
+  });
+}
+
 test("preserves a foreign edit to the final config and rolls back other targets", (t) => {
   const { root, codexHome, installOptions, workspace } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
