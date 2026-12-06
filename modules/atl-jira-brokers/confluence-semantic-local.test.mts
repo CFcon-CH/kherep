@@ -2,7 +2,7 @@
 // scorer: selection, the unchanged pool, the deterministic order, the trace
 // grammar, and one test per fail-closed reason. Synthetic text only.
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
@@ -277,3 +277,35 @@ for (const scenario of ["approval", "memory", "deadline"] as const) {
     assert.equal(s.scorer.scored.length, scored);
   });
 }
+
+test("local recall refuses cached IDs when a pinned artifact changes without changing size", async (t) => {
+  const s = setup({}, { env: { KHEREP_SEMANTIC_CONTEXT: "recall" } });
+  t.after(s.remove);
+  const firstCache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  s.deps.recallCache = firstCache;
+  const first = await s.search();
+  assert.equal(first.error, undefined);
+  assert.equal(firstCache.result?.reused, false);
+  const scored = s.scorer.scored.length;
+  const file = path.join(s.box.models, "model.onnx_data");
+  const pinned = readFileSync(file);
+  const altered = Buffer.from(pinned);
+  altered[0] = altered[0]! ^ 1;
+  const attempt: RecallRankingCache = {
+    scope: firstCache.scope,
+    hint: { binding: firstCache.result!.binding, ids: first.items!.map(item => item.id), truncated: false, createdAt: Date.now() },
+    async revalidateLabels() {
+      writeFileSync(file, altered);
+      assert.equal(statSync(file).size, pinned.length);
+      return true;
+    },
+  };
+  s.deps.recallCache = attempt;
+
+  const result = await s.search();
+  assert.match(result.error ?? "", /^semantic search did not run: the local ranker file model\.onnx_data is missing or does not match its pin$/);
+  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.titles, []);
+  assert.equal(attempt.result, undefined);
+  assert.equal(s.scorer.scored.length, scored);
+});

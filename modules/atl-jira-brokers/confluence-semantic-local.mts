@@ -13,7 +13,7 @@ import { realpath } from "node:fs/promises";
 import os from "node:os";
 
 import { connectWorker, rankOnWorker, type WorkerDeps } from "./confluence-local-client.mts";
-import { readiness, type BenchEntry, type DevicesRecord } from "./confluence-local-cache.mts";
+import { hashFiles, readiness, type BenchEntry, type DevicesRecord } from "./confluence-local-cache.mts";
 import { passageOf, rankOrder } from "./confluence-local-encode.mts";
 import type { LockDeps } from "./confluence-local-lock.mts";
 import { gpuDeviceFor, LOCAL_PIN, RECALL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, short, weightsOf, type Device, type Fallback,
@@ -140,8 +140,17 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
     if (refreshedMemory) return fail(refreshedMemory);
     if (now() >= deadlineAt) return exceeded("while revalidating cached labels");
     if (reused && freshRankingHint(hint, (cache.now ?? Date.now)())) {
-      cache.result = { binding, reused: true };
-      return reused;
+      // The cache skips the worker's load-time hash, so verify the same pin here.
+      const remaining = Math.ceil(deadlineAt - now());
+      if (remaining <= 0) return exceeded("before verifying cached model files");
+      const signal = AbortSignal.timeout(Math.min(remaining, 2_147_483_647));
+      const integrity = await hashFiles(current.models, manifest, signal);
+      if (signal.aborted || now() >= deadlineAt) return exceeded("while verifying cached model files");
+      if (integrity) return fail(integrity.error);
+      if (freshRankingHint(hint, (cache.now ?? Date.now)())) {
+        cache.result = { binding, reused: true };
+        return reused;
+      }
     }
   }
 
