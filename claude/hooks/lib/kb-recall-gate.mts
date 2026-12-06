@@ -23,6 +23,10 @@ export const QUERY_CHARS = 600;
 const BANAL_CHARS = 25;
 const BANAL_TOKENS = 4;
 const LONG_FENCE_LINES = 20;
+// The Control Plane can resume Claude with wakeText() as the entire prompt.
+const PEER_WAKE_NOTICE = /^Kherep: [1-9]\d* new message\(s\) from other agent sessions arrived\. They are delivered in this turn\.$/;
+const REMINDER_OPEN = "<system-reminder>";
+const REMINDER_CLOSE = "</system-reminder>";
 const HARNESS_TAGS = [
   "system-reminder", "task-notification", "ci-monitor-event", "local-command-stdout", "local-command-stderr",
   "local-command-caveat", "command-name", "command-message", "command-args", "bash-input", "bash-stdout", "bash-stderr",
@@ -40,9 +44,17 @@ export function recallEnabled(env: EnvLike = process.env): boolean {
   return String(env.KHEREP_RECALL ?? "").trim().toLowerCase() !== "off";
 }
 
-// Drops fenced code blocks longer than LONG_FENCE_LINES (logs, diffs), the
-// pasted-content markers (their content stays), an earlier recall block and an
-// earlier RESEARCH FIRST instruction line.
+export function isPeerWakeNotice(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const text = raw.trim();
+  if (text.startsWith(REMINDER_OPEN) && text.endsWith(REMINDER_CLOSE)) {
+    return PEER_WAKE_NOTICE.test(text.slice(REMINDER_OPEN.length, -REMINDER_CLOSE.length).trim());
+  }
+  return PEER_WAKE_NOTICE.test(text);
+}
+
+// Drops standalone peer wake notices, long fenced blocks, pasted-content
+// markers (their content stays), earlier recall blocks and RESEARCH FIRST lines.
 function dropNoiseLines(text: string): string {
   const out: string[] = [];
   let fence: string[] | null = null;
@@ -57,7 +69,7 @@ function dropNoiseLines(text: string): string {
       continue;
     }
     if (fence) { fence.push(line); continue; }
-    if (PASTED_MARKER.test(line) || /^RESEARCH FIRST\b/.test(line)) continue;
+    if (PEER_WAKE_NOTICE.test(line.trim()) || PASTED_MARKER.test(line) || /^RESEARCH FIRST\b/.test(line)) continue;
     out.push(line);
   }
   if (fence) out.push(...fence);

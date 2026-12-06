@@ -2,10 +2,9 @@
 /**
  * research-stop.mts  -  Stop hook (evidence-first enforcement, OP-1440)
  *
- * ROUTING.md "Evidence first": a relevant directive is researched before it is
- * answered - the Central Brain always, the code graph as well when the turn
- * changed code in a repository. research-first.mts asks for that on every
- * prompt; this hook sends a substantial turn back ONCE with a fixed instruction
+ * ROUTING.md "Evidence first": research relevant user directives in the Central
+ * Brain and query the code graph after repository edits. This hook sends a
+ * substantial turn back ONCE with a fixed instruction
  * when it shows neither the research nor the visible classification
  * [research: none - <reason>]. Pure-regex over the local transcript plus local
  * existence checks for .git, NO model call, NO network.
@@ -21,11 +20,13 @@
  *      required, the dash may be a hyphen, en dash or em dash. With the
  *      automatic recall on (issue #1031) the opt-out counts only when the prompt
  *      of the turn is banal (lib/kb-recall-gate.mts) or was skipped for privacy;
- *      KHEREP_RECALL=off restores the opt-out for every prompt
+ *      KHEREP_RECALL=off restores ordinary opt-outs
  *   6. the ending turn made a Brain lookup, or research-first.mts delivered a
  *      recall (a search that answered with hits or a verified empty) into it,
  *      and, if it changed files inside a git repository, also queried the code
  *      graph
+ *   7. a standalone peer wake made no repository edits or has recorded the
+ *      local code-graph query for those edits
  *
  * A delivered recall is read from the transcript, the text the model actually
  * received: a UserPromptSubmit hook context after the last prompt entry whose
@@ -44,7 +45,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { lastPromptIndex, PRIVACY_SKIPPED, promptText, RECALL_DELIVERED, recallFirstLines } from "./lib/kb-recall-format.mts";
-import { isBanal, isPrivate, recallEnabled } from "./lib/kb-recall-gate.mts";
+import { isBanal, isPeerWakeNotice, isPrivate, recallEnabled } from "./lib/kb-recall-gate.mts";
 import { brainSearchCommand, RESEARCH_OPT_OUT, researchFacts, type Exists } from "./lib/research-evidence.mts";
 import {
   endingTurn,
@@ -131,10 +132,19 @@ export function decision(
 
   const turn = endingTurn(entries, startsTurn);
   if (!turnIsSubstantial(turn)) return null;
-  const recallOn = recallEnabled(env);
   const prompt = lastPromptIndex(entries);
+  const originalPrompt = promptText(entries, prompt);
+  if (isPeerWakeNotice(originalPrompt)) {
+    // Claude's delivery offer binds the inbox owner but carries no verified
+    // permission to send task input to the Brain. Check only local evidence.
+    const { codeWork, codeGraph } = researchFacts(turn, payload.cwd, exists);
+    if (!codeWork || codeGraph) return null;
+    return { decision: "block",
+      reason: "Record a local code-graph query for the repository edits made during this peer wake. Use non-private repository identifiers." };
+  }
+  const recallOn = recallEnabled(env);
   const recalled = recallOn ? recallFirstLines(entries, prompt) : [];
-  if (optedOut(turn, payload) && optOutCounts(recallOn, promptText(entries, prompt), recalled, payload)) return null;
+  if (optedOut(turn, payload) && optOutCounts(recallOn, originalPrompt, recalled, payload)) return null;
   const facts = researchFacts(turn, payload.cwd, exists, brainSkillsFrom(sourcesPath));
   const brain = facts.brain || recalled.some((line) => RECALL_DELIVERED.test(line));
   if (brain && (!facts.codeWork || facts.codeGraph)) return null;
