@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { LOCAL_RANKING, rankingBackend } from "../../codex/hooks/kb-recall-evidence.mts";
 import { ScorerError } from "./confluence-local-scorer.mts";
+import type { RecallRankingCache } from "./confluence-semantic-pool.mts";
 import { semanticSearch } from "./confluence-semantic.mts";
 import { GPU_REQUIRED, LOCAL_TRACE, localProposals, type LocalDeps } from "./confluence-semantic-local.mts";
 import { fakeCache, fakeScorer, inProcessWorkers, type CacheOptions } from "./local-ranker.fixture.mts";
@@ -185,3 +186,94 @@ test("a held lock of a live process makes the second caller fail closed as busy;
   stale.box.write("ranker.lock", JSON.stringify({ pid: 999_999, at: Date.now() }));
   assert.equal((await stale.search()).error, undefined);
 });
+
+test("local recall checks the current pool and labels before reusing positive IDs", async (t) => {
+  const s = setup({}, { env: { KHEREP_SEMANTIC_CONTEXT: "recall" } });
+  t.after(s.remove);
+  const cache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  s.deps.recallCache = cache;
+  const first = await s.search();
+  assert.equal(first.error, undefined);
+  assert.equal(cache.result?.reused, false);
+  cache.hint = { binding: cache.result!.binding, ids: [first.items![0]!.id], truncated: true, createdAt: Date.now() };
+  let labelChecks = 0;
+  cache.revalidateLabels = async (ids) => {
+    labelChecks++;
+    assert.deepEqual(ids, cache.hint!.ids);
+    return true;
+  };
+  const scored = s.scorer.scored.length;
+  assert.deepEqual((await s.search()).items, first.items!.slice(0, 1));
+  assert.equal(cache.result?.reused, true);
+  assert.equal(s.session.specs.length, 2);
+  assert.equal(s.scorer.scored.length, scored);
+  assert.equal(s.traces.length, 1);
+
+  const fresh = await s.search(QUERY + " rotation");
+  assert.equal(fresh.error, undefined);
+  assert.equal(cache.result?.reused, false);
+  assert.notEqual(cache.result?.binding, cache.hint.binding);
+  assert.equal(labelChecks, 1);
+  assert.ok(s.scorer.scored.length > scored);
+});
+
+test("local recall misses on a different admitted model directory or GPU", async (t) => {
+  const recall = { KHEREP_SEMANTIC_CONTEXT: "recall" };
+  const first = setup({}, { env: recall });
+  const second = setup({}, { env: recall });
+  t.after(first.remove);
+  t.after(second.remove);
+  const firstCache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  first.deps.recallCache = firstCache;
+  const ranked = await first.search();
+  assert.equal(ranked.error, undefined);
+  assert.equal(firstCache.result?.reused, false);
+  const hint = { binding: firstCache.result!.binding, ids: ranked.items!.map(item => item.id), truncated: false, createdAt: Date.now() };
+  const unexpectedLabels = async () => { assert.fail("a mismatched binding must not validate labels"); };
+  const secondCache: RecallRankingCache = { scope: "test-scope", hint, revalidateLabels: unexpectedLabels };
+  second.deps.recallCache = secondCache;
+  assert.equal((await second.search()).error, undefined);
+  assert.equal(secondCache.result?.reused, false);
+  assert.notEqual(secondCache.result?.binding, hint.binding);
+  assert.ok(second.scorer.scored.length > 0);
+
+  const before = first.session.specs.length;
+  first.deps.env!.KHEREP_LOCAL_DEVICE = "cpu";
+  firstCache.hint = hint;
+  firstCache.revalidateLabels = unexpectedLabels;
+  assert.match((await first.search()).error ?? "", new RegExp(GPU_REQUIRED));
+  assert.equal(first.session.specs.length, before);
+});
+
+for (const scenario of ["approval", "memory", "deadline"] as const) {
+  test("local recall rechecks " + scenario + " after waiting for current labels", async (t) => {
+    const start = Date.now();
+    let clock = start, free = 8 * GB;
+    const s = setup({}, { env: { KHEREP_SEMANTIC_CONTEXT: "recall" }, start, now: () => clock });
+    t.after(s.remove);
+    s.deps.localRanker!.freemem = () => free;
+    const firstCache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+    s.deps.recallCache = firstCache;
+    const first = await s.search();
+    assert.equal(first.error, undefined);
+    assert.equal(firstCache.result?.reused, false);
+    const scored = s.scorer.scored.length;
+    const cache: RecallRankingCache = {
+      scope: firstCache.scope,
+      hint: { binding: firstCache.result!.binding, ids: first.items!.map(item => item.id), truncated: false, createdAt: clock },
+      async revalidateLabels() {
+        if (scenario === "approval") writeFileSync(path.join(s.box.home, "approval.json"), "{}");
+        if (scenario === "memory") free = GB;
+        if (scenario === "deadline") clock += 12_000;
+        return true;
+      },
+    };
+    s.deps.recallCache = cache;
+    const result = await s.search();
+    const expected = { approval: /not the pinned one/, memory: /not enough free memory/, deadline: /exceeded.*revalidating/ };
+    assert.match(result.error ?? "", expected[scenario]);
+    assert.deepEqual(result.items, []);
+    assert.equal(cache.result, undefined);
+    assert.equal(s.scorer.scored.length, scored);
+  });
+}

@@ -33,7 +33,38 @@ function replaceKnown(text: string, old: string, next: string): string {
         throw new Error('observation-predecessor-unrecognized');
     return text.replace(old, next);
 }
-function section(text: string): string { return text.slice(text.indexOf('## Session observations'), text.indexOf('## Linking')); }
+// Match declarations outside Markdown fences while keeping offsets in the original text.
+function declarationOffsets(text: string, pattern: RegExp): number[] {
+    const matches: number[] = [];
+    let fence: string | undefined, offset = 0;
+    for (const raw of text.split('\n')) {
+        const line = raw.replace(/\r$/, '');
+        const fenceLine = offset === 0 ? line.replace(/^\uFEFF/, '') : line;
+        const [, mark, rest = ''] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(fenceLine) ?? [];
+        if (fence) {
+            if (mark?.startsWith(fence) && /^[ \t]*$/.test(rest)) fence = undefined;
+        } else if (mark && (mark.startsWith('~') || !rest.includes('`'))) {
+            fence = mark;
+        } else if (pattern.test(line)) {
+            matches.push(offset);
+        }
+        offset += raw.length + 1;
+    }
+    return matches;
+}
+function uniqueLine(text: string, pattern: RegExp): number {
+    const [first, duplicate] = declarationOffsets(text, pattern);
+    if (first === undefined || duplicate !== undefined)
+        throw new Error('observation-predecessor-unrecognized');
+    return first;
+}
+function observationSection(text: string) {
+    const start = uniqueLine(text, /^## Session observations$/);
+    const end = declarationOffsets(text, /^## Linking$/).find(offset => offset > start);
+    if (end === undefined)
+        throw new Error('observation-predecessor-unrecognized');
+    return { start, end, body: text.slice(start, end) };
+}
 export interface ObservationInstallOptions {
     codexHome: string;
     workspace: string;
@@ -126,6 +157,9 @@ function prepareObservationPublisher(options: ObservationInstallOptions) {
     const terraMacosPredecessor = JSON.parse(read(path.join(repo, 'codex', 'parity', 'observation-terra-macos-predecessor.json'))) as { sha256: Record<string, string> };
     // Only the same-name broker files need a frozen pre-rename digest. Renamed modules copy to new paths.
     const codexTransportPredecessor = JSON.parse(read(path.join(repo, 'codex', 'parity', 'observation-codex-transport-predecessor.json'))) as { sha256: Record<string, string> };
+    // Exact ada20353 observation guidance and context hook before the status-only rule.
+    const statusPredecessor = JSON.parse(read(path.join(repo, 'codex/parity/observation-status-predecessor.json'))) as
+        { contextHook: string; agentsLine: string; routingSection: string };
     const source = (relative: string) => read(path.join(repo, relative));
     const configFile = path.join(home, 'config.toml'), beforeConfig = read(configFile);
     const start = beforeConfig.indexOf(START), end = beforeConfig.indexOf(END);
@@ -153,7 +187,8 @@ function prepareObservationPublisher(options: ObservationInstallOptions) {
             && (linkingPredecessor[relative] === undefined || read(file) !== render(linkingPredecessor[relative]))
             && (modelPolicyPredecessor[relative] === undefined || read(file) !== render(modelPolicyPredecessor[relative]))
             && (promotionPredecessor[relative] === undefined || read(file) !== render(promotionPredecessor[relative]))
-            && read(file) !== identityPredecessor[relative] && read(file) !== workspacePredecessor[relative] && read(file) !== workerPredecessor[relative])
+            && read(file) !== identityPredecessor[relative] && read(file) !== workspacePredecessor[relative] && read(file) !== workerPredecessor[relative]
+            && (name !== 'kherep-maestro-context.mts' || read(file) !== statusPredecessor.contextHook))
             throw new Error('observation-hook-drift');
         changes.set(file, next);
     }
@@ -166,14 +201,31 @@ function prepareObservationPublisher(options: ObservationInstallOptions) {
             throw new Error('observation-helper-drift');
         changes.set(file, next);
     }
-    const agentsFile = path.join(home, 'AGENTS.md');
-    const line = (text: string) => text.split('\n').find(row => row.startsWith('- After a completed turn,'))!;
-    const oldAgents = [predecessor, handbackPredecessor, linkingPredecessor, modelPolicyPredecessor].map(known => known['codex/AGENTS.maestro.md'])
-        .find(known => read(agentsFile).includes(line(known))) ?? predecessor['codex/AGENTS.maestro.md'];
-    changes.set(agentsFile, replaceKnown(read(agentsFile), line(oldAgents), line(source('codex/AGENTS.maestro.md'))));
+    const agentsFile = path.join(home, 'AGENTS.md'), agents = read(agentsFile);
+    const agentsStart = uniqueLine(agents, /^(?:\uFEFF)?<!-- kherep:start -->$/);
+    const agentsEnd = uniqueLine(agents, /^<!-- kherep:end -->$/);
+    if (agentsEnd <= agentsStart)
+        throw new Error('observation-predecessor-unrecognized');
+    const managedAgents = agents.slice(agentsStart, agentsEnd);
+    const ruleLines = (text: string) => text.split('\n').filter(row => row.startsWith('- After a completed turn,'));
+    const [installedAgentsLine, duplicateAgentsLine] = ruleLines(managedAgents);
+    if (!installedAgentsLine || duplicateAgentsLine)
+        throw new Error('observation-predecessor-unrecognized');
+    const nextAgentsLine = ruleLines(source('codex/AGENTS.maestro.md'))[0]!;
+    const oldAgentsLines = [statusPredecessor.agentsLine,
+        ...[predecessor, handbackPredecessor, linkingPredecessor, modelPolicyPredecessor].map(known => ruleLines(known['codex/AGENTS.maestro.md'])[0])];
+    if (installedAgentsLine !== nextAgentsLine && !oldAgentsLines.includes(installedAgentsLine))
+        throw new Error('observation-predecessor-unrecognized');
+    changes.set(agentsFile, agents.slice(0, agentsStart)
+        + replaceKnown(managedAgents, installedAgentsLine, nextAgentsLine) + agents.slice(agentsEnd));
     const routingFile = path.join(home, 'orchestra', 'ROUTING.md'), routing = read(routingFile);
-    const oldRouting = [predecessor, scopedPredecessor, handbackPredecessor, linkingPredecessor, modelPolicyPredecessor, promotionPredecessor].map(known => section(known['codex/ROUTING.md'])).find(old => routing.includes(old)) ?? section(predecessor['codex/ROUTING.md']);
-    changes.set(routingFile, replaceKnown(routing, oldRouting, section(source('codex/ROUTING.md'))));
+    const installedRouting = observationSection(routing), nextRouting = observationSection(source('codex/ROUTING.md')).body;
+    const oldRoutingSections = [statusPredecessor.routingSection,
+        ...[predecessor, scopedPredecessor, handbackPredecessor, linkingPredecessor, modelPolicyPredecessor, promotionPredecessor]
+            .map(known => observationSection(known['codex/ROUTING.md']).body)];
+    if (installedRouting.body !== nextRouting && !oldRoutingSections.includes(installedRouting.body))
+        throw new Error('observation-predecessor-unrecognized');
+    changes.set(routingFile, routing.slice(0, installedRouting.start) + nextRouting + routing.slice(installedRouting.end));
     const table = renderObservationPublisher({ entry: path.join(workspace, 'tools', 'observation-stdio.mts'), home }, wiring.node);
     let config = beforeConfig;
     for (const edit of [...wiring.contextEdits].reverse())

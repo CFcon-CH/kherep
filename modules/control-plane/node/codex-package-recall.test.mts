@@ -4,6 +4,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 
+import { decision } from "../../../codex/hooks/research-stop.mts";
+import { nativeQueueText } from "./codex-queue-text.mts";
 import { BUSY_OWNER, busyFixture } from "./codex-busy-fixture.mts";
 import { readConfig } from "./config.mts";
 import { runCodexHook } from "./deliver-hook.mts";
@@ -50,10 +52,10 @@ function fixture(t: test.TestContext) {
       { ...node.hookDeps, recallEnv: { ...env, ...extra } }, text => out.push(text), () => {});
     return JSON.parse(out.join("")).hookSpecificOutput.additionalContext as string;
   };
-  const inbox = async (selectors: string[]) => {
+  const inbox = async (selectors: string[], extra: NodeJS.ProcessEnv = {}) => {
     const out: string[] = [];
     const status = await runMsg(["inbox", "--from", BUSY_OWNER, ...selectors], {
-      paths: node.paths, env, out: line => out.push(line), err: line => out.push(line),
+      paths: node.paths, env: { ...env, ...extra }, out: line => out.push(line), err: line => out.push(line),
     });
     return { status, text: out.join("\n") };
   };
@@ -97,3 +99,61 @@ test("the package path preserves private, foreign, incomplete and oversized mess
   assert.doesNotMatch(await f.prompt({ KHEREP_RECALL: "off" }), /KB RECALL/);
   assert.equal(f.read(), "");
 });
+
+function stopAfterQueue(workspace: string, output: string, recallEnv: NodeJS.ProcessEnv) {
+  const final = "Checked the synthetic release notes. [research: none - local check completed]";
+  const file = path.join(workspace, "synthetic-queue-rollout.jsonl");
+  const transcript = [
+    { type: "event_msg", payload: { type: "task_started", turn_id: "queue-turn" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: nativeQueueText(1) }] } },
+    { type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "inbox",
+      arguments: JSON.stringify({ cmd: "node ./kherep-node.mjs msg inbox --from " + BUSY_OWNER + " --receive" }) } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "inbox", output } },
+    { type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "read",
+      arguments: JSON.stringify({ cmd: "Get-Content -LiteralPath ./synthetic-release-notes.md" }) } },
+    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: final }] } },
+  ];
+  fs.writeFileSync(file, transcript.map((event) => JSON.stringify(event)).join("\n"));
+  const env = { ...recallEnv, KHEREP_WORKSPACE: workspace, CODEX_HOME: path.join(workspace, "synthetic-codex"),
+    KHEREP_CREDENTIALS_ROOT: path.join(workspace, "synthetic-vault") };
+  const config = path.join(env.CODEX_HOME, "kherep", "confluence.json");
+  return decision({ cwd: workspace, transcript_path: file, turn_id: "queue-turn", stop_hook_active: false },
+    env, () => false, config);
+}
+
+for (const recallMode of ["unavailable", "off"] as const) {
+  test("a CLI-delivered PACKAGE with unresolved Stop scope does not wake for external research when recall is " + recallMode, async (t) => {
+    const f = fixture(t);
+    f.write(f.packageText);
+    const recallEnv = { KHEREP_RECALL: recallMode === "off" ? "off" : "" };
+    const broker = path.join(f.node.workspace, "tools", "atl-confluence.mts");
+    fs.writeFileSync(broker, "console.log('{\"status\":\"unavailable\"}'); process.exitCode = 2;\n");
+    const received = await f.inbox(["--receive"], recallEnv);
+    assert.equal(received.status, 0);
+    assert.ok(received.text.includes(f.packageText));
+    if (recallMode === "off") assert.doesNotMatch(received.text, /KB RECALL/);
+    else assert.match(received.text, /KB RECALL unavailable/);
+    assert.equal(getMessage(f.node.paths.inbox, f.node.ids[0])?.state, "offered");
+    assert.equal(stopAfterQueue(f.node.workspace, received.text, recallEnv), null);
+  });
+}
+
+for (const [label, marker, recall] of [
+  ["private", "[private]", ""],
+  ["local-only", "privacy: local-only", "off"],
+] as const) {
+  test("an owner-verified " + label + " PACKAGE retains local-only work after its queue wake", async (t) => {
+    const f = fixture(t);
+    const packageText = f.packageText.replace("CONTEXT: ", "CONTEXT: " + marker + " ");
+    f.write(packageText);
+    const env = { KHEREP_RECALL: recall };
+    const received = await f.inbox(["--receive"], env);
+    assert.equal(received.status, 0);
+    assert.ok(received.text.includes(packageText));
+    if (recall === "off") assert.doesNotMatch(received.text, /KB RECALL/);
+    else assert.match(received.text, /KB RECALL skipped: privacy/);
+    assert.equal(getMessage(f.node.paths.inbox, f.node.ids[0])?.state, "offered");
+    assert.equal(f.read(), "", "the synthetic external broker must stay unused");
+    assert.equal(stopAfterQueue(f.node.workspace, received.text, env), null);
+  });
+}
