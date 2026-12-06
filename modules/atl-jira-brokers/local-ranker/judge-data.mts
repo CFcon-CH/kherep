@@ -10,7 +10,7 @@
 // "twg" entries may be page ids (strings) or objects read with twg_id, twg_title, twg_excerpt.
 
 export interface JudgeMap {
-  queries: string; id: string; text: string; research?: string;
+  queries: string; id: string; text: string; research: string;
   pool: string; pool_id: string; pool_title: string; pool_excerpt?: string;
   twg: string; twg_id?: string; twg_title?: string; twg_excerpt?: string;
 }
@@ -20,41 +20,109 @@ export interface JudgeQuery { id: string; text: string; research: boolean; pool:
 
 export class MapError extends Error { override name = "MapError"; }
 
+const REQUIRED_PATHS = ["queries", "id", "text", "research", "pool", "pool_id", "pool_title", "twg"];
+const OPTIONAL_PATHS = ["pool_excerpt", "twg_id", "twg_title", "twg_excerpt"];
+const FILE_PATHS = ["queries", "pool", "twg"];
+
+function validPath(path: string): boolean {
+  return path.split(".").every((part) => {
+    if (part === "[]") return true;
+    const key = part.endsWith("[]") ? part.slice(0, -2) : part;
+    return key.length > 0 && key === key.trim() && !/[\[\]{}:]/.test(key.replaceAll("{id}", ""));
+  });
+}
+
+function readMap(value: unknown): JudgeMap {
+  if (!value || typeof value !== "object" || Array.isArray(value) || REQUIRED_PATHS.some((key) => !Object.hasOwn(value, key))) {
+    throw new MapError("judge map is missing a required path");
+  }
+  for (const [key, spec] of Object.entries(value)) {
+    if (typeof spec !== "string" || (!REQUIRED_PATHS.includes(key) && !OPTIONAL_PATHS.includes(key))) {
+      throw new MapError("invalid judge map field");
+    }
+    const alias = FILE_PATHS.includes(key) ? /^[a-z]+:/.exec(spec)?.[0] : undefined;
+    if ((FILE_PATHS.includes(key) && !alias) || !validPath(alias ? spec.slice(alias.length) : spec)) {
+      throw new MapError("invalid judge map path");
+    }
+  }
+  return value as JudgeMap;
+}
+
 function walk(root: unknown, path: string, id = ""): unknown {
   let node = root;
-  for (const raw of path.split(".").filter(Boolean)) {
+  for (const raw of path.split(".")) {
     const array = raw.endsWith("[]");
     const key = (array ? raw.slice(0, -2) : raw).replaceAll("{id}", id);
-    if (key) node = node && typeof node === "object" ? (node as Record<string, unknown>)[key] : undefined;
+    if (key) node = node && typeof node === "object" && Object.hasOwn(node, key) ? (node as Record<string, unknown>)[key] : undefined;
     if (array && !Array.isArray(node)) throw new MapError("map path does not reach an array");
   }
   return node;
 }
 
-function resolve(files: Record<string, unknown>, spec: string, id = ""): unknown {
+function arrayAt(files: Record<string, unknown>, spec: string, id = ""): unknown[] {
   const at = spec.indexOf(":");
-  if (at < 1 || !(spec.slice(0, at) in files)) throw new MapError("map path names no loaded file");
-  return walk(files[spec.slice(0, at)], spec.slice(at + 1), id);
+  const alias = spec.slice(0, at);
+  if (!Object.hasOwn(files, alias)) throw new MapError("map path names no loaded file");
+  const values = walk(files[alias], spec.slice(at + 1), id);
+  if (!Array.isArray(values)) throw new MapError("fixture field is not an array");
+  return values;
 }
 
-const str = (value: unknown) => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
+function idOf(value: unknown): string {
+  const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof id !== "string" || !id || id !== id.trim() || /[\r\n]/.test(id)) throw new MapError("missing or invalid ID");
+  return id;
+}
 
-export function adapt(files: Record<string, unknown>, map: JudgeMap): JudgeQuery[] {
-  const queries = resolve(files, map.queries) as unknown[];
-  return queries.map((item) => {
-    const id = str(walk(item, map.id));
-    const text = str(walk(item, map.text));
-    if (!id || !text) throw new MapError("a query has no id or text under the map");
-    const candidate = (entry: unknown, f: { id?: string; title?: string; excerpt?: string }): Candidate => (typeof entry === "string"
-      ? { id: entry, title: "", excerpt: "" }
-      : { id: str(walk(entry, f.id ?? "id")), title: str(walk(entry, f.title ?? "title")), excerpt: f.excerpt ? str(walk(entry, f.excerpt)) : "" });
-    const pool = (resolve(files, map.pool, id) as unknown[]).map((e) => candidate(e, { id: map.pool_id, title: map.pool_title, excerpt: map.pool_excerpt }));
-    const byId = new Map(pool.map((c) => [c.id, c]));
-    // A twg hit known only by id borrows its text from the pool when it is there.
-    const twg = (resolve(files, map.twg, id) as unknown[]).map((e) => candidate(e, { id: map.twg_id, title: map.twg_title, excerpt: map.twg_excerpt }))
-      .map((c) => (c.title ? c : byId.get(c.id) ?? c));
-    return { id, text, research: Boolean(map.research && walk(item, map.research)), pool, twg };
+function textOf(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value !== "string") throw new MapError("fixture text must be a string");
+  return value;
+}
+
+function candidate(entry: unknown, id: string, title: string, excerpt?: string): Candidate {
+  return { id: idOf(walk(entry, id)), title: textOf(walk(entry, title)), excerpt: excerpt ? textOf(walk(entry, excerpt)) : "" };
+}
+
+export function adapt(files: Record<string, unknown>, value: unknown): JudgeQuery[] {
+  const map = readMap(value);
+  return arrayAt(files, map.queries).map((item) => {
+    const id = idOf(walk(item, map.id));
+    const text = textOf(walk(item, map.text));
+    const research = walk(item, map.research);
+    if (!text.trim() || typeof research !== "boolean") throw new MapError("query needs nonempty text and a boolean research flag");
+    const pool = arrayAt(files, map.pool, id).map((entry) => candidate(entry, map.pool_id, map.pool_title, map.pool_excerpt));
+    const byId = new Map(pool.map((page) => [page.id, page]));
+    const twg = arrayAt(files, map.twg, id).map((entry) => {
+      // An ID-only baseline hit uses the pool's text. A hit with its own text
+      // must agree with the pool, so the blind judge sees the same page once.
+      const hit = typeof entry === "string" ? { id: idOf(entry), title: "", excerpt: "" }
+        : candidate(entry, map.twg_id ?? "id", map.twg_title ?? "title", map.twg_excerpt);
+      const shared = byId.get(hit.id);
+      if (!shared) return hit;
+      if ((hit.title && (hit.title !== shared.title || hit.excerpt !== shared.excerpt)) || (hit.excerpt && hit.excerpt !== shared.excerpt)) {
+        throw new MapError("a shared page has different text across arms");
+      }
+      return shared;
+    });
+    return { id, text, research, pool, twg };
   });
+}
+
+function identifiedPages(pages: Candidate[]): boolean {
+  return pages.every((page) => page.title.trim()) && new Set(pages.map((page) => page.id)).size === pages.length;
+}
+
+export function validateAcceptanceFixture(queries: JudgeQuery[]): void {
+  const texts = new Set(queries.map((query) => query.text.trim().replace(/\s+/g, " ")));
+  if (queries.length !== 20 || new Set(queries.map((query) => query.id)).size !== 20 || texts.size !== 20
+    || queries.filter((query) => query.research).length !== 5) {
+    throw new MapError("acceptance needs 20 unique queries, including five research queries");
+  }
+  for (const { pool, twg } of queries) {
+    if (!pool.length || !identifiedPages(pool)) throw new MapError("each query needs a nonempty pool of unique titled pages");
+    if (twg.length !== 3 || !identifiedPages(twg)) throw new MapError("each query needs three distinct, resolved baseline hits");
+  }
 }
 
 export interface ArmScore { p3: number; research_p3: number; hit_queries: Set<string> }

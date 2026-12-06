@@ -100,3 +100,15 @@ export function resolveSpec(config: LocalInferenceConfig, profile: Profile, back
   assertLoopback(spec.endpoint);
   return spec;
 }
+
+export function directLocalSpec(spec: BackendSpec): BackendSpec {
+  if (spec.transport !== "local") throw new Error("Local-only inference requires a local transport");
+  assertLoopback(spec.endpoint);
+  const endpoint = new URL(spec.endpoint);
+  if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new Error("Local-only inference requires an unadorned loopback endpoint");
+  }
+  // Connect to a loopback literal rather than resolving a hostname.
+  if (endpoint.hostname === "localhost") endpoint.hostname = "127.0.0.1";
+  return { ...spec, endpoint: endpoint.href };
+}
