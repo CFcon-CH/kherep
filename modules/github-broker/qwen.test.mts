@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { validatePolicy } from './config.mts';
 import { stubWindowsAcl } from './flow.fixture.mts';
+import { run as runQwenCredential } from './github-qwen-credential.mts';
 
 const identityRequest = {operationId:'550e8400-e29b-41d4-a716-446655440000', repository:'example/project', operation:'identity' as const};
 const operations = ['issue.create','issue.comment','issue.update'] as const;
@@ -97,4 +98,35 @@ syncBuiltinESMExports();
   assert.equal(receipt.ok,true);
   assert.equal(receipt.runtime,'qwen');
   assert.equal(receipt.bot,'syntheticC[bot]');
+});
+
+
+test('the qwen credential export refuses get without a pending Qwen push',async t=> {
+  stubWindowsAcl();
+  const base=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'github-broker-qwen-credential-')));
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
+  const root=path.join(base,'.kherep','github-broker');
+  for (const dir of ['keys','receipts']) fs.mkdirSync(path.join(root,dir),{recursive:true,mode:0o700});
+  for (const dir of [path.join(base,'.kherep'),root]) fs.chmodSync(dir,0o700);
+  fs.writeFileSync(path.join(root,'policy.json'),JSON.stringify(policy({qwen:{...qwen,operations:['branch.push']}})),{mode:0o600});
+
+  const input='protocol=https\nhost=github.com\npath=example/project.git\n';
+  await assert.rejects(runQwenCredential([randomUUID(),'get'],input,{
+    root,env:{},fetch:async()=>assert.fail('a push without a receipt reached the provider'),
+  }),{message:'auth-refused'});
+  for (const dir of ['keys','receipts']) assert.deepEqual(fs.readdirSync(path.join(root,dir)),[]);
+});
+
+test('the qwen credential CLI ignores store and erase and silently refuses an unrelated host',()=> {
+  const entry=path.join(import.meta.dirname,'github-qwen-credential.mts'), id=randomUUID();
+  const input='protocol=https\nhost=example.invalid\npath=example/project.git\n';
+  const env={PATH:process.env.PATH,NODE_V8_COVERAGE:process.env.NODE_V8_COVERAGE};
+  for (const [verb,status] of [['store',0],['erase',0],['get',1]] as const) {
+    const result=spawnSync(process.execPath,['--disable-warning=ExperimentalWarning',entry,id,verb],
+      {input,encoding:'utf8',env,timeout:10000,windowsHide:true});
+    assert.ifError(result.error);
+    assert.equal(result.status,status,verb);
+    assert.equal(result.stdout,'',verb);
+    assert.equal(result.stderr,'',verb);
+  }
 });
