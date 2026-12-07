@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { test } from "node:test";
+import childProcess, { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { test, type TestContext } from "node:test";
 
+import { observeRawWindowsAclClose } from "./kb-recall-cache-close.fixture.mts";
 import { diagnosticCommand, diagnosticStderr } from "./kb-recall-cache-timing.fixture.mts";
 
 const prefix = "kherep-acl-phase:";
@@ -176,4 +178,62 @@ test("fifth leaf policy refuses malformed, missing and over-budget returns", () 
   assert.equal(atCap.timingCount, 39);
   assert.deepEqual(atCap.timing.slice(-2), ["38:descriptor-decode-return/leaf/ancestor@40", "39:reply/setup/outside@43"]);
   assert.equal(Buffer.concat(exhausted).toString(), lateEnter + lateReturn);
+});
+
+const rawExecutable = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+const rawArguments = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+  "function CheckPath($target, $leaf) { throw 'unsafe cache target' }"];
+
+async function withFakeClose(t: TestContext, children: EventEmitter[],
+  check: (probe: ReturnType<typeof observeRawWindowsAclClose>) => Promise<void>): Promise<void> {
+  const fake = t.mock.method(childProcess, "spawn", () => {
+    const child = children.shift();
+    assert.ok(child);
+    return child as unknown as ChildProcess;
+  });
+  syncBuiltinESMExports();
+  const probe = observeRawWindowsAclClose(t.mock);
+  try {
+    await check(probe);
+    assert.equal(children.length, 0);
+  } finally {
+    probe.restore();
+    fake.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+test("raw physical close categories describe only the nullable event pair", async t => {
+  const cases = [
+    [0, null, "zero"], [1, null, "nonzero"], [null, "SIGTERM", "signal"], [null, null, "neither"],
+    [0, "SIGTERM", "invalid"], [1.5, null, "invalid"], [null, "", "invalid"],
+  ] as const;
+  for (const [code, signal, category] of cases) {
+    const child = new EventEmitter();
+    await withFakeClose(t, [child], async probe => {
+      spawn(rawExecutable, rawArguments);
+      assert.equal(child.listenerCount("close"), 1);
+      child.emit("close", code, signal);
+      assert.deepEqual(await probe.wait(), { observed: true, status: "observed, wait=none", category });
+    });
+  }
+});
+
+test("raw physical close categories wait for only the first matching child and event", async t => {
+  const first = new EventEmitter();
+  const unrelated = new EventEmitter();
+  const later = new EventEmitter();
+  await withFakeClose(t, [unrelated, first, later], async probe => {
+    assert.deepEqual(await probe.wait(), { observed: false, status: "child-not-started", category: "unavailable" });
+    spawn("synthetic-unrelated", []);
+    spawn(rawExecutable, rawArguments);
+    spawn(rawExecutable, rawArguments);
+    assert.deepEqual([unrelated, first, later].map(child => child.listenerCount("close")), [0, 1, 0]);
+    unrelated.emit("close", 0, null);
+    later.emit("close", 1, null);
+    assert.deepEqual(await probe.wait(), { observed: false, status: "unobserved", category: "unavailable" });
+    first.emit("close", 0, null);
+    first.emit("close", 1, null);
+    assert.deepEqual(await probe.wait(), { observed: true, status: "observed, wait=none", category: "zero" });
+  });
 });
