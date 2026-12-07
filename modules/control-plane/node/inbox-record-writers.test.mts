@@ -106,3 +106,29 @@ test("a rewrite of a message that is not in the inbox takes no lock and reports 
   assert.deepEqual(renames.ofRecord, []);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
+
+test("an offer whose atomic rewrite fails preserves the body and releases its lock", (t) => {
+  const { dir } = watched(t);
+  storeMessage(dir, deliver(ID), NOW);
+  const file = path.join(dir, ID + ".json");
+  const original = fs.readFileSync(file);
+  t.mock.restoreAll();
+  const rename = fs.renameSync;
+  const failure = Object.assign(new Error("synthetic offer rewrite failure"), { code: "EIO" });
+  let attempts = 0;
+  t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to !== file) return rename(from, to);
+    attempts++;
+    assert.ok(fs.existsSync(lockOf(dir, ID)));
+    throw failure;
+  });
+
+  assert.throws(() => markOffered(dir, ID, NOW + 1, "wake"), (error) => error === failure);
+  assert.equal(attempts, 1);
+  assert.deepEqual(fs.readFileSync(file), original);
+  assert.deepEqual(fs.readdirSync(dir), [ID + ".json"]);
+
+  t.mock.restoreAll();
+  assert.equal(markOffered(dir, ID, NOW + 2, "wake")?.state, "offered");
+  assert.deepEqual(fs.readdirSync(dir), [ID + ".json"]);
+});

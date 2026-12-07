@@ -4,8 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { blockerDiagnostic } from "../protocol-diagnostics.mts";
 import type { MessageDeliverBody } from "../protocol-messages.mts";
-import { getMessage, getMessageProgress, getReceipt, INBOX_RETENTION_MS, listInbox, markDelivered, markOffered, markReported, markRetry, setDeliveryTask, setMessageProgress, storeMessage } from "./inbox.mts";
+import {
+  getMessage, getMessageDiagnostic, getMessageProgress, getReceipt, INBOX_RETENTION_MS, listInbox, markDelivered, markOffered,
+  markReported, markRetry, progressFileOf, setDeliveryTask, setMessageProgress, storeMessage, unreportedStatuses,
+} from "./inbox.mts";
 import { drain, purgeInbox, purgeInboxSteps } from "./inbox-purge.mts";
 
 const ID_A = "00000000-0000-4000-8000-0000000000a1";
@@ -201,4 +205,41 @@ test("offeredBy names the path of the last offer and survives confirmation; lega
     state: "offered", offers: 1, offeredAt: new Date(NOW).toISOString() }));
   assert.deepEqual([getMessage(dir, legacy)?.state, getMessage(dir, legacy)?.offeredBy], ["offered", undefined]);
   assert.ok(listInbox(dir).some((r) => r.messageId === legacy));
+});
+
+for (const retryAt of [undefined, NOW + 60_000]) {
+  test("a normal offer clears obsolete detail and retains progress " + (retryAt === undefined ? "without retry time" : "with retry time"), (t) => {
+    const dir = tempInbox(t);
+    storeMessage(dir, deliver(ID_A), NOW);
+    const previous = setMessageProgress(dir, ID_A, "waiting", "retry-pending", NOW, retryAt, blockerDiagnostic("runtime-pending", NOW));
+    assert.ok(previous);
+    assert.equal(getMessageDiagnostic(dir, ID_A)?.kind, "blocker");
+    assert.equal(markOffered(dir, ID_A, NOW + 1, "prompt")?.state, "offered");
+    const body = path.join(dir, ID_A + ".json");
+    const offered = fs.readFileSync(body);
+
+    const [report] = unreportedStatuses(dir, NOW + 2);
+    const expected = { ...previous, observedAt: new Date(NOW + 2).toISOString() };
+    assert.equal(report?.state, "accepted");
+    assert.deepEqual(report.progress, expected);
+    assert.equal(report.diagnostic, undefined);
+    assert.deepEqual(JSON.parse(fs.readFileSync(progressFileOf(dir, ID_A), "utf8")), expected);
+    assert.deepEqual(fs.readFileSync(body), offered);
+  });
+}
+
+test("an incomplete diagnostic is omitted while its durable progress stays readable", (t) => {
+  const dir = tempInbox(t);
+  storeMessage(dir, deliver(ID_A), NOW);
+  const progress = setMessageProgress(dir, ID_A, "waiting", "retry-pending", NOW, undefined, blockerDiagnostic("runtime-pending", NOW));
+  const sidecar = progressFileOf(dir, ID_A);
+  const incomplete = JSON.stringify({ ...JSON.parse(fs.readFileSync(sidecar, "utf8")), diagnostic: { kind: "blocker" } });
+  fs.writeFileSync(sidecar, incomplete);
+
+  assert.equal(getMessageDiagnostic(dir, ID_A), null);
+  assert.deepEqual(getMessageProgress(dir, ID_A), progress);
+  const [report] = unreportedStatuses(dir, NOW);
+  assert.deepEqual(report?.progress, progress);
+  assert.equal(report.diagnostic, undefined);
+  assert.equal(fs.readFileSync(sidecar, "utf8"), incomplete);
 });
