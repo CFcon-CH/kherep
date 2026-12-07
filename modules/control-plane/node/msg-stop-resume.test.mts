@@ -8,7 +8,7 @@ import { recordSent, writeDirectory, writeOutbox } from "./exchange.mts";
 import { runMsg } from "./msg-cli.mts";
 import { applyQueryResult, readControlRequest } from "./task-control-store.mts";
 import { taskNode, TASK, T0 } from "./task-fixture.mts";
-import { writeRequest } from "./task-records.mts";
+import { readRequest, writeRequest } from "./task-records.mts";
 
 // msg stop for a message delivered into an existing session (issue #241): the
 // Worker holds no grant for that message and answers source_not_found. When
@@ -101,6 +101,25 @@ test("msg stop for a message delivered into a session that is no task of the sen
     assert.equal(run.err.at(-1), `kherep-node msg: not stopped: message ${MESSAGE} was delivered into the existing session `
       + `node-a/${SESSION} (progress target-busy), which matches no task you own; it cannot be stopped by message id`);
   }
+});
+
+test("msg stop cannot infer task ownership from a shared task name", async (t) => {
+  const node = taskNode(t, { ownTaskControl: true, runtimes: ["codex"] });
+  delivered(node, { name: taskSessionName(TASK), owned: true });
+  const request = readRequest(node.paths, REQUEST);
+  assert.ok(request);
+  const otherTask = `${TASK.slice(0, -1)}2`;
+  assert.notEqual(otherTask, TASK);
+  assert.equal(taskSessionName(otherTask), taskSessionName(TASK));
+  writeRequest(node.paths, { ...request, requestId: "50000000-0000-4000-8000-000000000002", taskId: otherTask });
+
+  const run = await stop(node, [MESSAGE], [notFound]);
+  assert.equal(run.code, 1);
+  assert.deepEqual(strip(run), [
+    { name: "task.control.submit", action: "status", sourceMessageId: MESSAGE },
+  ]);
+  assert.match(run.err.at(-1) ?? "", /which matches no task you own; it cannot be stopped by message id$/);
+  assert.doesNotMatch(run.out.join("\n"), /of your own task|stopping that task/);
 });
 
 test("msg stop keeps other denials and the owned task reference unchanged", async (t) => {

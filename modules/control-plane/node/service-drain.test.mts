@@ -12,8 +12,8 @@ import { acquireServiceLock } from "./service-records.mts";
 import { createServiceOwnerProbe } from "./service-owner-probe.mts";
 import { reclaimContenderProgram } from "./service-reclaim-outcome-fixture.mts";
 import {
-  beginServiceDrain, defaultServiceOwnerProbe, describeServiceDrain, serviceAdmissionsIdle, serviceDrainFile, waitForServiceAdmission,
-  withServiceAdmission, type ServiceAdmissionBlocker, type ServiceOwnerProbe,
+  beginServiceDrain, defaultServiceOwnerProbe, describeServiceDrain, serviceAdmissionsIdle, serviceDrainFile,
+  ServiceDrainActiveError, waitForServiceAdmission, withServiceAdmission, type ServiceAdmissionBlocker, type ServiceOwnerProbe,
 } from "./service-drain.mts";
 
 test("a service drain blocks new admissions and observes an admission that already holds a lease", async (t) => {
@@ -33,6 +33,37 @@ test("a service drain blocks new admissions and observes an admission that alrea
   await operation;
   assert.equal(serviceAdmissionsIdle(paths), true);
   endDrain();
+});
+
+test("a drain published during lease creation denies new work and releases the lease", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-service-drain-admission-"));
+  const paths = nodePaths(root);
+  const owner = { version: 1 as const, pid: process.pid, startedAt: new Date(0).toISOString(), owner: "synthetic" };
+  const drainProbe: ServiceOwnerProbe = { current: () => owner, active: () => true };
+  const drain = serviceDrainFile(paths);
+  let releaseDrain: () => void = () => {};
+  let publishedDrain = "";
+  t.after(() => {
+    releaseDrain();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const admissionProbe: ServiceOwnerProbe = {
+    ...drainProbe,
+    current: () => {
+      releaseDrain = beginServiceDrain(paths, drainProbe);
+      publishedDrain = fs.readFileSync(drain, "utf8");
+      return owner;
+    },
+  };
+
+  let calls = 0;
+  await assert.rejects(withServiceAdmission(paths, async () => { calls++; }, admissionProbe), ServiceDrainActiveError);
+  assert.equal(calls, 0);
+  assert.deepEqual(fs.readdirSync(path.join(paths.dir, "service", "admissions")), []);
+  assert.equal(describeServiceDrain(paths, drainProbe), "active");
+  assert.equal(fs.readFileSync(drain, "utf8"), publishedDrain);
+  releaseDrain();
+  assert.equal(describeServiceDrain(paths, drainProbe), "none");
 });
 
 test("deferred service work acquires only after the drain is released", async (t) => {
