@@ -87,6 +87,8 @@ export class NodeSession extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  private sessionWriteTail?: { token: string; tail: Promise<void> };
+
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment | null;
     if (!attachment) return ws.close(CLOSE.protocol, "no session state");
@@ -382,32 +384,45 @@ export class NodeSession extends DurableObject<Env> {
       case "capabilities.update":
         if (!isRuntimeList(body.runtimes)) return this.sendControl(ws, "error", { error: "invalid runtimes" });
         return registry.replaceRuntimes(nodeId, body.runtimes);
-      case "sessions.snapshot":
-        if (!isSessionList(body.sessions)) return this.sendControl(ws, "error", { error: "invalid sessions" });
-        if (body.identitySnapshot !== undefined && !isIdentitySnapshot(body.identitySnapshot)) return this.sendControl(ws, "error", { error: "invalid identity snapshot" });
-        {
-          if (body.slotSelection !== undefined && !isClaudeSlotSelection(body.slotSelection)) return this.sendControl(ws, "error", { error: "invalid slot selection" });
-          const token = (ws.deserializeAttachment() as Attachment).connectionToken;
-          if (!token || this.authedSocket() !== ws) return;
-          const request = isClaudeSlotSelection(body.slotSelection) ? body.slotSelection : undefined;
-          const preparation = request ? await registry.prepareClaudeSelection(nodeId, request, token) : undefined;
+      case "sessions.snapshot": {
+        const { sessions, identitySnapshot, slotSelection } = body;
+        if (!isSessionList(sessions)) return this.sendControl(ws, "error", { error: "invalid sessions" });
+        if (identitySnapshot !== undefined && !isIdentitySnapshot(identitySnapshot)) return this.sendControl(ws, "error", { error: "invalid identity snapshot" });
+        if (slotSelection !== undefined && !isClaudeSlotSelection(slotSelection)) return this.sendControl(ws, "error", { error: "invalid slot selection" });
+        const { connectionToken: token, registrationAccepted } = ws.deserializeAttachment() as Attachment;
+        if (!token || this.authedSocket() !== ws) return;
+        const request = slotSelection;
+        if (request && !registrationAccepted) {
+          return this.sendControl(ws, "event", { kind: "slot-selection", requestId: request.requestId,
+            slot: request.slot, outcome: "denied", revision: null });
+        }
+        // Preserve admission and the roster revision at ingress. Only the
+        // writes and final decision wait in frame order.
+        const preparing = request ? registry.prepareClaudeSelection(nodeId, request, token) : undefined;
+        // The queued writer still observes any rejection. Attach a handler
+        // now because a preceding write may keep it waiting.
+        void preparing?.catch(() => {});
+        const notices = await this.enqueueSessionWrite(ws, token, async () => {
+          const preparation = await preparing;
           if (this.authedSocket() !== ws) return;
           if (preparation?.result) return this.sendControl(ws, "event", { ...preparation.result });
           // Commit the ordinary full snapshot before selection. Registry checks
           // the accepted socket inside its transaction, so an old socket writes nothing.
-          const result = await registry.replaceSessions(nodeId, body.sessions, body.identitySnapshot, token);
+          const result = await registry.replaceSessions(nodeId, sessions, identitySnapshot, token);
           if (!request) { if (!result.ok) this.sendControl(ws, "error", { error: result.code }); return; }
           let answer: ClaudeSlotResult = { kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome: "denied", revision: null };
-          let notices: MessageEffects | undefined;
-          if (result.ok && preparation?.prepared && isIdentitySnapshot(body.identitySnapshot) && this.authedSocket() === ws) {
-            try { ({ effects: notices, ...answer } = await registry.finishClaudeSelection(nodeId, request, token, body.identitySnapshot.generation, preparation.prepared)); }
+          let effects: MessageEffects | undefined;
+          if (result.ok && preparation?.prepared && identitySnapshot && this.authedSocket() === ws) {
+            try { ({ effects, ...answer } = await registry.finishClaudeSelection(nodeId, request, token, identitySnapshot.generation, preparation.prepared)); }
             catch { /* Storage failure is unconfirmed; CAS transaction rolled back. */ }
           }
           if (this.authedSocket() === ws) this.sendControl(ws, "event", { ...answer });
-          // Issue #761: lead-change notices go out after the committed answer.
-          if (notices) await routeEffects(this.env, notices, this.local(ws, nodeId));
-        }
+          return effects;
+        });
+        // Issue #761: lead-change notices go out after the committed answer.
+        if (notices) await routeEffects(this.env, notices, this.local(ws, nodeId));
         return;
+      }
       case "command.ack":
         if (typeof body.commandId === "string") this.store.markCommand(body.commandId, "acked");
         return;
@@ -453,15 +468,17 @@ export class NodeSession extends DurableObject<Env> {
       }
       case "mcp.intent.register": {
         if (isCodexActivityRegistration(body)) {
-          const attachment = ws.deserializeAttachment() as Attachment;
-          if (this.authedSocket() !== ws || !attachment.registrationAccepted || !attachment.connectionToken) {
-            return this.sendControl(ws, "mcp.intent.receipt", { requestId: body.intent.requestId, ok: false,
-              error: "current enrolled-node registration is required for self-assignment" });
-          }
-          const registered = await registry.registerCodexActivity(nodeId, body, attachment.connectionToken);
-          return this.sendControl(ws, "mcp.intent.receipt", registered.ok
-            ? { requestId: body.intent.requestId, ok: true, expiresAt: registered.expiresAt, version: registered.version }
-            : { requestId: body.intent.requestId, ok: false, error: registered.error });
+          const deny = () => this.sendControl(ws, "mcp.intent.receipt", { requestId: body.intent.requestId, ok: false,
+            error: "current enrolled-node registration is required for self-assignment" });
+          const { registrationAccepted, connectionToken } = ws.deserializeAttachment() as Attachment;
+          if (this.authedSocket() !== ws || !registrationAccepted || !connectionToken) return deny();
+          return this.enqueueSessionWrite(ws, connectionToken, async () => {
+            if (!(ws.deserializeAttachment() as Attachment).registrationAccepted) return deny();
+            const registered = await registry.registerCodexActivity(nodeId, body, connectionToken);
+            if (this.authedSocket() === ws) this.sendControl(ws, "mcp.intent.receipt", registered.ok
+              ? { requestId: body.intent.requestId, ok: true, expiresAt: registered.expiresAt, version: registered.version }
+              : { requestId: body.intent.requestId, ok: false, error: registered.error });
+          });
         }
         if (!isMcpIntentRegistration(body)) return this.sendControl(ws, "error", { error: "invalid MCP intent metadata" });
         if (body.tool === "assign_self" && (this.authedSocket() !== ws
@@ -510,12 +527,30 @@ export class NodeSession extends DurableObject<Env> {
     }
   }
 
+  // Session population writes stay in frame order for the current connection.
+  // A new connection must not wait for an RPC from the superseded one.
+  private enqueueSessionWrite<T>(ws: WebSocket, token: string, write: () => Promise<T>): Promise<T | undefined> {
+    const current = () => this.authedSocket() === ws
+      && (ws.deserializeAttachment() as Attachment | null)?.connectionToken === token;
+    if (!current()) return Promise.resolve(undefined);
+    const tail = this.sessionWriteTail?.token === token ? this.sessionWriteTail.tail : Promise.resolve();
+    const queued = tail.then(() => current() ? write() : undefined);
+    this.sessionWriteTail = { token, tail: queued.then(() => {}, () => {}) };
+    return queued;
+  }
+
   private async handleResult(ws: WebSocket, nodeId: string, body: Record<string, unknown>): Promise<void> {
     if (!isCommandResultBody(body)) return;
     const command = this.store.markCommand(body.commandId, body.ok ? "done" : "failed", body.result ?? null, body.error ?? null);
     if (!body.ok) return;
     if (command === "runtime.list" && isRuntimeList(body.result)) await registryStub(this.env).replaceRuntimes(nodeId, body.result);
-    if (command === "session.list" && isSessionList(body.result)) await registryStub(this.env).replaceSessions(nodeId, body.result, undefined, (ws.deserializeAttachment() as Attachment).connectionToken);
+    const sessions = body.result;
+    if (command === "session.list" && isSessionList(sessions)) {
+      const token = (ws.deserializeAttachment() as Attachment).connectionToken;
+      if (token) await this.enqueueSessionWrite(ws, token, async () => {
+        await registryStub(this.env).replaceSessions(nodeId, sessions, undefined, token);
+      });
+    }
   }
 
   private sendControl(ws: WebSocket, type: MessageType, body: Record<string, unknown>): void {
