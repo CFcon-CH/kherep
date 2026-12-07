@@ -5,7 +5,8 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { after, before, mock, type TestContext } from "node:test";
+import { after, before, type TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 import { installWindowsCacheDiagnostic } from "./kb-recall-cache-frame.fixture.mts";
 import { rankingCache, type RankingHint } from "./kb-recall-cache.mts";
@@ -91,6 +92,13 @@ export function windowsCacheFixtureArea(): () => string | undefined {
 }
 
 async function privateWindowsCacheFixture(after: (cleanup: () => void) => void): Promise<string> {
+  const directory = provisionPrivateWindowsCacheFixture(after);
+  // The production writer and reader must admit the cold fixture without trace instrumentation.
+  await attestWindowsCacheFixture(() => checkWindowsCacheFixture(directory));
+  return directory;
+}
+
+function provisionPrivateWindowsCacheFixture(after: (cleanup: () => void) => void): string {
   // Hosted checkout and temp directories can inherit broad write access.
   const parent = path.resolve(os.homedir());
   const directory = path.join(parent, "kherep-test-cache-" + randomUUID());
@@ -109,20 +117,67 @@ async function privateWindowsCacheFixture(after: (cleanup: () => void) => void):
 
   after(() => removePrivateWindowsFixture(parent, directory));
 
-  // Check the real ancestry with the production writer and reader before preparing any test.
+  return directory;
+}
+
+async function checkWindowsCacheFixture(directory: string): Promise<boolean> {
   const check = rankingCache(directory, ["synthetic", "SYNTH", "model", "fixture", "ancestry"]);
   const hint: RankingHint = { binding: "e".repeat(64), ids: ["37"], truncated: false, createdAt: 2_000_000 };
-  const trace: string[] = [];
-  const restore = installWindowsCacheDiagnostic(mock, line => trace.push(line), true);
+  await check.write(hint, hint.createdAt);
+  return isDeepStrictEqual(check.read(hint.createdAt), hint);
+}
+
+type FixtureComparison = { check: () => Promise<boolean | undefined>, report: (line: string) => void };
+
+export async function attestWindowsCacheFixture(raw: () => Promise<boolean>, comparison?: FixtureComparison): Promise<void> {
   let admitted: boolean;
   try {
-    await check.write(hint, hint.createdAt);
-    admitted = check.read(hint.createdAt)?.binding === hint.binding;
-  } finally {
-    await restore();
+    admitted = await raw();
+  } catch (error) {
+    comparison?.report("Windows ACL cold fixture: raw=unavailable, traced=unavailable, reason=raw-error");
+    throw error;
   }
-  assert.ok(admitted, "Windows cache fixture ancestry was refused by the native cache\n" + trace.join("\n"));
-  return directory;
+  let traced: boolean | undefined;
+  if (comparison) {
+    let reason = "";
+    try {
+      traced = await comparison.check();
+    } catch {
+      reason = ", reason=secondary-error";
+    }
+    const traceOutcome = traced === undefined ? "unavailable" : traced ? "admitted" : "refused";
+    comparison.report("Windows ACL cold fixture: raw=" + (admitted ? "admitted" : "refused") +
+      ", traced=" + traceOutcome + reason);
+  }
+  assert.ok(admitted, "Windows cache fixture ancestry was refused by the native cache");
+  if (comparison) assert.notEqual(traced, undefined, "Windows cache fixture timing comparison was unavailable");
+}
+
+export async function verifyWindowsCacheFixtureComparison(t: TestContext): Promise<void> {
+  const cleanup = (remove: () => void) => t.after(remove);
+  const rawRoot = provisionPrivateWindowsCacheFixture(cleanup);
+  await attestWindowsCacheFixture(() => checkWindowsCacheFixture(rawRoot), {
+    report: line => t.diagnostic(line),
+    async check() {
+      const traceRoot = provisionPrivateWindowsCacheFixture(cleanup);
+      const trace: string[] = [];
+      const restore = installWindowsCacheDiagnostic(t.mock, line => trace.push(line), true);
+      let admitted: boolean;
+      try {
+        admitted = await checkWindowsCacheFixture(traceRoot);
+      } finally {
+        try {
+          await restore();
+        } finally {
+          for (const line of trace) t.diagnostic(line);
+        }
+      }
+      const writeMeasured = trace.some(line => /^Windows ACL write: (?:child-(?:completed|refused|signalled)|unexpected-output),/.test(line));
+      const readMeasured = trace.some(line => /^Windows ACL read: (?:child-(?:completed|refused)|deadline|unexpected-output),/.test(line));
+      const readNotStarted = trace.includes("Windows ACL read: child-not-started");
+      return writeMeasured && (readMeasured || readNotStarted) ? admitted : undefined;
+    },
+  });
 }
 
 export function removePrivateWindowsFixture(parent: string, directory: string): void {

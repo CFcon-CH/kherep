@@ -153,3 +153,79 @@ test("unavailable or implausible clock samples cannot yield a diagnosis", async 
   assert.equal(buffered.summary(end, true), "launch:100-499ms|first-delivery:unavailable|" +
     "last-delivery:unavailable|last-to-close:unavailable|stderr:forwarded");
 });
+
+test("cold fixture admission checks raw once and reports the separate trace result", async t => {
+  const { attestWindowsCacheFixture: attest, verifyWindowsCacheFixtureComparison } =
+    await import("./kb-recall-cache-directory.fixture.mts");
+  const calls: string[] = [];
+  const raw = (admitted: boolean) => async () => { calls.push("raw"); return admitted; };
+  const trace = (admitted: boolean) => ({
+    check: async () => { calls.push("trace"); return admitted; },
+    report: (line: string) => calls.push(line),
+  });
+
+  await attest(raw(true));
+  assert.deepEqual(calls.splice(0), ["raw"]);
+  await attest(raw(true), trace(false));
+  assert.deepEqual(calls.splice(0), ["raw", "trace", "Windows ACL cold fixture: raw=admitted, traced=refused"]);
+  await assert.rejects(attest(raw(false), trace(true)), {
+    message: "Windows cache fixture ancestry was refused by the native cache",
+  });
+  assert.deepEqual(calls.splice(0), ["raw", "trace", "Windows ACL cold fixture: raw=refused, traced=admitted"]);
+  await assert.rejects(attest(raw(true), { ...trace(false), check: async () => undefined }), {
+    message: "Windows cache fixture timing comparison was unavailable",
+  });
+  const brokenTrace = {
+    ...trace(false),
+    check: async () => { calls.push("trace"); throw new Error("synthetic trace failure"); },
+  };
+  assert.deepEqual(calls.splice(0), ["raw", "Windows ACL cold fixture: raw=admitted, traced=unavailable"]);
+  await assert.rejects(attest(raw(false), brokenTrace), {
+    message: "Windows cache fixture ancestry was refused by the native cache",
+  });
+  assert.deepEqual(calls.splice(0),
+    ["raw", "trace", "Windows ACL cold fixture: raw=refused, traced=unavailable, reason=secondary-error"]);
+  await assert.rejects(attest(raw(true), brokenTrace), {
+    message: "Windows cache fixture timing comparison was unavailable",
+  });
+  assert.deepEqual(calls.splice(0),
+    ["raw", "trace", "Windows ACL cold fixture: raw=admitted, traced=unavailable, reason=secondary-error"]);
+  const primaryError = new Error("synthetic raw failure");
+  await assert.rejects(attest(async () => { throw primaryError; }, brokenTrace), error => error === primaryError);
+  assert.deepEqual(calls, ["Windows ACL cold fixture: raw=unavailable, traced=unavailable, reason=raw-error"]);
+
+  if (process.platform === "win32") await verifyWindowsCacheFixtureComparison(t);
+});
+
+test("leaf ancestor return is marked after the ACL assignment and before binary serialization", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("./kb-recall-cache.mts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const script = source.match(/const WINDOWS_CACHE_ACL = String\.raw\x60([\s\S]+?)\n\x60;/)?.[1];
+  assert.ok(script);
+  const command = diagnosticCommand("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
+  assert.equal(command.kind, "instrumented");
+  const lines = command.args(0).at(-1)?.split("\n") ?? [];
+  const start = lines.findIndex(line => line.includes("Write-KherepDiagTick 'acl-retrieval'"));
+  const returned = lines.findIndex(line => line.includes("Write-KherepDiagTick 'acl-retrieval-return'"));
+  const binary = lines.findIndex(line => line.includes("= $acl.GetSecurityDescriptorBinaryForm()"));
+  assert.ok(start >= 0 && returned > start && returned < binary);
+  assert.equal(lines[returned - 1]?.trim(), "}");
+  assert.match(lines[returned], /kherepDiagRole -eq 'leaf'.+kherepDiagDepth -eq 'ancestor'/);
+});
+
+test("leaf ancestor return requires an adjacent matching start", () => {
+  const forwarded: Buffer[] = [];
+  const trace = diagnosticStderr(chunk => forwarded.push(chunk));
+  const unpaired = timed("acl-retrieval-return", "leaf", "ancestor", 1, 10);
+  const wrongRole = timed("acl-retrieval-return", "base", "ancestor", 2, 11);
+  const wrongDepth = timed("acl-retrieval-return", "leaf", "first", 2, 11);
+  const start = timed("acl-retrieval", "leaf", "ancestor", 1, 10);
+  const returned = timed("acl-retrieval-return", "leaf", "ancestor", 2, 12);
+  const duplicate = timed("acl-retrieval-return", "leaf", "ancestor", 3, 13);
+
+  trace.write(Buffer.from(unpaired + start + wrongRole + wrongDepth + returned + duplicate));
+  trace.end();
+  assert.deepEqual(trace.timing, ["1:acl-retrieval/leaf/ancestor@10", "2:acl-retrieval-return/leaf/ancestor@12"]);
+  assert.equal(Buffer.concat(forwarded).toString(), unpaired + wrongRole + wrongDepth + duplicate);
+});

@@ -24,6 +24,8 @@ const DECODE = "$raw = [Security.AccessControl.RawSecurityDescriptor]::new($kher
 const RAW_DESCRIPTOR = "$raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)";
 const REPLY = "[Console]::Out.Write('ok')";
 const RETRIEVAL = "$acl = if ($directory) {";
+const RETRIEVAL_RETURN = "acl-retrieval-return";
+const RETRIEVAL_END = "    }\n    " + RAW_DESCRIPTOR;
 const SITES: ReadonlyArray<{ anchor: string; site: string; role?: typeof TRACE_ROLES[number];
   timed?: boolean; firstOnly?: boolean }> = [
   { anchor: "$attributes = [int][IO.File]::GetAttributes($at)", site: "attributes" },
@@ -37,7 +39,7 @@ const SITES: ReadonlyArray<{ anchor: string; site: string; role?: typeof TRACE_R
   { anchor: "if (-not $create -or (Test-Path -LiteralPath $file))", site: "slot-exists", role: "slot" },
   { anchor: REPLY, site: "reply", role: "setup", timed: true },
 ];
-const timedSites = [...new Set(SITES.filter(marker => marker.timed).map(marker => marker.site))];
+const timedSites = [...new Set(SITES.filter(marker => marker.timed).map(marker => marker.site)), RETRIEVAL_RETURN];
 const timedLine = new RegExp("^" + TRACE_PREFIX + "timed:(" + timedSites.join("|") + ")/(" + TRACE_ROLES.join("|") +
   ")/(" + TRACE_DEPTHS.join("|") + ")/([1-9][0-9]?)/(0|[1-9][0-9]{0,4})\\r?\\n$");
 
@@ -81,8 +83,11 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
   if (!source.includes("function CheckPath($target, $leaf)") || !source.includes("throw 'unsafe cache target'") ||
     !source.includes("throw 'unsafe cache input'")) return { kind: "unrelated" };
   const unavailable = { kind: "instrumentation-unavailable" } as const;
-  if (source.includes(PARENT_WALL) || source.split(RAW_DESCRIPTOR).length !== 2) return unavailable;
-  const lines = source.replace(RAW_DESCRIPTOR, () => BINARY + "\n" + DECODE).split("\n");
+  if (source.includes(PARENT_WALL) || source.split(RETRIEVAL_END).length !== 2 ||
+    source.split(RAW_DESCRIPTOR).length !== 2) return unavailable;
+  const returned = "    if ($script:kherepDiagRole -eq 'leaf' -and $script:kherepDiagDepth -eq 'ancestor') { " +
+    "Write-KherepDiagTick '" + RETRIEVAL_RETURN + "' }";
+  const lines = source.replace(RETRIEVAL_END, () => ["    }", returned, BINARY, DECODE].join("\n")).split("\n");
   const fixed = (stage: string) => "[Console]::Error.WriteLine('" + TRACE_PREFIX + stage + "'); [Console]::Error.Flush()";
   const roleDepth = (role: string) => "$script:kherepDiagRole = '" + role + "'; $script:kherepDiagDepth = 'outside'";
   function insert(anchor: string, marker: string, after = false): boolean {
@@ -152,6 +157,8 @@ export function diagnosticStderr(forward: (data: Buffer) => void, observe?: Mark
     const [, site, role, depth, ordinal, milliseconds] = match;
     const ms = Number(milliseconds);
     if (Number(ordinal) !== timingCount + 1 || ms < lastMs || ms > MAX_TIMING_MS) return false;
+    if (site === RETRIEVAL_RETURN && (role !== "leaf" || depth !== "ancestor" ||
+      !timing.at(-1)?.startsWith(timingCount + ":acl-retrieval/leaf/ancestor@"))) return false;
     timingCount++;
     lastMs = ms;
     timing.push(ordinal + ":" + site + "/" + role + "/" + depth + "@" + milliseconds);
