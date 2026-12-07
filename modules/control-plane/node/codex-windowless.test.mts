@@ -8,7 +8,8 @@ import test from "node:test";
 import { fakeCodexBin, LAST_MESSAGE, THREAD, waitFor } from "./codex-fixture.mts";
 import { readExit } from "./codex-output.mts";
 import { codexFiles, launchCommand, processStart, startArgs, WINDOWLESS, type CodexDeps } from "./codex-process.mts";
-import { spawnRun } from "./codex-runner.mts";
+import { MAX_RUNTIME_REASON, spawnRun } from "./codex-runner.mts";
+import { STOP_NOT_CONFIRMED } from "./codex-stop.mts";
 import { timedOut } from "./process-relations.mts";
 import { watchCodexTasks } from "./codex-watch.mts";
 import { T0, taskId, taskNode } from "./task-fixture.mts";
@@ -150,6 +151,7 @@ test("Windows: the task records the wrapper's pid and start time, and its exit.j
 
 test("Windows: the deadline stops the wrapper, codex and codex's children", win32, async (t) => {
   const { node, codex, deps, start } = operatorTask(t);
+  const id = taskId(3);
   const saved = await start(3, "work [tree] [sleep]");
   await waitFor(() => codex.child() !== null, "the child of the run", 15_000);
   const tree = [saved.pid!, codex.runs()[0].pid, codex.child()!];
@@ -176,5 +178,23 @@ test("Windows: the deadline stops the wrapper, codex and codex's children", win3
   const lines: string[] = [];
   await watchCodexTasks(deps(), (line) => lines.push(line));
   await waitFor(() => all(true), "the whole tree", 20_000);
-  assert.equal(readTask(node.paths, taskId(3))?.state, "stopped", lines.join("\n"));
+  const first = readTask(node.paths, id);
+  let expected = { state: "stopped", reason: MAX_RUNTIME_REASON };
+  if (first?.state === "stopped") {
+    assert.deepEqual(lines, []);
+  } else {
+    // A later exit cannot turn an unconfirmed stop into a confirmed one.
+    assert.deepEqual(lines, [
+      `kherep-node: could not stop task ${id}: process tree did not stop after SIGKILL`,
+    ]);
+    assert.deepEqual([first?.state, first?.codexStopIntent, first?.pid, first?.pidStart],
+      ["started", MAX_RUNTIME_REASON, saved.pid, saved.pidStart]);
+    assert.deepEqual(node.reports(), []);
+    await watchCodexTasks(deps(), (line) => lines.push(line));
+    expected = { state: "failed", reason: `${MAX_RUNTIME_REASON}; ${STOP_NOT_CONFIRMED}` };
+  }
+  const final = readTask(node.paths, id);
+  assert.deepEqual([final?.state, final?.reason], [expected.state, expected.reason], lines.join("\n"));
+  assert.deepEqual(node.reports().map(({ taskId, state, reason }) => ({ taskId, state, reason })),
+    [{ taskId: id, ...expected }]);
 });
