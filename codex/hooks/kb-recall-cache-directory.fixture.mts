@@ -5,8 +5,9 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { after, before, type TestContext } from "node:test";
+import { after, before, mock, type TestContext } from "node:test";
 
+import { installWindowsCacheDiagnostic } from "./kb-recall-cache-frame.fixture.mts";
 import { rankingCache, type RankingHint } from "./kb-recall-cache.mts";
 
 const CREATE_PRIVATE_DIRECTORY = String.raw`
@@ -111,9 +112,16 @@ async function privateWindowsCacheFixture(after: (cleanup: () => void) => void):
   // Check the real ancestry with the production writer and reader before preparing any test.
   const check = rankingCache(directory, ["synthetic", "SYNTH", "model", "fixture", "ancestry"]);
   const hint: RankingHint = { binding: "e".repeat(64), ids: ["37"], truncated: false, createdAt: 2_000_000 };
-  await check.write(hint, hint.createdAt);
-  assert.ok(check.read(hint.createdAt)?.binding === hint.binding,
-    "Windows cache fixture ancestry was refused by the native cache");
+  const trace: string[] = [];
+  const restore = installWindowsCacheDiagnostic(mock, line => trace.push(line), true);
+  let admitted: boolean;
+  try {
+    await check.write(hint, hint.createdAt);
+    admitted = check.read(hint.createdAt)?.binding === hint.binding;
+  } finally {
+    await restore();
+  }
+  assert.ok(admitted, "Windows cache fixture ancestry was refused by the native cache\n" + trace.join("\n"));
   return directory;
 }
 

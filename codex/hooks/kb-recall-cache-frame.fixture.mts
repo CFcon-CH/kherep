@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import childProcess, { type SpawnOptions, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { beforeEach, type TestContext } from "node:test";
+import { beforeEach, type MockTracker, type TestContext } from "node:test";
 import type { RankingHint, rankingCache } from "./kb-recall-cache.mts";
 
 export async function verifyWindowsCacheFrame(t: TestContext, directory: string,
@@ -178,9 +178,8 @@ function diagnosticStderr(forward: (data: Buffer) => void) {
   };
 }
 
-beforeEach(t => {
-  if (process.platform !== "win32" || t.name !== FIRST_RANK_TEST || !("mock" in t)) return;
-  const context: TestContext = t;
+export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: (line: string) => void,
+  includeSuccess = false): () => Promise<void> {
   const nativeSpawn = childProcess.spawn;
   const nativeSpawnSync = childProcess.spawnSync;
   let writeObserved = false;
@@ -188,11 +187,11 @@ beforeEach(t => {
   let writeDone: Promise<void> | undefined;
   let reportIncomplete: (() => void) | undefined;
   function report(mode: string, started: number, trace: ReturnType<typeof diagnosticStderr>, outcome: string) {
-    context.diagnostic("Windows ACL " + mode + ": " + outcome + ", after " + Math.round(performance.now() - started) +
+    reportLine("Windows ACL " + mode + ": " + outcome + ", after " + Math.round(performance.now() - started) +
       "ms, phases=" + (trace.phases.join(",") || "none") + (trace.refusal ? ", refusal=" + trace.refusal : ""));
   }
 
-  const write = context.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
+  const write = tracker.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
     const command = writeObserved ? undefined : diagnosticCommand(bin, args);
     if (!command) return nativeSpawn(bin, args, options);
     writeObserved = true;
@@ -226,11 +225,12 @@ beforeEach(t => {
       if (signal) diagnose("child-signalled");
       else if (code !== 0) diagnose("child-refused");
       else if (other || trace.phases.at(-1) !== "ready-to-reply") diagnose("unexpected-output");
+      else if (includeSuccess) diagnose("child-completed");
       resolve();
     }));
     return child;
   });
-  const read = context.mock.method(childProcess, "spawnSync",
+  const read = tracker.method(childProcess, "spawnSync",
     (bin: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => {
       const command = readObserved ? undefined : diagnosticCommand(bin, args);
       if (!command) return nativeSpawnSync(bin, args, options);
@@ -245,10 +245,11 @@ beforeEach(t => {
       if (child.error && "code" in child.error && child.error.code === "ETIMEDOUT") report("read", started, trace, "deadline");
       else if (child.error || child.signal || child.status !== 0) report("read", started, trace, "child-refused");
       else if (stderr || child.stdout !== "ok" || trace.phases.at(-1) !== "ready-to-reply") report("read", started, trace, "unexpected-output");
+      else if (includeSuccess) report("read", started, trace, "child-completed");
       return { ...child, stderr };
     });
   syncBuiltinESMExports();
-  context.after(async () => {
+  return async () => {
     let timer: NodeJS.Timeout | undefined;
     try {
       if (writeDone) await Promise.race([writeDone, new Promise<void>(resolve => {
@@ -263,5 +264,12 @@ beforeEach(t => {
       read.mock.restore();
       syncBuiltinESMExports();
     }
-  });
+    if (includeSuccess && !writeObserved) reportLine("Windows ACL write: child-not-started");
+    if (includeSuccess && !readObserved) reportLine("Windows ACL read: child-not-started");
+  };
+}
+
+beforeEach(t => {
+  if (process.platform !== "win32" || t.name !== FIRST_RANK_TEST || !("mock" in t)) return;
+  t.after(installWindowsCacheDiagnostic(t.mock, line => t.diagnostic(line)));
 });
