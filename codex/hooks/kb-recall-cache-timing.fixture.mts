@@ -27,6 +27,9 @@ const RETRIEVAL = "$acl = if ($directory) {";
 const RETRIEVAL_RETURN = "acl-retrieval-return";
 const BINARY_RETURN = "descriptor-binary-return";
 const DECODE_RETURN = "descriptor-decode-return";
+const POLICY_ENTER = "descriptor-policy-enter";
+const POLICY_RETURN = "descriptor-policy-return";
+const LAST_DECODE_WITH_POLICY_PAIR = MAX_TIMED - 3;
 const PAIRED_ANCESTOR_DEPTH = 5;
 const RETRIEVAL_END = "    }\n    " + RAW_DESCRIPTOR;
 const SITES: ReadonlyArray<{ anchor: string; site: string; role?: typeof TRACE_ROLES[number];
@@ -43,7 +46,7 @@ const SITES: ReadonlyArray<{ anchor: string; site: string; role?: typeof TRACE_R
   { anchor: REPLY, site: "reply", role: "setup", timed: true },
 ];
 const timedSites = [...new Set(SITES.filter(marker => marker.timed).map(marker => marker.site)),
-  RETRIEVAL_RETURN, BINARY_RETURN, DECODE_RETURN];
+  RETRIEVAL_RETURN, BINARY_RETURN, DECODE_RETURN, POLICY_ENTER, POLICY_RETURN];
 const timedLine = new RegExp("^" + TRACE_PREFIX + "timed:(" + timedSites.join("|") + ")/(" + TRACE_ROLES.join("|") +
   ")/(" + TRACE_DEPTHS.join("|") + ")/([1-9][0-9]?)/(0|[1-9][0-9]{0,4})\\r?\\n$");
 
@@ -93,9 +96,9 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
     "Write-KherepDiagTick '" + RETRIEVAL_RETURN + "' }";
   const binaryReturned = "    if ($script:kherepDiagRole -eq 'leaf' -and $script:kherepDiagDepth -eq 'ancestor') { " +
     "Write-KherepDiagTick '" + BINARY_RETURN + "' }";
-  // The hosted trace ended at the fifth leaf binary return. Keep that before marker and mark its constructor return only.
-  const decodeReturned = "    if ($create -and $script:kherepDiagRole -eq 'leaf' -and $script:kherepDiagDepth -eq 'ancestor' -and " +
-    "$depth -eq " + PAIRED_ANCESTOR_DEPTH + ") { Write-KherepDiagTick '" + DECODE_RETURN + "' }";
+  const fifthLeafWrite = "$create -and $script:kherepDiagRole -eq 'leaf' -and $script:kherepDiagDepth -eq 'ancestor' -and " +
+    "$depth -eq " + PAIRED_ANCESTOR_DEPTH;
+  const decodeReturned = "    if (" + fifthLeafWrite + ") { Write-KherepDiagTick '" + DECODE_RETURN + "' }";
   const lines = source.replace(RETRIEVAL_END,
     () => ["    }", returned, BINARY, binaryReturned, DECODE, decodeReturned].join("\n")).split("\n");
   const fixed = (stage: string) => "[Console]::Error.WriteLine('" + TRACE_PREFIX + stage + "'); [Console]::Error.Flush()";
@@ -122,6 +125,11 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
     const tick = firstOnly ? "; if ($script:kherepDiagDepth -eq 'first') { " + invocation + " }" : timed ? "; " + invocation : "";
     if (!insert(anchor, markSite + tick)) return unavailable;
   }
+  // Arm both policy marks together without consuming the reserved reply slot.
+  const policyEnter = "$kherepDiagPolicyPair = " + fifthLeafWrite + " -and $script:kherepDiagOrdinal -le " +
+    LAST_DECODE_WITH_POLICY_PAIR + "; if ($kherepDiagPolicyPair) { Write-KherepDiagTick '" + POLICY_ENTER + "' }";
+  if (!insert("$owners = $trusted", policyEnter) || !insert("if ($isRoot) { return }",
+    "if ($kherepDiagPolicyPair) { Write-KherepDiagTick '" + POLICY_RETURN + "' }")) return unavailable;
   let script = lines.join("\n");
   for (const [target, role] of [["baseDir", "base"], ["parent", "parent"], ["leaf", "leaf"], ["file", "slot"]]) {
     const invocation = "CheckPath $" + target + " $leaf";
@@ -175,6 +183,14 @@ export function diagnosticStderr(forward: (data: Buffer) => void, observe?: Mark
     if (site === DECODE_RETURN && (timingCount >= MAX_TIMED - 1 || binaryReturnCount !== PAIRED_ANCESTOR_DEPTH ||
       role !== "leaf" || depth !== "ancestor" ||
       !timing.at(-1)?.startsWith(timingCount + ":descriptor-binary-return/leaf/ancestor@"))) return false;
+    if (site === POLICY_ENTER || site === POLICY_RETURN) {
+      const entering = site === POLICY_ENTER;
+      const previous = entering ? DECODE_RETURN : POLICY_ENTER;
+      const previousLimit = entering ? LAST_DECODE_WITH_POLICY_PAIR : MAX_TIMED - 2;
+      if (role !== "leaf" || depth !== "ancestor" || binaryReturnCount !== PAIRED_ANCESTOR_DEPTH ||
+        timingCount > previousLimit ||
+        !timing.at(-1)?.startsWith(timingCount + ":" + previous + "/leaf/ancestor@")) return false;
+    }
     if (site === BINARY_RETURN) binaryReturnCount++;
     timingCount++;
     lastMs = ms;
