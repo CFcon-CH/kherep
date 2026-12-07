@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import { withoutTypeStrippingWarning } from "../codex/lib/node-warning-fixture.mts";
 import { readJson } from "./capability-check.mts";
 import { activeMcpEntries, allMcpEntries, hasCredentialArg } from "./capability-mcp.mts";
 
@@ -184,4 +185,32 @@ test("an installed optional plugin is information, never an unexpected plugin", 
 test("the optional plugin contract matches its manifest in the source check", () => {
   const result = spawnSync(process.execPath, [path.join(import.meta.dirname, "capability-check.mts"), "--profile", "mac"], { encoding: "utf8" });
   assert.match(result.stdout, /^PASS \| optional plugin contract equals optional manifest$/m);
+});
+
+test("the capability CLI fails on an unsupported profile and on missing required live settings", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-capability-cli-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, ".claude");
+  fs.mkdirSync(home);
+  const run = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [path.join(import.meta.dirname, "capability-check.mts"), ...args], {
+      cwd: root, encoding: "utf8",
+      env: { HOME: root, USERPROFILE: root, CLAUDE_HOME: home, KHEREP_USER_HOME: root,
+        KHEREP_WORKSPACE: path.join(root, "workspace"), SystemRoot: process.env.SystemRoot,
+        NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    return { stdout: result.stdout, stderr: withoutTypeStrippingWarning(result.stderr, 1) };
+  };
+
+  const invalidProfile = run("--profile", "unsupported");
+  assert.equal(invalidProfile.stderr, "FAIL | capability checker crashed | profile must be win or mac\n");
+  assert.match(invalidProfile.stdout, /^CAPABILITY CHECK: FAIL \(1 failures, 0 warnings, mode=source, profile=unsupported, strict=false\)$/m);
+  assert.doesNotMatch(invalidProfile.stdout, /^PASS \|/m);
+
+  const missingSettings = run("--live", "--profile", "mac");
+  assert.equal(missingSettings.stderr, "FAIL | capability checker crashed | Cannot read JSON file settings.json\n");
+  assert.match(missingSettings.stdout, /^PASS \| plugin contract equals install manifest \|/m);
+  assert.match(missingSettings.stdout, /^CAPABILITY CHECK: FAIL \(1 failures, 0 warnings, mode=source\+live, profile=mac, strict=false\)$/m);
 });

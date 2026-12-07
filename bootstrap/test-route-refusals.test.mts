@@ -213,3 +213,31 @@ test("E18 a refused run leaves its refusal at the path it printed", needsGit, (t
   const { receipt } = refused(t, gitRepo(t), ["--base", "nope"], /does not resolve/);
   assert.deepEqual([receipt.verdict, receipt.exitCode, receipt.state], ["no-verdict", 2, "refused"]);
 });
+
+test("a base without a package manifest is refused before an install or suite run", needsGit, (t) => {
+  const repo = gitRepo(t, { "package.json": null }, { "package.json": script('node --test "t/*.test.mts"') });
+  const npm = path.join(tempDir(t), "npm-cli.js");
+  const sentinel = `${npm}.started`;
+  fs.writeFileSync(npm, `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "invoked"); process.exit(86);\n`);
+  const npmAliases = Object.keys(process.env).filter((key) => /^npm_execpath$/i.test(key));
+  const env = Object.fromEntries([...npmAliases, "npm_execpath"].map((key) => [key, npm]));
+  const { out, receipt } = refused(t, repo, [], /base HEAD~1 has no package\.json/, env);
+  assert.equal(fs.existsSync(sentinel), false);
+  assert.deepEqual(receipt, {
+    verdict: "no-verdict", exitCode: 2, state: "refused", reason: "base HEAD~1 has no package.json",
+  });
+  assert.ok(out);
+  assert.deepEqual(fs.readdirSync(out), ["receipt.json"]);
+});
+
+test("a suite timeout outside the supported bounds is refused before creating a receipt", (t) => {
+  const repo = tempDir(t);
+  for (const minutes of ["0", "1441"]) {
+    const { run, tmp, out } = routeIn(t, repo, ["--base", "HEAD~1", "--suite-timeout", minutes]);
+    assert.ifError(run.error);
+    assert.equal(run.status, 2, minutes);
+    assert.equal(run.stdout.trim(), `test-route: VERDICT no-verdict: --suite-timeout must be above 0 and at most 1440: ${minutes}`);
+    assert.equal(out, null);
+    assert.equal(fs.existsSync(path.join(tmp, "kherep-test-route")), false);
+  }
+});
