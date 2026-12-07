@@ -4,11 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { makeEnvelope, parseEnvelope } from "../protocol.mts";
+import { makeEnvelope, parseEnvelope, type SessionInfo } from "../protocol.mts";
 import type { TaskRuntime } from "../protocol-tasks.mts";
 import { NodeClient } from "./client.mts";
 import { nodePaths, type NodeConfig } from "./config.mts";
-import { startDaemon } from "./daemon.mts";
+import { SESSIONS_INTERVAL_MS, startDaemon } from "./daemon.mts";
 import { readDaemonState } from "./daemon-state.mts";
 import { generateIdentity, writePrivateKey } from "./identity.mts";
 import type { ProbeResult } from "./runtime-probe.mts";
@@ -169,4 +169,84 @@ test("authentication records connected state while drained discovery waits, then
   const sequenced = parsedAfter.map(frame => frame.seq).filter(seq => seq > 0);
   assert.deepEqual(sequenced, [...sequenced].sort((a, b) => a - b), "wire sequence stays monotonic while discovery resolves off-lane");
   assert.equal(new Set(sequenced).size, sequenced.length);
+});
+
+test("a failed periodic discovery preserves the snapshot until the next successful listing", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-daemon-periodic-discovery-"));
+  const paths = nodePaths(root);
+  const originalSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
+  let handle: ReturnType<typeof startDaemon> | undefined;
+  t.after(async () => {
+    try {
+      handle?.stop();
+      await handle?.done;
+    } finally {
+      Object.defineProperty(globalThis, "WebSocket", originalSocket);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  fs.mkdirSync(paths.dir, { recursive: true });
+  const identity = generateIdentity();
+  writePrivateKey(paths.privateKey, identity);
+  fs.writeFileSync(paths.policy, JSON.stringify({ version: 1, allowedCommands: ["runtime.list"],
+    sessions: { enabled: true, workspaceRoots: [root], runtimes: ["claude"] } }));
+  const config: NodeConfig = { version: 1, controlUrl: "https://control.example.invalid",
+    nodeId: "00000000-0000-4000-8000-0000000000aa", name: "synthetic-node", publicKey: identity.publicKey,
+    privateKeyFile: paths.privateKey, policyFile: paths.policy, enrolledAt: new Date(0).toISOString() };
+
+  const listeners = new Map<string, (event: { data?: string; code?: number }) => void>();
+  const ticks = new Map<number, (() => void)[]>();
+  const sent: string[] = [];
+  const logs: string[] = [];
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, writable: true, value: class {
+    static OPEN = 1;
+    readyState = 1;
+    addEventListener(name: string, callback: (event: { data?: string; code?: number }) => void) { listeners.set(name, callback); }
+    send(frame: string) { sent.push(frame); }
+    close(code = 1000) { this.readyState = 3; listeners.get("close")?.({ code }); }
+  } });
+  t.mock.method(globalThis, "setInterval", ((callback: () => void, ms: number) => {
+    ticks.set(ms, [...ticks.get(ms) ?? [], callback]);
+    return { unref() {} };
+  }) as unknown as typeof setInterval);
+  t.mock.method(globalThis, "clearInterval", () => {});
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("synthetic endpoint unavailable"); });
+
+  let listings = 0;
+  handle = startDaemon(config, paths, (line) => logs.push(line), async () => {
+    listings++;
+    if (listings === 2) throw new Error("synthetic periodic discovery unavailable");
+    return [{ runtime: "claude", sessionId: listings === 1 ? "synthetic-initial" : "synthetic-recovered",
+      state: "running", cwd: root, updatedAt: new Date(0).toISOString() }];
+  }, async () => ({ ok: true }));
+  const snapshotIds = (): string[][] => sent.flatMap((frame) => {
+    const parsed = parseEnvelope(frame);
+    if (!parsed.ok || parsed.envelope.type !== "sessions.snapshot") return [];
+    return [(parsed.envelope.body as { sessions: SessionInfo[] }).sessions.map((row) => row.sessionId)];
+  });
+
+  listeners.get("open")?.({});
+  listeners.get("message")?.({ data: JSON.stringify(makeEnvelope("event", { name: "auth.ok" }, 0, 0)) });
+  await flush();
+  assert.equal(listings, 1);
+  assert.deepEqual(snapshotIds(), [["synthetic-initial"]]);
+  const initial = fs.readFileSync(paths.sessions, "utf8");
+  const tick = ticks.get(SESSIONS_INTERVAL_MS)?.[0];
+  assert.ok(tick);
+
+  tick();
+  await flush();
+  const failureLogs = () => logs.filter((line) => line.startsWith("kherep-node: session listing failed, snapshot skipped:"));
+  assert.equal(listings, 2);
+  assert.deepEqual(failureLogs(), ["kherep-node: session listing failed, snapshot skipped: Error: synthetic periodic discovery unavailable"]);
+  assert.deepEqual(snapshotIds(), [["synthetic-initial"]]);
+  assert.equal(fs.readFileSync(paths.sessions, "utf8"), initial);
+
+  tick();
+  await flush();
+  assert.equal(listings, 3);
+  const snapshots = snapshotIds();
+  assert.equal(snapshots.length, 2);
+  assert.ok(snapshots[1]?.includes("synthetic-recovered"));
+  assert.equal(failureLogs().length, 1);
 });

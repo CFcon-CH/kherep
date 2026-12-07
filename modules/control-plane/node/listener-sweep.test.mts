@@ -58,6 +58,33 @@ test("a listener that arms between the sweep's read and its removal keeps its lo
   assert.deepEqual(tombs(paths), []);
 });
 
+test("a lock removed before the sweep takes it aside does not prevent other cleanup", (t) => {
+  const { paths } = setup(t);
+  const sessions = ["one", "two"];
+  for (const session of sessions) listener(paths, session, `t-${session}`, 1001);
+  const attempts: string[] = [];
+  const result = sweepListeners(paths, { pidAlive: alive, now: T0, beforeTake: (file) => {
+    const session = sessions.find((name) => file === lockOf(paths, name));
+    if (session === undefined) return;
+    attempts.push(session);
+    if (attempts.length === 1) fs.unlinkSync(file);
+  } });
+
+  assert.deepEqual(result, { removed: 1, kept: 1, failed: [] });
+  assert.equal(attempts.length, 2);
+  const [vanished, swept] = attempts;
+  assert.ok(vanished && swept && vanished !== swept);
+  assert.equal(fs.existsSync(lockOf(paths, vanished)), false);
+  assert.equal(fs.existsSync(lockOf(paths, swept)), false);
+  assert.equal(fs.existsSync(listenerScope(paths, swept)), false);
+  assert.equal(read(listenerScope(paths, vanished)).token, `t-${vanished}`);
+  assert.deepEqual(tombs(paths), []);
+
+  assert.deepEqual(sweepListeners(paths, { pidAlive: alive, now: T0 }), { removed: 0, kept: 0, failed: [] });
+  assert.equal(read(listenerScope(paths, vanished)).token, `t-${vanished}`);
+  assert.deepEqual(tombs(paths), []);
+});
+
 test("a scope written between its scope and lock writes, or during the scope's removal, is never removed", (t) => {
   // The new listener has written its scope, not yet its lock: the dead lock goes, the new scope stays.
   const { paths } = setup(t);

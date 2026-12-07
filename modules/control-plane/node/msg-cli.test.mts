@@ -4,11 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import type { DirectoryBody } from "../protocol-messages.mts";
+import { OPERATOR_NODE_ID, type DirectoryBody } from "../protocol-messages.mts";
 import { readBionicSession, registerBionicSession } from "./bionic-sessions.mts";
 import { CODEX_ACTIVE_MS, recordCodexSession } from "./codex-sessions.mts";
 import { nodePaths, writeConfig, type NodePaths } from "./config.mts";
-import { getOutbox, recordSent, writeDirectory, writeLocalSessions } from "./exchange.mts";
+import { getOutbox, getSent, recordSent, writeDirectory, writeLocalSessions } from "./exchange.mts";
 import { getMessage, markDelivered, markOffered, storeMessage, writeJsonAtomic } from "./inbox.mts";
 import { writeTask } from "./task-records.mts";
 import { runMsg } from "./msg-cli.mts";
@@ -263,6 +263,43 @@ test("msg send --reply-to answers the sender of an inbox message and --wait repo
   const timeout = await runMsg(["send", "--wait", "1", "node-b/docs", "ping"], { paths, env: ENV, now: () => clock, out: (l) => out.push(l),
     err: () => {}, sleep: async (ms) => { clock += ms; } });
   assert.deepEqual([timeout, out.at(-1)], [1, "no answer yet: not sent by the daemon yet"]);
+});
+
+test("msg send refuses an implicit reply to an operator API message", async t => {
+  const paths = setup(t);
+  const original = storeMessage(paths.inbox, {
+    messageId: INCOMING, from: { nodeId: OPERATOR_NODE_ID, session: "operator" }, toSession: "review",
+    text: "Please check the report.", createdAt: new Date(NOW).toISOString(),
+  }, NOW);
+
+  assert.deepEqual(await run(paths, ["send", "--reply-to", INCOMING, "checked"]), {
+    code: 1, out: "", err: "kherep-node msg: the message came from the operator API and cannot be answered with msg send",
+  });
+  assert.deepEqual(getMessage(paths.inbox, INCOMING), original);
+  assert.equal(fs.existsSync(paths.outbox), false);
+});
+
+test("msg send --wait reports a final refusal after a queued acknowledgement", async t => {
+  const paths = setup(t);
+  const out: string[] = [], err: string[] = [];
+  const reason = "not accepted by node policy";
+  let clock = NOW, polls = 0;
+  const code = await runMsg(["send", "--wait", "2", "node-b/docs", "ping"], {
+    paths, env: ENV, now: () => clock, out: line => out.push(line), err: line => err.push(line),
+    sleep: async ms => {
+      clock += ms;
+      assert.ok(out[0]);
+      const state = polls++ === 0 ? "queued" : "refused";
+      assert.ok(recordSent(paths, out[0], state, state === "refused" ? reason : undefined, clock));
+    },
+  });
+
+  assert.equal(code, 1);
+  assert.equal(polls, 2, "the queued acknowledgement is not a final answer");
+  assert.deepEqual(out.slice(1), [`refused: ${reason}`]);
+  assert.deepEqual(err, []);
+  assert.equal(getSent(paths, out[0]!)?.state, "refused");
+  assert.equal(getOutbox(paths, out[0]!), null);
 });
 
 test("msg inbox shows this session's messages, msg status the state of a sent one", async (t) => {

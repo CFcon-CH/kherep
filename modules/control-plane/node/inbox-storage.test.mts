@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { getMessage, listInbox, markDelivered, messageIds, storeMessage } from "./inbox.mts";
+import {
+  getMessage, getMessageProgress, getReceipt, listInbox, markDelivered, messageIds, progressFileOf, receiptFileOf, storeMessage,
+} from "./inbox.mts";
 import { fixture, ID } from "./inbox-storage-fixture.mts";
 import { withRecordLock, withRecordLockBudget, RecordLockBusy } from "./inbox-record-lock.mts";
 import { inboxIndex } from "./inbox-index.mts";
@@ -150,4 +152,37 @@ test("Purge-correction: yielded location preflight preserves parent identity acr
   fs.writeFileSync(f.bound, JSON.stringify({ ...getMessage(f.paths.inbox, ID), binding: null }));
   assert.throws(() => storage.inboxRecordIds(f.paths.inbox));
   assert.throws(() => storage.inboxRecordLocations(f.paths.inbox));
+});
+
+test("a mismatched sender binding or invalid message id publishes no inbox files", (t) => {
+  const f = fixture(t);
+  const dir = f.paths.inbox;
+  assert.throws(() => storeMessage(dir, { ...f.body, from: { ...f.body.from, session: "other-source" } }),
+    { message: "invalid message binding" });
+  assert.throws(() => storeMessage(dir, { ...f.body, messageId: "not-an-id" }), { message: "invalid message id" });
+  assert.equal(fs.existsSync(dir), false);
+  assert.equal(getMessage(dir, ID), null);
+});
+
+test("receipt and progress readers ignore obsolete sidecar names without changing them", (t) => {
+  const f = fixture(t);
+  const dir = f.paths.inbox;
+  const invalidId = "not-an-id";
+  const receipt = receiptFileOf(dir, invalidId);
+  const progress = progressFileOf(dir, invalidId);
+  const files = [
+    [receipt, '{"reportedAt":"2026-06-01T00:00:00.000Z","reportedState":"accepted","workerState":"accepted"}'],
+    [progress, '{"phase":"waiting","code":"retry-pending","observedAt":"2026-06-01T00:00:00.000Z"}'],
+  ] as const;
+  for (const [file, content] of files) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  }
+
+  assert.equal(getReceipt(dir, invalidId), null);
+  assert.equal(getMessageProgress(dir, invalidId), null);
+  for (const [file, content] of files) {
+    assert.equal(fs.readFileSync(file, "utf8"), content);
+    assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)]);
+  }
 });

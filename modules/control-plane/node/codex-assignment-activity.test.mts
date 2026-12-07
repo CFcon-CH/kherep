@@ -41,7 +41,7 @@ async function stamp(now: number, sessionId = A): Promise<CodexActivityStamp> {
 function reserveAndStage(owner: CodexActivity, value: CodexActivityStamp, now: number): boolean {
   return owner.reserve(value, now) && owner.stage(value, now);
 }
-async function fixture(t: test.TestContext) {
+async function fixture(t: test.TestContext, mcpCredentialPresent?: () => boolean) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-codex-activity-")), paths = nodePaths(root);
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     fs.mkdirSync(paths.dir, { recursive: true });
@@ -65,7 +65,7 @@ async function fixture(t: test.TestContext) {
         facts: () => ({ hostname: "synthetic.example.invalid", os: "darwin", arch: "arm64", cpus: 1, memoryBytes: 1 }),
         runtimes: async () => [{ name: "codex", kind: "cli" }], sessions: list, codexActivity: owner, now: () => now,
         assignmentIdentity: async (id, context) => { nativeReads++; await nativeGate; return nativeValid ? readNativeMcpAssignment(home, id, context) : null; },
-        storeMessage: () => { }, mcpIntentReceipt: body => { receipts.push(body); recordMcpIntentReceipt(paths, inflight, body); },
+        mcpCredentialPresent, storeMessage: () => { }, mcpIntentReceipt: body => { receipts.push(body); recordMcpIntentReceipt(paths, inflight, body); },
     });
     await client.onFrame(JSON.stringify(makeEnvelope("event", { name: "auth.ok" }, 0, 0)));
     now++;
@@ -276,6 +276,87 @@ async function waitFor(predicate: () => boolean): Promise<void> {
         await new Promise(resolve => setTimeout(resolve, 5));
     assert.ok(predicate(), "bounded milestone reached");
 }
+async function holdActivityBatch(f: Awaited<ReturnType<typeof fixture>>) {
+    const first = await f.request(), sibling = await stamp(f.now(), B);
+    const queued = new Set([first.intent.requestId, sibling.intent.requestId]);
+    const refused: string[] = [];
+    let release!: () => void;
+    f.nativeGate(new Promise<void>(resolve => { release = resolve; }));
+    f.client.queueCodexActivityBatch([first, sibling], {
+        current: activity => queued.has(activity.intent.requestId),
+        send: frame => { f.frames.push(frame); return true; },
+        sent: activity => { f.inflight.add(activity.intent.requestId); },
+        refused: activity => { refused.push(activity.intent.requestId); },
+    });
+    return { first, sibling, queued, refused, release };
+}
+
+test("a retired queued activity is skipped while its live sibling finishes", async t => {
+    const f = await fixture(t), batch = await holdActivityBatch(f);
+    const first = batch.first.intent.requestId, sibling = batch.sibling.intent.requestId;
+    try {
+        await waitFor(() => f.nativeReads() === 1);
+        assert.equal(f.owner.hasRequest(first), true);
+        assert.equal(f.owner.hasRequest(sibling), true);
+        assert.equal(batch.queued.delete(sibling), true);
+    } finally {
+        batch.release();
+        await f.settle();
+    }
+
+    assert.equal(f.client.authenticated, true);
+    assert.equal(f.nativeReads(), 1);
+    const sent = f.frames.map(decode);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].type, "mcp.intent.register");
+    assert.ok(isCodexActivityRegistration(sent[0].body));
+    assert.equal(sent[0].body.intent.requestId, first);
+    assert.deepEqual([...f.inflight], [first]);
+    assert.deepEqual(batch.refused, []);
+});
+
+test("closing during discovery stops the already reserved activity batch", async t => {
+    const f = await fixture(t), batch = await holdActivityBatch(f);
+    try {
+        await waitFor(() => f.nativeReads() === 1);
+        assert.equal(f.owner.hasRequest(batch.first.intent.requestId), true);
+        assert.equal(f.owner.hasRequest(batch.sibling.intent.requestId), true);
+        f.client.connectionClosed();
+    } finally {
+        batch.release();
+        await f.settle();
+    }
+
+    assert.equal(f.client.authenticated, false);
+    assert.equal(f.nativeReads(), 1);
+    assert.deepEqual(f.frames, []);
+    assert.equal(f.inflight.size, 0);
+    assert.deepEqual(batch.refused, []);
+});
+
+test("a matching credential rotation refusal clears confirmed activity on the live connection", async t => {
+    let hasCredential = true;
+    const f = await fixture(t, () => hasCredential), activity = await f.request();
+    f.client.registrationSent();
+    const [registration] = await f.client.registerCodexActivity(activity);
+    assert.ok(registration);
+    assert.ok(isCodexActivityRegistration(decode(registration).body));
+    await f.accept(activity);
+    assert.deepEqual(f.owner.observations(f.now()), [activity]);
+
+    hasCredential = false;
+    const rotation = (await f.client.refreshPolicy(policy)).map(decode).find(frame => frame.type === "mcp.credential.rotate");
+    assert.ok(rotation);
+    const { requestId } = rotation.body as { requestId: string };
+    const receipts = [...f.receipts];
+    const refusal = makeEnvelope("mcp.credential", { requestId, ok: false, error: "synthetic rotation refusal" }, 0, 0);
+
+    assert.deepEqual(await f.client.onFrame(JSON.stringify(refusal)), []);
+    assert.equal(f.client.authenticated, true);
+    assert.deepEqual(f.owner.observations(f.now()), []);
+    assert.deepEqual(f.receipts, receipts);
+});
+
 test("real isolated hook process and production daemon wiring stage exact UNKNOWN original, then discard actual refusal shape", async (t) => {
     if (process.platform !== "darwin") {
         t.skip("native daemon producer is Mac-only; portable NodeClient/WS/SQL/SDK cases run separately");

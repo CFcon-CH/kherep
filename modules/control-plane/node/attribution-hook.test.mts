@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 
+import { findTrustedExecutable } from "../../../claude/hooks/lib/trusted-executable.mts";
 import { readAttribution } from "./attribution.mts";
 import { attributionIntents, handleAttributionHook, type AttributionHookDeps } from "./attribution-hook.mts";
 import { nodePaths } from "./config.mts";
@@ -98,6 +99,73 @@ test("without a URL in the output the gh pr view fallback names the PR", () => {
   assert.deepEqual([entry?.pr, entry?.prSource, entry?.repo], [34, "gh", "example/other"]);
   assert.equal(seen.length, 1);
 });
+
+const fallbackCases = [
+  { name: "the hook entry point records the PR from the default gh fallback",
+    output: JSON.stringify({ number: 34, url: "https://example.invalid/example/recovered/pull/34" }),
+    pr: 34, prSource: "gh", repo: "example/recovered" },
+  { name: "the hook entry point preserves local attribution after an unreadable gh response",
+    output: "synthetic non-JSON output", pr: null, prSource: "unresolved", repo: "example/repo" },
+] as const;
+
+for (const scenario of fallbackCases) {
+  test(scenario.name, { skip: process.platform === "win32" ? "POSIX executable fixture" : false }, () => {
+    const fixture = fs.mkdtempSync(path.join(root, "gh-view-"));
+    const bin = path.join(fixture, "bin");
+    const config = path.join(fixture, "config");
+    const dir = path.join(fixture, "repo");
+    const hooks = path.join(fixture, "hooks");
+    fs.mkdirSync(bin);
+    const gitExecutable = findTrustedExecutable("git");
+    assert.ok(gitExecutable);
+    fs.symlinkSync(gitExecutable, path.join(bin, "git"));
+    fs.writeFileSync(path.join(bin, "gh"), [
+      "#!/bin/sh",
+      '[ "$#" -eq 4 ] && [ "$1" = pr ] && [ "$2" = view ] && [ "$3" = --json ] && [ "$4" = number,url ] || exit 1',
+      "printf '%s\\n' \"$ATTRIBUTION_FIXTURE_GH_OUTPUT\"",
+      "",
+    ].join("\n"), { mode: 0o700 });
+
+    // Use the same allowlisted environment for repository setup, hook Git calls and readback.
+    const gitEnv = { HOME: fixture, XDG_CONFIG_HOME: path.join(fixture, "xdg"), PATH: bin,
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull };
+    const fixtureGit = (...args: string[]): string => {
+      const result = spawnSync(gitExecutable, args, { cwd: dir, env: gitEnv, encoding: "utf8" });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    fs.mkdirSync(dir);
+    fs.mkdirSync(hooks);
+    fixtureGit("init", "-q", "--template=", "-b", "feat/pr");
+    fixtureGit("config", "--local", "core.hooksPath", hooks);
+    fixtureGit("config", "--local", "commit.gpgSign", "false");
+    fixtureGit("remote", "add", "origin", "https://example.invalid/example/repo.git");
+    fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
+    fixtureGit("add", "a.txt");
+    fixtureGit("-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.com", "commit", "-q", "-m",
+      "synthetic subject");
+
+    const hook = path.join(import.meta.dirname, "attribution-hook.mts");
+    const run = spawnSync(process.execPath, [hook], {
+      cwd: dir,
+      input: JSON.stringify(post(dir, "gh pr create --fill", { stdout: "" })),
+      encoding: "utf8",
+      env: { ...gitEnv, KHEREP_CONFIG_DIR: config, KHEREP_WORKSPACE: fixture,
+        ATTRIBUTION_FIXTURE_GH_OUTPUT: scenario.output,
+        NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE },
+    });
+    assert.ifError(run.error);
+    assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""]);
+    const [entry, ...extra] = readAttribution(nodePaths(config));
+    assert.equal(extra.length, 0);
+    assert.ok(entry);
+    assert.deepEqual([entry.pr, entry.prSource, entry.repo], [scenario.pr, scenario.prSource, scenario.repo]);
+    assert.deepEqual([entry.branch, entry.sha, entry.toplevel], [
+      "feat/pr", fixtureGit("rev-parse", "HEAD"), fixtureGit("rev-parse", "--show-toplevel"),
+    ]);
+  });
+}
 
 test("an unresolved PR is recorded as null, with the origin slug and never its userinfo", () => {
   const dir = repo();

@@ -161,6 +161,35 @@ test("an incomplete final rollout record refuses Lead evidence until the newline
   assert.equal(read(), expected);
 });
 
+test("an unknown non-user response item invalidates the Lead witness for the current turn", t => {
+  const { file, read } = syntheticHome(t);
+  assert.ok(read(), "a complete original turn supplies a witness");
+
+  fs.appendFileSync(file, JSON.stringify({
+    type: "response_item", payload: { type: "future_response", role: "assistant" },
+  }) + "\n");
+
+  assert.equal(read(), null);
+});
+
+test("a short descriptor read of the rollout header withholds the Lead witness", t => {
+  const { read } = syntheticHome(t);
+  const witness = read();
+  assert.ok(witness);
+  const originalRead = fs.readSync;
+  let shortReads = 0;
+  const readMock = t.mock.method(fs, "readSync", (fd: number, buffer: Buffer, offset: number, length: number, position: number) => {
+    if (position !== 0) return originalRead(fd, buffer, offset, length, position);
+    shortReads++;
+    return originalRead(fd, buffer, offset, length - 1, position);
+  });
+
+  assert.equal(read(), null);
+  assert.equal(shortReads, 1);
+  readMock.mock.restore();
+  assert.equal(read(), witness);
+});
+
 for (const scenario of [
   { days: 62, duplicate: false, allowed: true },
   { days: 62, duplicate: true, allowed: false },
