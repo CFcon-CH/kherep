@@ -218,7 +218,7 @@ test("a parseable invalid receipt retains the existing timeout and stays unconsu
   const pending = hook(t, root), requestId = await queued(paths);
   fs.mkdirSync(paths.mcpReceipts, { recursive: true });
   const file = path.join(paths.mcpReceipts, `${requestId}.json`);
-  fs.writeFileSync(file, JSON.stringify({ requestId, ok: false, error: 123 }));
+  writeJsonAtomic(file, { requestId, ok: false, error: 123 });
   denied(await pending, "remote_mcp_intent_ack_timeout");
   assert.equal(fs.existsSync(file), true);
 });

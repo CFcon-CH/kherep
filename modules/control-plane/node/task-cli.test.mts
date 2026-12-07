@@ -61,6 +61,36 @@ test("task done from the task's session becomes one task.report done with the su
   assert.equal(frames.length, 1, "sent once");
 });
 
+test("task done uses the pending session name and skips unreadable and resumed tasks", (t) => {
+  const node = taskNode(t);
+  const now = new Date(T0).toISOString();
+  const record = {
+    cwd: path.join(node.workspace, "repo"), runtime: "claude", permissionMode: "auto", state: "running",
+    startedAt: now, updatedAt: now, deadline: new Date(T0 + 60_000).toISOString(),
+  } as const;
+  const resumedId = taskId(1);
+  writeTask(node.paths, {
+    ...record, taskId: resumedId, name: startArgs(resumedId).name, sessionId: SESSION, local: "resume",
+  }, T0);
+  const name = startArgs(TASK).name;
+  writeTask(node.paths, { ...record, taskId: TASK, name, mappingPendingSince: now }, T0);
+  const unreadable = path.join(node.paths.tasks, taskId(2) + ".json");
+  fs.writeFileSync(unreadable, "{");
+
+  const env = { CLAUDE_CODE_SESSION_ID: SESSION };
+  assert.equal(task(node, ["done", resumedId], env).code, 1);
+  assert.deepEqual(reportIds(node.paths), []);
+
+  writeLocalSessions(node.paths, [{ sessionId: SESSION, runtime: "claude-code", state: "busy", name }], T0);
+  const done = task(node, ["done", TASK, "--summary", "finished"], env);
+  assert.equal(done.code, 0, done.err.join("\n"));
+  assert.deepEqual(node.reports(), [{ taskId: TASK, state: "done", summary: "finished" }]);
+  assert.equal(readTask(node.paths, TASK)?.state, "done");
+  assert.equal(readTask(node.paths, TASK)?.sessionId, undefined);
+  assert.equal(readTask(node.paths, resumedId)?.state, "running");
+  assert.equal(fs.readFileSync(unreadable, "utf8"), "{");
+});
+
 test("task completion preserves one safe queued report across a failed send and delivers it once", async (t) => {
   const node = taskNode(t);
   const { sessionId } = await startTask(startArgs(TASK, { prompt: "synthetic private task text" }), node.deps());

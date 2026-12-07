@@ -164,3 +164,23 @@ test("capacity readers refuse a linked receipt parent even when the receipt is a
   assert.throws(() => advisorCapacityOptedOut(home), /advisor-capacity-intent-unavailable/);
   assert.deepEqual(checkAdvisorCapacity(home), { status: "drift", reason: "target-unreadable" });
 });
+
+test("capacity receipts round-trip exact TOML integers beyond safe JSON numbers", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-capacity-exact-counts-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const config = path.join(home, "config.toml");
+  const receipt = path.join(home, "orchestra", "parity-receipt.json");
+  const expected = { ...managed, maxDepth: "9007199254740992", maxThreads: "9223372036854775807" };
+  const planned = planAdvisorCapacity("[agents]\nmax_depth = 9007199254740992\nmax_threads = 9223372036854775807\n");
+  assert.deepEqual(planned.receipt, expected);
+
+  fs.mkdirSync(path.dirname(receipt));
+  fs.writeFileSync(config, planned.config);
+  fs.writeFileSync(receipt, JSON.stringify({ schemaVersion: 1, advisorCapacity: planned.receipt }));
+  assert.deepEqual(checkAdvisorCapacity(home, expected), expected);
+
+  for (const maxDepth of ["9007199254740991", "9223372036854775808"]) {
+    fs.writeFileSync(receipt, JSON.stringify({ schemaVersion: 1, advisorCapacity: { ...expected, maxDepth } }));
+    assert.deepEqual(checkAdvisorCapacity(home), { status: "drift", reason: "receipt-invalid" }, maxDepth);
+  }
+});

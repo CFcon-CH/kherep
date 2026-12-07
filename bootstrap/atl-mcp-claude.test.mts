@@ -6,11 +6,17 @@ import path from "node:path";
 import { test } from "node:test";
 
 import {
-  OAUTH_PLUGIN, classifyEntry, desiredEntry, registerAtlassianMcp, type ClaudeRun,
+  OAUTH_PLUGIN, classifyEntry, desiredEntry, registerAtlassianMcp, shadowingProjects, userEntry, type ClaudeRun,
 } from "./atl-mcp-claude.mts";
 
 const STEP = path.join(import.meta.dirname, "atl-mcp-claude.mts");
 const TEMP = process.platform === "win32" ? os.tmpdir() : fs.realpathSync(os.tmpdir());
+
+// Node 24.1 can prepend this exact two-line warning when loading a .mts entry.
+const TYPE_STRIPPING_WARNING = new RegExp("^\\(node:\\d+\\) ExperimentalWarning: Type Stripping is an experimental "
+  + "feature and might change at any time\\r?\\n\\(Use `node --trace-warnings \\.\\.\\.` to show where the warning was "
+  + "created\\)\\r?\\n");
+const withoutTypeStrippingWarning = (stderr: string): string => stderr.replace(TYPE_STRIPPING_WARNING, "");
 
 interface Host {
   root: string;
@@ -176,34 +182,112 @@ test("names a local-scope entry that shadows the managed server and leaves it as
   assert.equal(registerAtlassianMcp(options(h)).shadowedIn, undefined, "a skipped installation reports nothing else");
 });
 
-test("the step exits 1 and prints the removal command for a shadowing entry", (t) => {
-  const home = fs.mkdtempSync(path.join(TEMP, "atl-mcp-claude-cli-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const claudeHome = path.join(home, ".claude");
-  const tokenFile = path.join(claudeHome, "kherep", "atl-mcp-credential-claude.txt");
-  fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
-  fs.writeFileSync(tokenFile, `${"k".repeat(48)}\n`, { mode: 0o600 });
-  const registryFile = path.join(home, ".claude.json");
-  fs.writeFileSync(registryFile, JSON.stringify({ projects: { [home]: { mcpServers: { atlassian: { type: "sse" } } } } }));
-  // A fake claude CLI: add-json writes the user scope, plugin list reports nothing.
-  const fake = path.join(home, "fake-claude.mjs");
+function runStep(h: Host, failAdd = false, args = ["--claude-home", h.claudeHome]) {
+  // Subprocesses can resolve only the synthetic registry and fake Claude command.
+  const fake = path.join(h.root, "fake-claude.mjs");
   fs.writeFileSync(fake, [
     "import fs from 'node:fs';",
     "const [, , ...args] = process.argv;",
-    `const file = ${JSON.stringify(registryFile)};`,
+    "const file = " + JSON.stringify(h.registryFile) + ";",
     "if (args[0] === 'mcp' && args[1] === 'add-json') {",
+    ...(failAdd ? ["  console.error('synthetic native command failure'); process.exit(1);"] : []),
     "  const value = JSON.parse(fs.readFileSync(file, 'utf8'));",
     "  value.mcpServers = { ...value.mcpServers, [args[4]]: JSON.parse(args[5]) };",
     "  fs.writeFileSync(file, JSON.stringify(value));",
     "} else if (args.join(' ') === 'plugin list --json') process.stdout.write('[]');",
   ].join("\n"));
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: h.root, USERPROFILE: h.root,
     KHEREP_CLAUDE_BIN: process.execPath, KHEREP_CLAUDE_BIN_ARGS_JSON: JSON.stringify([fake]) };
-  for (const key of Object.keys(env)) if (key.startsWith("KHEREP_ATL_")) delete env[key];
-  const run = spawnSync(process.execPath, [STEP, "--claude-home", claudeHome], { env, encoding: "utf8", timeout: 60_000 });
+  for (const key of Object.keys(env)) {
+    const name = key.toUpperCase();
+    if (name === "CODEX_HOME" || name.startsWith("KHEREP_ATL_")) delete env[key];
+  }
+  return spawnSync(process.execPath, [STEP, ...args], { env, encoding: "utf8", timeout: 60_000 });
+}
+
+test("the step exits 1 and prints the removal command for a shadowing entry", (t) => {
+  const h = host(t, { projects: { "/synthetic/checkout": { mcpServers: { atlassian: { type: "sse" } } } } });
+  const run = runStep(h);
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.match(run.stdout, /atl-mcp-claude: configured:/);
-  assert.ok(run.stdout.includes(`WARNING a local-scope 'atlassian' entry for ${home} shadows`), run.stdout);
-  assert.ok(run.stdout.includes(`cd ${JSON.stringify(home)} && claude mcp remove atlassian -s local`), run.stdout);
+  assert.match(run.stdout, /WARNING a local-scope 'atlassian' entry for \/synthetic\/checkout shadows/);
+  assert.ok(run.stdout.includes('cd "/synthetic/checkout" && claude mcp remove atlassian -s local'));
   assert.doesNotMatch(run.stdout + run.stderr, /k{48}/);
+});
+
+test("registration reports a failed OAuth disable when the plugin reads back enabled", t => {
+  const h = host(t);
+  const result = registerAtlassianMcp({ ...options(h), run: args => {
+    if (args[0] !== "plugin" || args[1] !== "disable") return h.run(args);
+    h.calls.push(args);
+    return { ok: true, stdout: "" };
+  } });
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.plugin, "disable-failed");
+  assert.match(result.message, /is still enabled/);
+  assert.deepEqual(registered(h), desiredEntry(h.claudeHome, h.tokenFile));
+  assert.deepEqual(h.calls.map(args => args[1]), ["add-json", "list", "disable", "list"]);
+});
+
+test("a failed fake registration command leaves the synthetic user registry intact", t => {
+  const h = host(t, { mcpServers: { other: { command: "synthetic" } } });
+  const saved = fs.readFileSync(h.registryFile);
+  const run = runStep(h, true);
+
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /WARNING failed: .*did not read back as registered/);
+  assert.equal(withoutTypeStrippingWarning(run.stderr), "");
+  assert.doesNotMatch(run.stdout, /synthetic native command failure/);
+  assert.deepEqual(fs.readFileSync(h.registryFile), saved);
+});
+
+test("the step rejects missing arguments and reports a malformed synthetic registry", t => {
+  const h = host(t);
+  const saved = fs.readFileSync(h.registryFile);
+  const usage = runStep(h, false, []);
+  assert.equal(usage.status, 2);
+  assert.equal(usage.stdout, "");
+  assert.match(usage.stderr, /usage: atl-mcp-claude\.mts --claude-home/);
+  assert.deepEqual(fs.readFileSync(h.registryFile), saved);
+
+  fs.writeFileSync(h.registryFile, "{");
+  const corrupt = runStep(h);
+  assert.equal(corrupt.status, 1);
+  assert.equal(corrupt.stdout, "");
+  assert.match(withoutTypeStrippingWarning(corrupt.stderr), /^atl-mcp-claude: WARNING failed: /);
+  assert.equal(fs.readFileSync(h.registryFile, "utf8"), "{");
+});
+
+test("shadow detection reads only actual project entries and sorts matching scopes", t => {
+  const h = host(t, { projects: {
+    "/synthetic/z": { mcpServers: { atlassian: {} } },
+    "/synthetic/invalid": null,
+    "/synthetic/a": { mcpServers: { atlassian: false } },
+    "/synthetic/other": { mcpServers: [] },
+  } });
+  const before = fs.readFileSync(h.registryFile);
+  assert.deepEqual(shadowingProjects(h.registryFile), ["/synthetic/a", "/synthetic/z"]);
+  assert.deepEqual(fs.readFileSync(h.registryFile), before);
+  fs.rmSync(h.registryFile);
+  assert.deepEqual(shadowingProjects(h.registryFile), []);
+  assert.equal(userEntry(h.registryFile), undefined);
+  fs.writeFileSync(h.registryFile, "null");
+  assert.deepEqual(shadowingProjects(h.registryFile), []);
+  assert.equal(userEntry(h.registryFile), undefined);
+});
+
+test("a plugin listing failure never requests a plugin mutation", t => {
+  const h = host(t);
+  fs.writeFileSync(h.registryFile, JSON.stringify({ mcpServers: { atlassian: desiredEntry(h.claudeHome, h.tokenFile) } }));
+  const saved = fs.readFileSync(h.registryFile);
+  const result = registerAtlassianMcp({ ...options(h), run: args => {
+    h.calls.push(args);
+    return { ok: false, stdout: "" };
+  } });
+
+  assert.equal(result.status, "current");
+  assert.deepEqual(h.calls, [["plugin", "list", "--json"]]);
+  assert.equal(h.plugin.enabled, true);
+  assert.deepEqual(fs.readFileSync(h.registryFile), saved);
 });

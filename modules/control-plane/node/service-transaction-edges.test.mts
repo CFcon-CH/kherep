@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { candidateFile, drainFile, receiptFile } from "./service-candidate-fixture.mts";
+import { candidateFile, drainFile, failedUpgrade, receiptFile, secondCall } from "./service-candidate-fixture.mts";
 import { activateManagedService, readServiceReceipt } from "./service-transaction.mts";
 import { seedManaged, setup, source } from "./service-transaction-fixture.mts";
 
@@ -102,6 +102,78 @@ test("a fresh service whose definition vanishes after the write is removed and r
       error.code === "SERVICE_ACTIVATION_FAILED" && error.stage === "verify" && error.recovery === "restored");
   assert.equal(readServiceReceipt(h.paths), null);
   assert.equal(h.adapter.events.includes("start:null"), false);
+});
+
+test("a definition changed after health is preserved without an activation receipt", async t => {
+  const h = setup(t);
+  seedManaged(h);
+  const previous = await h.adapter.read();
+  assert.ok(previous);
+  const receipt = fs.readFileSync(receiptFile(h));
+  const foreignDefinition = Buffer.from("UPDATED_AFTER_HEALTH_XML");
+  const read = h.adapter.read.bind(h.adapter);
+  let changedAfterHealth = false;
+  h.adapter.read = async () => {
+    if (!changedAfterHealth && h.adapter.events.includes(`owned:${h.adapter.candidatePid}`)) {
+      const native = h.adapter.snapshot;
+      assert.ok(native?.running === true);
+      native.definition = foreignDefinition;
+      changedAfterHealth = true;
+    }
+    return read();
+  };
+
+  await assert.rejects(activateManagedService({ mode: "upgrade", binding: h.candidate }, h.deps), {
+    code: "SERVICE_ACTIVATION_FAILED",
+    stage: "settle",
+    recovery: "unknown",
+    blocker: "RECOVERY_SERVICE_CHANGED",
+    message: "managed service definition changed during activation",
+  });
+
+  assert.equal(changedAfterHealth, true);
+  assert.deepEqual(h.adapter.snapshot, {
+    definition: foreignDefinition, security: previous.security, running: true, pid: h.adapter.candidatePid,
+  });
+  assert.deepEqual(h.adapter.events.filter(event => event.startsWith("write:")), [`write:${h.adapter.candidateDefinition}`]);
+  assert.equal(h.adapter.stopCalls.length, 1, "recovery must leave the changed service running");
+  assert.deepEqual(fs.readFileSync(receiptFile(h)), receipt);
+  assert.equal(fs.existsSync(candidateFile(h)), true);
+  assert.equal(fs.existsSync(drainFile(h)), true);
+});
+
+test("uncertain recovery restores the exact pending candidate after restoring its native definition", async t => {
+  const { h } = await failedUpgrade(t);
+  const previous = await h.adapter.read();
+  assert.ok(previous);
+  const candidate = fs.readFileSync(candidateFile(h));
+  const receipt = fs.readFileSync(receiptFile(h));
+  const deps = secondCall(h);
+  const start = h.adapter.events.length;
+  h.adapter.candidateDefinition = "RETRY_NATIVE_DEFINITION";
+  h.adapter.failCandidateStart = true;
+
+  await assert.rejects(activateManagedService({ mode: "upgrade", binding: h.candidate }, deps), {
+    code: "SERVICE_ACTIVATION_FAILED",
+    stage: "start",
+    recovery: "unknown",
+    blocker: "RECOVERY_STEP_FAILED",
+    message: "synthetic start failure",
+    writeAttempted: true,
+    drainRetained: true,
+  });
+
+  assert.deepEqual(await h.adapter.read(), {
+    definition: previous.definition, security: previous.security, running: false,
+  });
+  const priorDefinition = previous.definition.toString();
+  assert.deepEqual(h.adapter.events.slice(start).filter(event => /^(write|start):/.test(event)), [
+    "write:RETRY_NATIVE_DEFINITION", "start:RETRY_NATIVE_DEFINITION",
+    "write:" + priorDefinition, "start:" + priorDefinition,
+  ]);
+  assert.deepEqual(fs.readFileSync(candidateFile(h)), candidate);
+  assert.deepEqual(fs.readFileSync(receiptFile(h)), receipt);
+  assert.equal(fs.existsSync(drainFile(h)), true);
 });
 
 const ownerRechecks = [
