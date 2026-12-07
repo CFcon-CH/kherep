@@ -1,4 +1,5 @@
-import { isClaudeSlotSelection, type ClaudeSlotResult } from "../../protocol.mts";
+import { isClaudeSlotSelection } from "../../protocol.mts";
+import { deniedClaudeSlot, type ClaudeSlotDecision } from "./slot-selection-diagnostics.mts";
 import { isSlotAddressRequest } from "../../protocol-messages.mts";
 import { blockerDiagnostic, compatibleDiagnostic, type BlockerCode, type MessageDiagnostic, MESSAGING_DIAGNOSTICS_CAPABILITY } from "../../protocol-diagnostics.mts";
 import { isResolveRequest, SELECTED_BINDING_CAPABILITY, type ResolveRequest, type ResolveResponse } from "../../protocol-message-binding.mts";
@@ -393,8 +394,7 @@ export class NodeSession extends DurableObject<Env> {
         if (!token || this.authedSocket() !== ws) return;
         const request = slotSelection;
         if (request && !registrationAccepted) {
-          return this.sendControl(ws, "event", { kind: "slot-selection", requestId: request.requestId,
-            slot: request.slot, outcome: "denied", revision: null });
+          return this.sendClaudeSlotDecision(ws, deniedClaudeSlot(request, { reason: "registration_not_accepted" }));
         }
         // Preserve admission and the roster revision at ingress. Only the
         // writes and final decision wait in frame order.
@@ -405,19 +405,25 @@ export class NodeSession extends DurableObject<Env> {
         const notices = await this.enqueueSessionWrite(ws, token, async () => {
           const preparation = await preparing;
           if (this.authedSocket() !== ws) return;
-          if (preparation?.result) return this.sendControl(ws, "event", { ...preparation.result });
+          if (preparation?.result) return this.sendClaudeSlotDecision(ws, preparation.result);
           // Commit the ordinary full snapshot before selection. Registry checks
           // the accepted socket inside its transaction, so an old socket writes nothing.
-          const result = await registry.replaceSessions(nodeId, sessions, identitySnapshot, token);
+          const result = request ? await registry.replaceSessions(nodeId, sessions, identitySnapshot, token, true)
+            : await registry.replaceSessions(nodeId, sessions, identitySnapshot, token);
           if (!request) { if (!result.ok) this.sendControl(ws, "error", { error: result.code }); return; }
-          let answer: ClaudeSlotResult = { kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome: "denied", revision: null };
-          let effects: MessageEffects | undefined;
+          let answer = deniedClaudeSlot(request, {
+            reason: !result.ok ? result.denialReason ?? "snapshot_unavailable"
+              : !identitySnapshot ? "snapshot_missing_identity" : "snapshot_unavailable",
+          });
           if (result.ok && preparation?.prepared && identitySnapshot && this.authedSocket() === ws) {
-            try { ({ effects, ...answer } = await registry.finishClaudeSelection(nodeId, request, token, identitySnapshot.generation, preparation.prepared)); }
-            catch { /* Storage failure is unconfirmed; CAS transaction rolled back. */ }
+            try { answer = await registry.finishClaudeSelection(nodeId, request, token, identitySnapshot.generation, preparation.prepared); }
+            catch {
+              // An alarm operation can also fail after the transaction commits.
+              answer = deniedClaudeSlot(request, { reason: "finish_unconfirmed" });
+            }
           }
-          if (this.authedSocket() === ws) this.sendControl(ws, "event", { ...answer });
-          return effects;
+          if (this.authedSocket() === ws) this.sendClaudeSlotDecision(ws, answer);
+          return answer.effects;
         });
         // Issue #761: lead-change notices go out after the committed answer.
         if (notices) await routeEffects(this.env, notices, this.local(ws, nodeId));
@@ -550,6 +556,15 @@ export class NodeSession extends DurableObject<Env> {
       if (token) await this.enqueueSessionWrite(ws, token, async () => {
         await registryStub(this.env).replaceSessions(nodeId, sessions, undefined, token);
       });
+    }
+  }
+
+  private sendClaudeSlotDecision(ws: WebSocket, decision: ClaudeSlotDecision): void {
+    const { kind, requestId, slot, outcome, revision } = decision;
+    this.sendControl(ws, "event", { kind, requestId, slot, outcome, revision });
+    if (outcome === "denied" && revision === null) {
+      try { console.log({ event: "intercom.slot-selection.denied", ...decision.denial }); }
+      catch { /* Logging must not interfere with the sent reply or the ordered queue. */ }
     }
   }
 
