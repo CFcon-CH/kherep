@@ -758,3 +758,27 @@ test("observer overlays reject self-declared paths, forged bases, permissions/pa
   assert.throws(() => createObserverModelOverlay({ base: unsafeBase, authority: { ...f.authority, expectedObserverSha256: hash(unsafe[0]!.content) },
     predecessorOutputs: unsafe, outputs: unsafeNext }), /overlay-security-conflict/);
 });
+
+test("installed model receipts verify known catalog versions before accepting their status", () => {
+  const e = { ...evidence(), runtimeVersion: "0.170.0-beta.1", collectorVersion: "collector+2.0" };
+  const actual = rendered(e);
+  const receipt = createModelResolutionReceipt(e, actual);
+  const read = (candidate: typeof receipt) => {
+    const receiptText = JSON.stringify(candidate);
+    return verifyInstalledModelState({ kind: "v2", receiptText, expectedReceiptSha256: hash(receiptText),
+      evidence: installedSource(e), actualOutputs: actual });
+  };
+  const state = read(receipt);
+  assert.equal(state.selectionId, receipt.selectionId);
+  assert.deepEqual(state.receipt?.catalog.runtimeVersion, { value: e.runtimeVersion, status: "KNOWN" });
+  assert.deepEqual(state.receipt?.catalog.collectorVersion, { value: e.collectorVersion, status: "KNOWN" });
+
+  for (const version of [
+    { value: e.runtimeVersion, status: "UNKNOWN" },
+    { value: "invalid version string", status: "KNOWN" },
+  ] as const) {
+    const malformed = structuredClone(receipt);
+    malformed.catalog.runtimeVersion = version;
+    assert.throws(() => read(malformed), /^Error: model-receipt: invalid-runtime-version$/);
+  }
+});

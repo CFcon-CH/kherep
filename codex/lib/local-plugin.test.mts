@@ -168,3 +168,35 @@ test("a fresh registration failure removes only the newly added marketplace", ()
     { args: ["plugin", "marketplace", "remove", marketplace, "--json"], cwd: undefined },
   ]);
 });
+
+test("plugin registration and failed restoration retain both errors", (t) => {
+  const home = codexHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const failedInstall = new Error("synthetic plugin installation failure");
+  const failedRestore = new Error("synthetic marketplace restoration failure");
+  const calls: Array<{ args: string[]; cwd?: string }> = [];
+  const unrelated = { name: "synthetic-other-marketplace", root: path.resolve("fixture", "unrelated") };
+
+  assert.throws(() => registerLocalPlugin(desired, pluginId, { codexHome: home, runCodex(args, options = {}) {
+    calls.push({ args, cwd: options.cwd });
+    if (args[2] === "list") return list([{ name: marketplace, root: previous }, unrelated]);
+    if (args[1] === "add") throw failedInstall;
+    if (args[2] === "add" && options.cwd === path.dirname(previous)) throw failedRestore;
+    return "";
+  } }), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.message, "Local plugin registration and marketplace restoration failed");
+    assert.equal(error.errors.length, 2);
+    assert.equal(error.errors[0], failedInstall);
+    assert.equal(error.errors[1], failedRestore);
+    return true;
+  });
+  assert.deepEqual(calls, [
+    { args: ["plugin", "marketplace", "list", "--json"], cwd: undefined },
+    { args: ["plugin", "marketplace", "remove", marketplace, "--json"], cwd: undefined },
+    { args: ["plugin", "marketplace", "add", "./" + path.basename(desired), "--json"], cwd: path.dirname(desired) },
+    { args: ["plugin", "add", pluginId], cwd: undefined },
+    { args: ["plugin", "marketplace", "remove", marketplace, "--json"], cwd: undefined },
+    { args: ["plugin", "marketplace", "add", "./" + path.basename(previous), "--json"], cwd: path.dirname(previous) },
+  ]);
+});
