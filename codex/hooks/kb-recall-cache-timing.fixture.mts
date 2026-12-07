@@ -1,0 +1,173 @@
+const TRACE_PREFIX = "kherep-acl-phase:";
+const MAX_TIMED = 40;
+const MAX_TIMING_MS = 60_000;
+const TIMING_WINDOW = 8;
+const TRACE_STAGES = [
+  ["$ErrorActionPreference = 'Stop'", "entered", true],
+  ["$me = $identity.Value", "identity", true],
+  ["$inputStream = [Console]::OpenStandardInput()", "frame-read", false],
+  ["if ($length -eq $bytes.Length)", "frame-eof", false],
+  ["$leaf = $fields[1]", "frame-valid", false],
+  ["$parent = [IO.Path]::GetDirectoryName($leaf)", "path-valid", false],
+  ["$acl = if ($directory) {", "first-acl-in", false],
+  ["$kherepDiagBinary = $acl.GetSecurityDescriptorBinaryForm()", "first-acl-out", false],
+  ["[Console]::Out.Write('ok')", "ready-to-reply", false],
+] as const;
+const TRACE_ROLES = ["setup", "base", "parent", "leaf", "slot"] as const;
+const TRACE_DEPTHS = ["outside", "first", "ancestor"] as const;
+const GUARD_REASONS = ["path", "owner", "ACL", "ACE", "access", "ancestor", "depth", "input", "target"] as const;
+
+const BINARY = "$kherepDiagBinary = $acl.GetSecurityDescriptorBinaryForm()";
+const DECODE = "$raw = [Security.AccessControl.RawSecurityDescriptor]::new($kherepDiagBinary, 0)";
+const RAW_DESCRIPTOR = "$raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)";
+const REPLY = "[Console]::Out.Write('ok')";
+const RETRIEVAL = "$acl = if ($directory) {";
+const SITES: ReadonlyArray<{ anchor: string; site: string; role?: typeof TRACE_ROLES[number];
+  timed?: boolean; firstOnly?: boolean }> = [
+  { anchor: "$attributes = [int][IO.File]::GetAttributes($at)", site: "attributes" },
+  { anchor: RETRIEVAL, site: "acl-retrieval", timed: true },
+  { anchor: BINARY, site: "descriptor-binary", timed: true, firstOnly: true },
+  { anchor: DECODE, site: "descriptor-decode", timed: true, firstOnly: true },
+  { anchor: "$owners = $trusted", site: "descriptor-policy", timed: true, firstOnly: true },
+  { anchor: "[void][IO.Directory]::CreateDirectory($parent)", site: "directory-create", role: "parent", timed: true },
+  { anchor: "$rules = [Security.AccessControl.DirectorySecurity]::new()", site: "directory-policy", role: "leaf" },
+  { anchor: "[void][IO.Directory]::CreateDirectory($leaf, $rules)", site: "directory-create", role: "leaf", timed: true },
+  { anchor: "if (-not $create -or (Test-Path -LiteralPath $file))", site: "slot-exists", role: "slot" },
+  { anchor: REPLY, site: "reply", role: "setup", timed: true },
+];
+const timedSites = [...new Set(SITES.filter(marker => marker.timed).map(marker => marker.site))];
+const timedLine = new RegExp("^" + TRACE_PREFIX + "timed:(" + timedSites.join("|") + ")/(" + TRACE_ROLES.join("|") +
+  ")/(" + TRACE_DEPTHS.join("|") + ")/([1-9][0-9]?)/(0|[1-9][0-9]{0,4})\\r?\\n$");
+
+const reasons = ["setup", ...SITES.map(marker => marker.site), ...GUARD_REASONS.map(reason => "guard-" + reason.toLowerCase())];
+const refusals = reasons.flatMap(reason => TRACE_ROLES.flatMap(role => TRACE_DEPTHS.map(depth => [reason, role, depth].join("/"))));
+const fields = [...TRACE_STAGES.map(stage => stage[1]), ...refusals.map(value => "refused:" + value)];
+const known = new Map(fields.flatMap(label => ["\n", "\r\n"].map(end => [TRACE_PREFIX + label + end, label] as const)));
+
+function timingSetup(): string {
+  // Count only synthetic trace records. Keep them below the real read-side stderr buffer limit.
+  return [
+    "$script:kherepDiagClock = [Diagnostics.Stopwatch]::StartNew(); $script:kherepDiagOrdinal = 0",
+    "function Write-KherepDiagTick($site) {",
+    "if ($script:kherepDiagOrdinal -ge " + MAX_TIMED + " -or ($site -ne 'reply' -and " +
+    "$script:kherepDiagOrdinal -ge " + (MAX_TIMED - 1) + ")) { return }",
+    "$script:kherepDiagOrdinal++",
+    "$ms = [Math]::Min(" + MAX_TIMING_MS + "L, $script:kherepDiagClock.ElapsedMilliseconds)",
+    "[Console]::Error.WriteLine('" + TRACE_PREFIX + "timed:' + $site + '/' + $script:kherepDiagRole + '/' +",
+    "$script:kherepDiagDepth + '/' + $script:kherepDiagOrdinal + '/' + $ms); [Console]::Error.Flush()",
+    "}",
+  ].join("\n");
+}
+
+type DiagnosticCommand = { kind: "unrelated" } | { kind: "instrumentation-unavailable" } |
+  { kind: "instrumented"; args: string[] };
+
+export function diagnosticCommand(bin: string, args: string[]): DiagnosticCommand {
+  if (bin !== "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" ||
+    !Array.isArray(args) || args.length !== 5 || args.slice(0, 4).join(" ") !== "-NoLogo -NoProfile -NonInteractive -Command") {
+    return { kind: "unrelated" };
+  }
+  const source = args[4];
+  if (!source.includes("function CheckPath($target, $leaf)") || !source.includes("throw 'unsafe cache target'") ||
+    !source.includes("throw 'unsafe cache input'")) return { kind: "unrelated" };
+  const unavailable = { kind: "instrumentation-unavailable" } as const;
+  if (source.split(RAW_DESCRIPTOR).length !== 2) return unavailable;
+  const lines = source.replace(RAW_DESCRIPTOR, () => BINARY + "\n" + DECODE).split("\n");
+  const fixed = (stage: string) => "[Console]::Error.WriteLine('" + TRACE_PREFIX + stage + "'); [Console]::Error.Flush()";
+  const roleDepth = (role: string) => "$script:kherepDiagRole = '" + role + "'; $script:kherepDiagDepth = 'outside'";
+  function insert(anchor: string, marker: string, after = false): boolean {
+    const indexes = lines.flatMap((line, index) => line.trimStart().startsWith(anchor) ? [index] : []);
+    if (indexes.length !== 1) return false;
+    lines.splice(indexes[0] + Number(after), 0, marker);
+    return true;
+  }
+  for (const [anchor, stage, after] of TRACE_STAGES) {
+    let marker = fixed(stage);
+    if (stage === "entered") marker += "; $script:kherepDiagFirstAcl = $true; $script:kherepDiagSite = 'setup'; " +
+      roleDepth("setup") + "\n" + timingSetup();
+    if (stage === "first-acl-in") marker = "if ($script:kherepDiagFirstAcl) { " + marker + " }";
+    if (stage === "first-acl-out") marker = "if ($script:kherepDiagFirstAcl) { " + marker + "; $script:kherepDiagFirstAcl = $false }";
+    if (!insert(anchor, marker, after)) return unavailable;
+  }
+  if (!insert("for ($depth = 0; $depth -lt 64; $depth++) {",
+    "$script:kherepDiagDepth = if ($depth -eq 0) { 'first' } else { 'ancestor' }", true)) return unavailable;
+  for (const { anchor, site, role, timed, firstOnly } of SITES) {
+    const markSite = (role ? roleDepth(role) + "; " : "") + "$script:kherepDiagSite = '" + site + "'";
+    const invocation = "Write-KherepDiagTick '" + site + "'";
+    const tick = firstOnly ? "; if ($script:kherepDiagDepth -eq 'first') { " + invocation + " }" : timed ? "; " + invocation : "";
+    if (!insert(anchor, markSite + tick)) return unavailable;
+  }
+  let script = lines.join("\n");
+  for (const [target, role] of [["baseDir", "base"], ["parent", "parent"], ["leaf", "leaf"], ["file", "slot"]]) {
+    const invocation = "CheckPath $" + target + " $leaf";
+    if (script.split(invocation).length !== 2) return unavailable;
+    script = script.replace(invocation, () => roleDepth(role) + "; " + invocation);
+  }
+  const tail = "} catch { exit 1 }";
+  if (script.split(tail).length !== 2) return unavailable;
+  // Only exact messages from the existing explicit guards can name a guard. Native failures use the last fixed site.
+  const guards = GUARD_REASONS.map(reason => "'unsafe cache " + reason + "' { 'guard-" + reason.toLowerCase() + "' }").join("; ");
+  const refusal = "$kind = switch -CaseSensitive -Exact ($_.Exception.Message) { " + guards +
+    "; default { $script:kherepDiagSite } }; [Console]::Error.WriteLine('" + TRACE_PREFIX +
+    "refused:' + $kind + '/' + $script:kherepDiagRole + '/' + $script:kherepDiagDepth); [Console]::Error.Flush()";
+  return { kind: "instrumented", args: [...args.slice(0, -1), script.replace(tail, () => "} catch { " + refusal + "; exit 1 }")] };
+}
+
+export function diagnosticStderr(forward: (data: Buffer) => void) {
+  const phases: string[] = [];
+  const timing: string[] = [];
+  let timingCount = 0;
+  let lastMs = 0;
+  let refusal: string | undefined;
+  let pending = "";
+  let atLineStart = true;
+  const pass = (text: string) => forward(Buffer.from(text, "latin1"));
+  function takeTiming(line: string): boolean {
+    const match = timedLine.exec(line);
+    if (!match || timingCount >= MAX_TIMED) return false;
+    const [, site, role, depth, ordinal, milliseconds] = match;
+    const ms = Number(milliseconds);
+    if (Number(ordinal) !== timingCount + 1 || ms < lastMs || ms > MAX_TIMING_MS) return false;
+    timingCount++;
+    lastMs = ms;
+    timing.push(ordinal + ":" + site + "/" + role + "/" + depth + "@" + milliseconds);
+    if (timing.length > TIMING_WINDOW) timing.shift();
+    return true;
+  }
+  return {
+    phases,
+    timing,
+    get refusal() { return refusal; },
+    get timingCount() { return timingCount; },
+    write(input: Buffer) {
+      const bytes = input.toString("latin1");
+      for (let offset = 0; offset < bytes.length;) {
+        const newline = bytes.indexOf("\n", offset);
+        const next = newline < 0 ? bytes.length : newline + 1;
+        const fragment = bytes.slice(offset, next);
+        if (!atLineStart) {
+          pass(fragment);
+        } else {
+          const candidate = pending + fragment;
+          pending = "";
+          const label = phases.length <= TRACE_STAGES.length ? known.get(candidate) : undefined;
+          if (label?.startsWith("refused:") && refusal === undefined) {
+            refusal = label.slice("refused:".length);
+            phases.push("refused");
+          } else if (label && !label.startsWith("refused:") && !phases.includes(label)) phases.push(label);
+          else if (newline < 0 && candidate.length <= 80 &&
+            (TRACE_PREFIX.startsWith(candidate) || candidate.startsWith(TRACE_PREFIX))) {
+            pending = candidate;
+            return;
+          } else if (!takeTiming(candidate)) pass(candidate);
+        }
+        atLineStart = newline >= 0;
+        offset = next;
+      }
+    },
+    end() {
+      if (pending) pass(pending);
+      pending = "";
+    },
+  };
+}
