@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 
 import { diagnosticCommand, diagnosticStderr } from "./kb-recall-cache-timing.fixture.mts";
+import "./kb-recall-cache-timing-checks.fixture.mts";
 
 const prefix = "kherep-acl-phase:";
 const timed = (site: string, role: string, depth: string, ordinal: number, milliseconds: number,
@@ -195,46 +196,4 @@ test("cold fixture admission checks raw once and reports the separate trace resu
   assert.deepEqual(calls, ["Windows ACL cold fixture: raw=unavailable, traced=unavailable, reason=raw-error"]);
 
   if (process.platform === "win32") await verifyWindowsCacheFixtureComparison(t);
-});
-
-test("leaf ancestor marks bracket binary serialization before descriptor decoding", async () => {
-  const { readFileSync } = await import("node:fs");
-  const source = readFileSync(new URL("./kb-recall-cache.mts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-  const script = source.match(/const WINDOWS_CACHE_ACL = String\.raw\x60([\s\S]+?)\n\x60;/)?.[1];
-  assert.ok(script);
-  const command = diagnosticCommand("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
-  assert.equal(command.kind, "instrumented");
-  const lines = command.args(0).at(-1)?.split("\n") ?? [];
-  const start = lines.findIndex(line => line.includes("Write-KherepDiagTick 'acl-retrieval'"));
-  const returned = lines.findIndex(line => line.includes("Write-KherepDiagTick 'acl-retrieval-return'"));
-  const binary = lines.findIndex(line => line.includes("= $acl.GetSecurityDescriptorBinaryForm()"));
-  const binaryReturned = lines.findIndex(line => line.includes("Write-KherepDiagTick 'descriptor-binary-return'"));
-  const decode = lines.findIndex(line => line.includes("RawSecurityDescriptor]::new("));
-  assert.ok(start >= 0 && returned > start && returned < binary && binary < binaryReturned && binaryReturned < decode);
-  assert.match(lines[binaryReturned], /kherepDiagRole -eq 'leaf'.+kherepDiagDepth -eq 'ancestor'/);
-  assert.equal(lines[returned - 1]?.trim(), "}");
-  assert.match(lines[returned], /kherepDiagRole -eq 'leaf'.+kherepDiagDepth -eq 'ancestor'/);
-});
-
-test("leaf ancestor timing needs adjacent matching retrieval and binary boundaries", () => {
-  const forwarded: Buffer[] = [];
-  const trace = diagnosticStderr(chunk => forwarded.push(chunk));
-  const unpaired = timed("acl-retrieval-return", "leaf", "ancestor", 1, 10);
-  const wrongRole = timed("acl-retrieval-return", "base", "ancestor", 2, 11);
-  const wrongDepth = timed("acl-retrieval-return", "leaf", "first", 2, 11);
-  const start = timed("acl-retrieval", "leaf", "ancestor", 1, 10);
-  const returned = timed("acl-retrieval-return", "leaf", "ancestor", 2, 12);
-  const duplicate = timed("acl-retrieval-return", "leaf", "ancestor", 3, 13);
-  const earlyBinary = timed("descriptor-binary-return", "leaf", "ancestor", 2, 11);
-  const binaryReturned = timed("descriptor-binary-return", "leaf", "ancestor", 3, 14);
-  const duplicateBinary = timed("descriptor-binary-return", "leaf", "ancestor", 4, 15);
-  const foreignBinary = timed("descriptor-binary-return", "parent", "ancestor", 3, 14);
-
-  trace.write(Buffer.from(unpaired + start + earlyBinary + wrongRole + wrongDepth + returned + duplicate + foreignBinary + binaryReturned + duplicateBinary));
-  trace.end();
-  assert.deepEqual(trace.timing, [
-    "1:acl-retrieval/leaf/ancestor@10", "2:acl-retrieval-return/leaf/ancestor@12", "3:descriptor-binary-return/leaf/ancestor@14",
-  ]);
-  assert.equal(Buffer.concat(forwarded).toString(), unpaired + earlyBinary + wrongRole + wrongDepth + duplicate + foreignBinary + duplicateBinary);
 });
