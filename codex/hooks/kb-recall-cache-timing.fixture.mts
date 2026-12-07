@@ -1,6 +1,8 @@
 const TRACE_PREFIX = "kherep-acl-phase:";
+const PARENT_WALL = "__KHEREP_TEST_PARENT_WALL_MS__";
 const MAX_TIMED = 40;
 const MAX_TIMING_MS = 60_000;
+const clockLine = new RegExp("^" + TRACE_PREFIX + "clock:(unavailable|0|[1-9][0-9]{0,4})\\r?\\n$");
 const TIMING_WINDOW = 8;
 const TRACE_STAGES = [
   ["$ErrorActionPreference = 'Stop'", "entered", true],
@@ -47,7 +49,15 @@ const known = new Map(fields.flatMap(label => ["\n", "\r\n"].map(end => [TRACE_P
 function timingSetup(): string {
   // Count only synthetic trace records. Keep them below the real read-side stderr buffer limit.
   return [
-    "$script:kherepDiagClock = [Diagnostics.Stopwatch]::StartNew(); $script:kherepDiagOrdinal = 0",
+    "$kherepDiagBefore = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()",
+    "$script:kherepDiagClock = [Diagnostics.Stopwatch]::StartNew()",
+    "$kherepDiagSpan = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $kherepDiagBefore",
+    "$kherepDiagEntryMs = $kherepDiagBefore - " + PARENT_WALL + "L",
+    "$kherepDiagEntry = 'unavailable'",
+    "if ($kherepDiagSpan -ge 0 -and $kherepDiagSpan -le 50 -and $kherepDiagEntryMs -ge 0 -and " +
+    "$kherepDiagEntryMs -le " + MAX_TIMING_MS + ") { $kherepDiagEntry = $kherepDiagEntryMs }",
+    "[Console]::Error.WriteLine('" + TRACE_PREFIX + "clock:' + $kherepDiagEntry); [Console]::Error.Flush()",
+    "$script:kherepDiagOrdinal = 0",
     "function Write-KherepDiagTick($site) {",
     "if ($script:kherepDiagOrdinal -ge " + MAX_TIMED + " -or ($site -ne 'reply' -and " +
     "$script:kherepDiagOrdinal -ge " + (MAX_TIMED - 1) + ")) { return }",
@@ -60,7 +70,7 @@ function timingSetup(): string {
 }
 
 type DiagnosticCommand = { kind: "unrelated" } | { kind: "instrumentation-unavailable" } |
-  { kind: "instrumented"; args: string[] };
+  { kind: "instrumented"; args: (parentWall: number) => string[] };
 
 export function diagnosticCommand(bin: string, args: string[]): DiagnosticCommand {
   if (bin !== "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" ||
@@ -71,7 +81,7 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
   if (!source.includes("function CheckPath($target, $leaf)") || !source.includes("throw 'unsafe cache target'") ||
     !source.includes("throw 'unsafe cache input'")) return { kind: "unrelated" };
   const unavailable = { kind: "instrumentation-unavailable" } as const;
-  if (source.split(RAW_DESCRIPTOR).length !== 2) return unavailable;
+  if (source.includes(PARENT_WALL) || source.split(RAW_DESCRIPTOR).length !== 2) return unavailable;
   const lines = source.replace(RAW_DESCRIPTOR, () => BINARY + "\n" + DECODE).split("\n");
   const fixed = (stage: string) => "[Console]::Error.WriteLine('" + TRACE_PREFIX + stage + "'); [Console]::Error.Flush()";
   const roleDepth = (role: string) => "$script:kherepDiagRole = '" + role + "'; $script:kherepDiagDepth = 'outside'";
@@ -83,8 +93,8 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
   }
   for (const [anchor, stage, after] of TRACE_STAGES) {
     let marker = fixed(stage);
-    if (stage === "entered") marker += "; $script:kherepDiagFirstAcl = $true; $script:kherepDiagSite = 'setup'; " +
-      roleDepth("setup") + "\n" + timingSetup();
+    if (stage === "entered") marker = timingSetup() + "\n" + marker +
+      "; $script:kherepDiagFirstAcl = $true; $script:kherepDiagSite = 'setup'; " + roleDepth("setup");
     if (stage === "first-acl-in") marker = "if ($script:kherepDiagFirstAcl) { " + marker + " }";
     if (stage === "first-acl-out") marker = "if ($script:kherepDiagFirstAcl) { " + marker + "; $script:kherepDiagFirstAcl = $false }";
     if (!insert(anchor, marker, after)) return unavailable;
@@ -110,18 +120,32 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
   const refusal = "$kind = switch -CaseSensitive -Exact ($_.Exception.Message) { " + guards +
     "; default { $script:kherepDiagSite } }; [Console]::Error.WriteLine('" + TRACE_PREFIX +
     "refused:' + $kind + '/' + $script:kherepDiagRole + '/' + $script:kherepDiagDepth); [Console]::Error.Flush()";
-  return { kind: "instrumented", args: [...args.slice(0, -1), script.replace(tail, () => "} catch { " + refusal + "; exit 1 }")] };
+  const instrumented = script.replace(tail, () => "} catch { " + refusal + "; exit 1 }");
+  return { kind: "instrumented", args: parentWall => [...args.slice(0, -1),
+    instrumented.replace(PARENT_WALL, () => String(Number.isSafeInteger(parentWall) && parentWall >= 0 ? parentWall : -1))] };
 }
 
-export function diagnosticStderr(forward: (data: Buffer) => void) {
+export type MarkerObserver = (kind: "entry" | "timed" | "phase", ms?: number) => void;
+
+export function diagnosticStderr(forward: (data: Buffer) => void, observe?: MarkerObserver) {
   const phases: string[] = [];
   const timing: string[] = [];
   let timingCount = 0;
+  let entrySeen = false;
   let lastMs = 0;
   let refusal: string | undefined;
   let pending = "";
   let atLineStart = true;
   const pass = (text: string) => forward(Buffer.from(text, "latin1"));
+  function takeClock(line: string): boolean {
+    const match = clockLine.exec(line);
+    if (!match || entrySeen || phases.length || timingCount) return false;
+    const ms = match[1] === "unavailable" ? undefined : Number(match[1]);
+    if (ms !== undefined && ms > MAX_TIMING_MS) return false;
+    entrySeen = true;
+    observe?.("entry", ms);
+    return true;
+  }
   function takeTiming(line: string): boolean {
     const match = timedLine.exec(line);
     if (!match || timingCount >= MAX_TIMED) return false;
@@ -132,6 +156,7 @@ export function diagnosticStderr(forward: (data: Buffer) => void) {
     lastMs = ms;
     timing.push(ordinal + ":" + site + "/" + role + "/" + depth + "@" + milliseconds);
     if (timing.length > TIMING_WINDOW) timing.shift();
+    observe?.("timed", ms);
     return true;
   }
   return {
@@ -154,12 +179,15 @@ export function diagnosticStderr(forward: (data: Buffer) => void) {
           if (label?.startsWith("refused:") && refusal === undefined) {
             refusal = label.slice("refused:".length);
             phases.push("refused");
-          } else if (label && !label.startsWith("refused:") && !phases.includes(label)) phases.push(label);
-          else if (newline < 0 && candidate.length <= 80 &&
+            observe?.("phase");
+          } else if (label && !label.startsWith("refused:") && !phases.includes(label)) {
+            phases.push(label);
+            observe?.("phase");
+          } else if (newline < 0 && candidate.length <= 80 &&
             (TRACE_PREFIX.startsWith(candidate) || candidate.startsWith(TRACE_PREFIX))) {
             pending = candidate;
             return;
-          } else if (!takeTiming(candidate)) pass(candidate);
+          } else if (!takeClock(candidate) && !takeTiming(candidate)) pass(candidate);
         }
         atLineStart = newline >= 0;
         offset = next;

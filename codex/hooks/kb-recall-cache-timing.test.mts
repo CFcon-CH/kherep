@@ -92,3 +92,64 @@ test("a recognized cache command with missing timing anchors is distinguished fr
   assert.equal(diagnosticCommand(windows, [...common, cacheIdentity]).kind, "instrumentation-unavailable");
   assert.equal(diagnosticCommand(windows, [...common, "exit 0"]).kind, "unrelated");
 });
+
+test("the entry anchor is bounded, one-shot and consumed only before other markers", () => {
+  const forwarded: Buffer[] = [];
+  const seen: [string, number | undefined][] = [];
+  const filter = diagnosticStderr(chunk => forwarded.push(chunk), (kind, ms) => seen.push([kind, ms]));
+  const mark = prefix + "clock:3120\r\n";
+  const duplicate = prefix + "clock:3120\n";
+  const outside = prefix + "clock:60001\n";
+  const raw = prefix + "clock:1700000000000\n";
+  filter.write(Buffer.from(mark.slice(0, 9)));
+  filter.write(Buffer.from(mark.slice(9) + duplicate + outside + raw));
+  filter.write(Buffer.from(prefix + "entered\n" + timed("acl-retrieval", "base", "first", 1, 150)));
+  filter.end();
+  assert.deepEqual(seen, [["entry", 3120], ["phase", undefined], ["timed", 150]]);
+  assert.equal(Buffer.concat(forwarded).toString(), duplicate + outside + raw);
+
+  const late = diagnosticStderr(chunk => forwarded.push(chunk));
+  late.write(Buffer.from(prefix + "entered\n" + mark));
+  assert.equal(forwarded.at(-1)?.toString(), mark);
+});
+
+test("launch, marker lag, close gap and forwarded stderr use bounded relative buckets", async () => {
+  const { calibrateAclLaunch } = await import("./kb-recall-cache-frame.fixture.mts");
+  const start = { mono: 20, wall: 1_700_000_007_123 };
+  let offset = 0;
+  const sample = () => ({ mono: start.mono + offset, wall: start.wall + offset });
+  const calibration = calibrateAclLaunch(start, true, sample);
+  offset = 3300; calibration.marker("entry", 3100);
+  offset = 3640; calibration.marker("timed", 150);
+  offset = 3770; calibration.marker("phase");
+  offset = 3820; calibration.forwarded();
+  offset = 3990; calibration.exited();
+  offset = 4000;
+  assert.equal(calibration.summary(sample(), true), "launch:2000-3499ms|first-delivery:100-499ms|" +
+    "last-delivery:100-499ms|last-to-close:100-499ms|stderr:forwarded/3500ms-plus");
+  assert.equal(calibration.summary(sample(), false), "timing-unavailable|stderr:forwarded");
+});
+
+test("unavailable or implausible clock samples cannot yield a diagnosis", async () => {
+  const { calibrateAclLaunch } = await import("./kb-recall-cache-frame.fixture.mts");
+  const start = { mono: 30, wall: 1_700_000_007_123 };
+  let sample = { mono: 230, wall: start.wall + 200 };
+  const end = { mono: 430, wall: start.wall + 400 };
+  const bad = calibrateAclLaunch(start, true, () => sample);
+  bad.marker("entry", 3100);
+  assert.equal(bad.summary(end, true), "timing-unavailable|stderr:clear");
+  const unstable = calibrateAclLaunch(start, true, () => sample);
+  unstable.marker("entry", 150);
+  unstable.marker("timed", 10);
+  assert.equal(unstable.summary({ ...end, wall: end.wall - 300 }, true), "timing-unavailable|stderr:clear");
+  const unavailable = calibrateAclLaunch(start, true, () => sample);
+  unavailable.marker("entry");
+  assert.equal(unavailable.summary(end, true), "timing-unavailable|stderr:clear");
+  const buffered = calibrateAclLaunch(start, false, () => sample);
+  sample = end;
+  buffered.marker("entry", 180);
+  buffered.marker("timed", 20);
+  buffered.forwarded();
+  assert.equal(buffered.summary(end, true), "launch:100-499ms|first-delivery:unavailable|" +
+    "last-delivery:unavailable|last-to-close:unavailable|stderr:forwarded");
+});

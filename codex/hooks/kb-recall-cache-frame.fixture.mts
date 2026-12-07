@@ -3,7 +3,7 @@ import childProcess, { type SpawnOptions, type SpawnSyncOptionsWithStringEncodin
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { beforeEach, type MockTracker, type TestContext } from "node:test";
-import { diagnosticCommand, diagnosticStderr } from "./kb-recall-cache-timing.fixture.mts";
+import { diagnosticCommand, diagnosticStderr, type MarkerObserver } from "./kb-recall-cache-timing.fixture.mts";
 import type { RankingHint, rankingCache } from "./kb-recall-cache.mts";
 
 export async function verifyWindowsCacheFrame(t: TestContext, directory: string,
@@ -65,6 +65,67 @@ export async function verifyWindowsCacheFrame(t: TestContext, directory: string,
   assert.equal(String(options.input), frame);
 }
 
+const clock = () => ({ mono: performance.now(), wall: Date.now() });
+type ClockSample = ReturnType<typeof clock>;
+const CLOCK_SKEW_MS = 50;
+const plausible = (ms: number) => Number.isFinite(ms) && ms >= 0 && ms <= 60_000;
+function bucket(ms: number): string {
+  if (ms < 100) return "lt100ms";
+  if (ms < 500) return "100-499ms";
+  if (ms < 1000) return "500-999ms";
+  if (ms < 2000) return "1000-1999ms";
+  return ms < 3500 ? "2000-3499ms" : "3500ms-plus";
+}
+
+// The child sends a relative entry offset. Raw clock readings stay in this test process.
+export function calibrateAclLaunch(start: ClockSample, streamed: boolean, sample = clock) {
+  let entry: number | undefined, entryArrival: number | undefined, lastArrival: number | undefined;
+  let lastChildMs: number | undefined, timedArrival: number | undefined, errorArrival: number | undefined;
+  let exitArrival: number | undefined, forwarded = false, unstable = false;
+  function relative(at: ClockSample): number | undefined {
+    const mono = at.mono - start.mono, wall = at.wall - start.wall;
+    return plausible(mono) && plausible(wall) && Math.abs(mono - wall) <= CLOCK_SKEW_MS ? mono : undefined;
+  }
+  function observe(): number | undefined {
+    const at = relative(sample());
+    if (at === undefined || (lastArrival !== undefined && at < lastArrival)) unstable = true;
+    return at;
+  }
+  const marker: MarkerObserver = (kind, ms) => {
+    const at = streamed ? observe() : undefined;
+    lastArrival = at;
+    if (kind === "entry") { entry = ms; entryArrival = at; }
+    if (kind === "timed") { lastChildMs = ms; timedArrival = at; }
+  };
+  return {
+    marker,
+    exited() { exitArrival = observe(); },
+    forwarded() {
+      if (forwarded) return;
+      forwarded = true;
+      if (streamed) errorArrival = observe();
+    },
+    summary(end: ClockSample, closed: boolean): string {
+      const stderr = forwarded ? "forwarded" : "clear";
+      const unavailable = "timing-unavailable|stderr:" + stderr;
+      const close = relative(end);
+      if (!closed || unstable || entry === undefined || !plausible(entry) || close === undefined ||
+        entry + (lastChildMs ?? 0) > close + CLOCK_SKEW_MS) return unavailable;
+      const launch = "launch:" + bucket(entry);
+      if (!streamed) return launch + "|first-delivery:unavailable|last-delivery:unavailable|last-to-close:unavailable|stderr:" + stderr;
+      if (entryArrival === undefined || lastArrival === undefined || lastArrival > close ||
+        (exitArrival !== undefined && exitArrival > close) ||
+        (errorArrival !== undefined && errorArrival > close)) return unavailable;
+      const firstLag = entryArrival - entry;
+      const lastLag = timedArrival === undefined || lastChildMs === undefined ? undefined : timedArrival - entry - lastChildMs;
+      if (firstLag < -CLOCK_SKEW_MS || (lastLag !== undefined && lastLag < -CLOCK_SKEW_MS)) return unavailable;
+      return launch + "|first-delivery:" + bucket(Math.max(0, firstLag)) + "|last-delivery:" +
+        (lastLag === undefined ? "unavailable" : bucket(Math.max(0, lastLag))) + "|last-to-close:" + bucket(close - lastArrival) +
+        "|stderr:" + stderr + (errorArrival === undefined ? "" : "/" + bucket(errorArrival));
+    },
+  };
+}
+
 const FIRST_RANK_TEST = "rank slots are isolated by backend, query and installation and expire against the original completion time";
 export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: (line: string) => void,
   includeSuccess = false): () => Promise<void> {
@@ -74,10 +135,13 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
   let readObserved = false;
   let writeDone: Promise<void> | undefined;
   let reportIncomplete: (() => void) | undefined;
-  function report(mode: string, started: number, trace: ReturnType<typeof diagnosticStderr>, outcome: string) {
-    reportLine("Windows ACL " + mode + ": " + outcome + ", after " + Math.round(performance.now() - started) +
+  function report(mode: string, started: ClockSample, trace: ReturnType<typeof diagnosticStderr>, outcome: string,
+    calibration: ReturnType<typeof calibrateAclLaunch>, closed: boolean) {
+    const end = clock();
+    reportLine("Windows ACL " + mode + ": " + outcome + ", after " + Math.round(end.mono - started.mono) +
       "ms, phases=" + (trace.phases.join(",") || "none") + (trace.refusal ? ", refusal=" + trace.refusal : "") +
-      (trace.timingCount ? ", timing=" + trace.timingCount + ":" + trace.timing.join("|") : ""));
+      (trace.timingCount ? ", timing=" + trace.timingCount + ":" + trace.timing.join("|") : "") +
+      ", calibration=" + calibration.summary(end, closed));
   }
 
   const write = tracker.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
@@ -89,16 +153,18 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
       reportLine("Windows ACL write: instrumentation-unavailable");
       return nativeSpawn(bin, args, options);
     }
-    const started = performance.now();
-    const child = nativeSpawn(bin, command.args, options);
+    const started = clock();
+    const child = nativeSpawn(bin, command.args(started.wall), options);
+    const calibration = calibrateAclLaunch(started, true);
     const raw = child.stderr;
     if (!raw) return child;
     let other = false;
     const emit = raw.emit.bind(raw);
     const trace = diagnosticStderr(bytes => {
       other = true;
+      calibration.forwarded();
       emit("data", bytes);
-    });
+    }, calibration.marker);
     raw.emit = (event: string | symbol, ...values: unknown[]) => {
       if (event === "data" && Buffer.isBuffer(values[0])) {
         trace.write(values[0]);
@@ -108,19 +174,20 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
       return emit(event, ...values);
     };
     let reported = false;
-    const diagnose = (outcome: string) => {
+    const diagnose = (outcome: string, closed = false) => {
       if (reported) return;
       reported = true;
-      report("write", started, trace, outcome);
+      report("write", started, trace, outcome, calibration, closed);
     };
     reportIncomplete = () => diagnose("child-close-unobserved");
     child.once("error", () => diagnose("child-error"));
+    child.once("exit", calibration.exited);
     writeDone = new Promise(resolve => child.once("close", (code, signal) => {
       trace.end();
-      if (signal) diagnose("child-signalled");
-      else if (code !== 0) diagnose("child-refused");
-      else if (other || trace.phases.at(-1) !== "ready-to-reply") diagnose("unexpected-output");
-      else if (includeSuccess) diagnose("child-completed");
+      if (signal) diagnose("child-signalled", true);
+      else if (code !== 0) diagnose("child-refused", true);
+      else if (other || trace.phases.at(-1) !== "ready-to-reply") diagnose("unexpected-output", true);
+      else if (includeSuccess) diagnose("child-completed", true);
       resolve();
     }));
     return child;
@@ -135,17 +202,18 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
         reportLine("Windows ACL read: instrumentation-unavailable");
         return nativeSpawnSync(bin, args, options);
       }
-      const started = performance.now();
-      const child = nativeSpawnSync(bin, command.args, options);
+      const started = clock();
+      const child = nativeSpawnSync(bin, command.args(started.wall), options);
+      const calibration = calibrateAclLaunch(started, false);
       const unmarked: Buffer[] = [];
-      const trace = diagnosticStderr(bytes => unmarked.push(bytes));
+      const trace = diagnosticStderr(bytes => { calibration.forwarded(); unmarked.push(bytes); }, calibration.marker);
       if (typeof child.stderr === "string") trace.write(Buffer.from(child.stderr, "utf8"));
       trace.end();
       const stderr = typeof child.stderr === "string" ? Buffer.concat(unmarked).toString("utf8") : child.stderr;
-      if (child.error && "code" in child.error && child.error.code === "ETIMEDOUT") report("read", started, trace, "deadline");
-      else if (child.error || child.signal || child.status !== 0) report("read", started, trace, "child-refused");
-      else if (stderr || child.stdout !== "ok" || trace.phases.at(-1) !== "ready-to-reply") report("read", started, trace, "unexpected-output");
-      else if (includeSuccess) report("read", started, trace, "child-completed");
+      if (child.error && "code" in child.error && child.error.code === "ETIMEDOUT") report("read", started, trace, "deadline", calibration, true);
+      else if (child.error || child.signal || child.status !== 0) report("read", started, trace, "child-refused", calibration, true);
+      else if (stderr || child.stdout !== "ok" || trace.phases.at(-1) !== "ready-to-reply") report("read", started, trace, "unexpected-output", calibration, true);
+      else if (includeSuccess) report("read", started, trace, "child-completed", calibration, true);
       return { ...child, stderr };
     });
   syncBuiltinESMExports();
