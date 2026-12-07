@@ -34,7 +34,13 @@ export const command = (seq: number, name: string): string =>
 export const AUTH_OK = JSON.stringify(makeEnvelope("event", { name: "auth.ok" }, 0, 0));
 
 type Listener = (event: { data?: string; code?: number }) => void;
-export interface FakeSocket { index: number; sent: Envelope[]; message(raw: string): void; close(code?: number): void }
+export interface FakeSocket {
+  index: number;
+  sent: Envelope[];
+  message(raw: string): void;
+  beginClosing(): void;
+  close(code?: number): void;
+}
 
 export interface HarnessOptions {
   policy?: Record<string, unknown>;
@@ -61,15 +67,21 @@ export function intakeHarness(t: TestContext, options: HarnessOptions = {}) {
   const logs: string[] = [];
   // Issue #441: every frame on the wire must be a stamped, parseable envelope.
   const invalid: string[] = [];
-  Object.defineProperty(globalThis, "WebSocket", { configurable: true, writable: true, value: class {
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, writable: true, value: class IntakeSocket {
     static OPEN = 1;
     static CONNECTING = 0;
+    static CLOSING = 2;
     readyState = 1;
     readonly listeners = new Map<string, Listener>();
     readonly handle: FakeSocket;
     constructor() {
       this.handle = { index: sockets.length, sent: [],
-        message: (raw) => this.listeners.get("message")?.({ data: raw }), close: (code = 1006) => this.close(code) };
+        message: (raw) => this.listeners.get("message")?.({ data: raw }),
+        beginClosing: () => {
+          assert.equal(this.readyState, IntakeSocket.OPEN, "only an open socket can begin closing");
+          this.readyState = IntakeSocket.CLOSING;
+        },
+        close: (code = 1006) => this.close(code) };
       sockets.push(this.handle);
       queueMicrotask(() => this.listeners.get("open")?.({}));
     }
