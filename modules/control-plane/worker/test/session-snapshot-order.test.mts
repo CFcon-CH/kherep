@@ -214,6 +214,70 @@ it("drops queued activity when its enrolled socket is replaced", async () => {
   }
 });
 
+it("returns a Registry activity decline to the same registered socket", async () => {
+  const key = await newKey();
+  const nodeId = await enroll(key, "synthetic-activity-decline");
+  const socket = await authenticate(nodeId, key);
+  try {
+    await registerCodex(socket, 1);
+    expect((await registry().rotateMcpCredential(nodeId)).ok).toBe(true);
+    const accepted = await codexActivity(41);
+    activityFrame(socket, accepted, 3);
+    await until(socket, "mcp.intent.receipt", { requestId: accepted.intent.requestId, ok: true });
+
+    // A distinct request can carry the same previously observed generation.
+    const declined = await codexActivity(41);
+    activityFrame(socket, declined, 4);
+    const frames = await until(socket, "mcp.intent.receipt", { requestId: declined.intent.requestId });
+    expect(frames.at(-1)!.body).toEqual({
+      requestId: declined.intent.requestId, ok: false, error: "invalid intent metadata",
+    });
+    const rows = (await registry().listSessions()).filter(row => row.nodeId === nodeId);
+    expect(rows.map(row => row.sessionId)).toEqual([accepted.intent.sessionId]);
+
+    const next = await codexActivity(42);
+    activityFrame(socket, next, 5);
+    await until(socket, "mcp.intent.receipt", { requestId: next.intent.requestId, ok: true });
+  } finally {
+    socket.ws.close();
+  }
+});
+
+it("accepts replacement activity before the previous socket's Registry reply returns", async () => {
+  const key = await newKey();
+  const nodeId = await enroll(key, "synthetic-inflight-activity-replacement");
+  const original = await authenticate(nodeId, key);
+  const obsolete = await codexActivity(41);
+  let replacement: TestSocket | undefined;
+  try {
+    await registerCodex(original, 1);
+    expect((await registry().rotateMcpCredential(nodeId)).ok).toBe(true);
+    await probe.arm("activity");
+    activityFrame(original, obsolete, 3);
+    expect(await observed(async () => (await probe.read()).waiting)).toBe(true);
+
+    replacement = await authenticate(nodeId, key);
+    await registerCodex(replacement, 1);
+    const current = await codexActivity(42);
+    activityFrame(replacement, current, 3);
+    await until(replacement, "mcp.intent.receipt", { requestId: current.intent.requestId, ok: true });
+    const beforeRelease = await probe.read();
+    expect(beforeRelease.waiting).toBe(true);
+    expect(beforeRelease.activities).toEqual([obsolete.intent.requestId, current.intent.requestId]);
+    expect(beforeRelease.activityReplies).toEqual([{ requestId: current.intent.requestId, accepted: true }]);
+
+    await probe.release();
+    expect(await observed(async () => (await probe.read()).activityReplies.some(
+      reply => reply.requestId === obsolete.intent.requestId && reply.accepted))).toBe(true);
+    const rows = (await registry().listSessions()).filter(row => row.nodeId === nodeId);
+    expect(rows.map(row => row.sessionId)).toEqual([current.intent.sessionId]);
+  } finally {
+    await probe.release();
+    if (original.ws.readyState < 2) original.ws.close();
+    if (replacement && replacement.ws.readyState < 2) replacement.ws.close();
+  }
+});
+
 it("completes a replacement socket selection while the superseded prepare is still waiting", async () => {
   const key = await newKey();
   const nodeId = await enroll(key, "synthetic-slot-reconnect");

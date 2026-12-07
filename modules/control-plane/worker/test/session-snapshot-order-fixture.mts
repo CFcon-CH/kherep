@@ -1,13 +1,15 @@
 import type { Registry } from "../src/registry.mts";
 
-export type SnapshotPause = "prepare" | "replace";
+export type SnapshotPause = "prepare" | "replace" | "activity";
 type Observation = { generation: number | null; accepted: boolean };
+type ActivityReply = { requestId: string; accepted: boolean };
 type RaceProbe = {
   phase: SnapshotPause;
   entered: boolean;
   released: boolean;
   observations: Observation[];
   activities: string[];
+  activityReplies: ActivityReply[];
   prepareCalls: number;
   release?: () => void;
 };
@@ -50,17 +52,22 @@ export function armSnapshotProbe(instance: Registry, phase: SnapshotPause): void
     };
     const register = prototype.registerCodexActivity;
     prototype.registerCodexActivity = async function (...args) {
-      probes.get(this)?.activities.push(args[1].intent.requestId);
-      return register.apply(this, args);
+      const probe = probes.get(this);
+      const requestId = args[1].intent.requestId;
+      probe?.activities.push(requestId);
+      const reply = await register.apply(this, args);
+      await pause(this, "activity");
+      probe?.activityReplies.push({ requestId, accepted: reply.ok });
+      return reply;
     };
     patched.add(prototype);
   }
-  probes.set(instance, { phase, entered: false, released: false, observations: [], activities: [], prepareCalls: 0 });
+  probes.set(instance, { phase, entered: false, released: false, observations: [], activities: [], activityReplies: [], prepareCalls: 0 });
 }
 
-export function readSnapshotProbe(instance: Registry): { entered: boolean; waiting: boolean; observations: Observation[]; activities: string[]; prepareCalls: number } {
+export function readSnapshotProbe(instance: Registry): { entered: boolean; waiting: boolean; observations: Observation[]; activities: string[]; activityReplies: ActivityReply[]; prepareCalls: number } {
   const probe = probes.get(instance);
-  return { entered: probe?.entered === true, waiting: probe?.release !== undefined && !probe.released, observations: [...probe?.observations ?? []], activities: [...probe?.activities ?? []], prepareCalls: probe?.prepareCalls ?? 0 };
+  return { entered: probe?.entered === true, waiting: probe?.release !== undefined && !probe.released, observations: [...probe?.observations ?? []], activities: [...probe?.activities ?? []], activityReplies: [...probe?.activityReplies ?? []], prepareCalls: probe?.prepareCalls ?? 0 };
 }
 
 export function releaseSnapshotProbe(instance: Registry): void {
