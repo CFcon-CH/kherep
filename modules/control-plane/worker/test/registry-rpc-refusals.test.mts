@@ -77,23 +77,23 @@ describe("Registry connection and activity refusals", () => {
 });
 
 describe("Claude slot selection refusals", () => {
-  const denied = (request: ClaudeSlotSelection) => ({ result: { kind: "slot-selection", requestId: request.requestId,
-    slot: request.slot, outcome: "denied", revision: null } });
+  const denied = (request: ClaudeSlotSelection, reason: string) => ({ result: { kind: "slot-selection", requestId: request.requestId,
+    slot: request.slot, outcome: "denied", revision: null, denial: { reason } } });
 
   it("denies a malformed request and a request on a stale connection token", async () => {
     const { nodeId, token } = await connected("darwin");
     const malformed = { ...selection("claude-mac"), expiresAt: 0 };
-    expect(await registry().prepareClaudeSelection(nodeId, malformed, token)).toEqual(denied(malformed));
+    expect(await registry().prepareClaudeSelection(nodeId, malformed, token)).toEqual(denied(malformed, "prepare_invalid_request"));
     const request = selection("claude-mac");
-    expect(await registry().prepareClaudeSelection(nodeId, request, crypto.randomUUID())).toEqual(denied(request));
+    expect(await registry().prepareClaudeSelection(nodeId, request, crypto.randomUUID())).toEqual(denied(request, "prepare_connection_ineligible"));
   });
 
   it("denies a node on an unsupported platform, the other platform's slot, or without the Claude CLI", async () => {
     const linux = await connected("linux"), mac = await connected("darwin"), codexOnly = await connected("darwin", ["codex"]);
     const linuxRequest = selection("claude-mac"), windowsRequest = selection("claude-windows"), cliRequest = selection("claude-mac");
-    expect(await registry().prepareClaudeSelection(linux.nodeId, linuxRequest, linux.token)).toEqual(denied(linuxRequest));
-    expect(await registry().prepareClaudeSelection(mac.nodeId, windowsRequest, mac.token)).toEqual(denied(windowsRequest));
-    expect(await registry().prepareClaudeSelection(codexOnly.nodeId, cliRequest, codexOnly.token)).toEqual(denied(cliRequest));
+    expect(await registry().prepareClaudeSelection(linux.nodeId, linuxRequest, linux.token)).toEqual(denied(linuxRequest, "prepare_platform_unsupported"));
+    expect(await registry().prepareClaudeSelection(mac.nodeId, windowsRequest, mac.token)).toEqual(denied(windowsRequest, "prepare_slot_platform_mismatch"));
+    expect(await registry().prepareClaudeSelection(codexOnly.nodeId, cliRequest, codexOnly.token)).toEqual(denied(cliRequest, "prepare_claude_cli_missing"));
   });
 });
 

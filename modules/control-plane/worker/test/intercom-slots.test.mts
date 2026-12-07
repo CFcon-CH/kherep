@@ -413,7 +413,8 @@ describe("v2b committed selection and permanent historical receipts", () => {
     const historical = await registry().prepareClaudeSelection(nodeId, { ...first, requestId: crypto.randomUUID(), observedAt: 1, expiresAt: 2 }, token);
     expect(historical.result).toMatchObject({ outcome: "assigned", revision: 1 });
     expect(await registry().listIntercomSlots()).toEqual(before);
-    expect(await registry().prepareClaudeSelection(nodeId, { ...first, slot: "claude-windows" }, token)).toMatchObject({ result: { outcome: "denied" } });
+    expect(await registry().prepareClaudeSelection(nodeId, { ...first, slot: "claude-windows" }, token))
+      .toMatchObject({ result: { outcome: "denied", revision: null, denial: { reason: "prepare_receipt_mismatch" } } });
     await runInDurableObject(registry(), (_instance, state) => {
       expect(state.storage.sql.exec("SELECT 1 FROM audit WHERE action='intercom.claude-selection'").toArray()).toHaveLength(3);
     });
@@ -447,7 +448,8 @@ describe("v2b committed selection and permanent historical receipts", () => {
       } finally { clock.mockRestore(); }
     });
     expect(boundary.prepared).toBeDefined();
-    expect(beyond).toEqual({ result: { kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome: "denied", revision: null } });
+    expect(beyond).toEqual({ result: { kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome: "denied",
+      revision: null, denial: { reason: "prepare_observed_in_future" } } });
   });
   it("finish allows a Node clock up to CLOCK_SKEW_MS ahead, never beyond, and keeps the expiry (#773)", async () => {
     const { nodeId, token } = await selectionFixture(); const request = selection();
@@ -459,8 +461,8 @@ describe("v2b committed selection and permanent historical receipts", () => {
       try { return [await finish(request.observedAt - 60_001), await finish(request.expiresAt), await finish(request.observedAt - 2_000)]; }
       finally { clock.mockRestore(); }
     });
-    expect(beyond).toMatchObject({ outcome: "denied", revision: null });
-    expect(expired).toMatchObject({ outcome: "denied", revision: null });
+    expect(beyond).toMatchObject({ outcome: "denied", revision: null, denial: { reason: "finish_observed_in_future" } });
+    expect(expired).toMatchObject({ outcome: "denied", revision: null, denial: { reason: "finish_expired" } });
     expect(ahead).toMatchObject({ outcome: "assigned", revision: 1 });
   });
   it("audit storage failure rolls back CAS and adds no fabricated receipt", async () => {

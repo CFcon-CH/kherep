@@ -1,5 +1,9 @@
-import { CLOCK_SKEW_MS, isClaudeSlotSelection, isFixedSlot, isNodeId, type ClaudeSlotSelection, type ClaudeSlotResult, type FixedSlot } from "../../protocol.mts";
+import { CLOCK_SKEW_MS, isClaudeSlotSelection, isFixedSlot, isNodeId, type ClaudeSlotSelection, type FixedSlot } from "../../protocol.mts";
 import { commitSlotChange, withEffects, type SlotChange } from "./slot-notice.mts";
+import {
+  deniedClaudeSlot, rejectedSlotActorKind, rejectedSlotActorState, rejectedSlotSnapshotReason, staleSlotObservationAge,
+  type ClaudeSlotDecision, type ReplaceSessionsResult, type SlotContextDenialReason,
+} from "./slot-selection-diagnostics.mts";
 import type { SlotAddressResult } from "../../protocol-messages.mts";
 import { readIntercomSlots, type IntercomSlot, type IntercomSlotView, type SlotOccupant } from "./intercom-slots.mts";
 import { identityDiagnostic } from "./message-identity-diagnostics.mts";
@@ -254,13 +258,15 @@ export class Registry extends DurableObject<Env> {
     });
   }
 
-  replaceSessions(nodeId: string, sessions: SessionInfo[], identitySnapshot?: IdentitySnapshotV1, connectionToken?: string): { ok: true } | { ok: false; code: "IDENTITY_SNAPSHOT_REJECTED" | "IDENTITY_SNAPSHOT_UNAVAILABLE" } {
+  replaceSessions(nodeId: string, sessions: SessionInfo[], identitySnapshot?: IdentitySnapshotV1, connectionToken?: string,
+    selection?: true): ReplaceSessionsResult {
     const now = Date.now();
     try { this.tx("replaceSessions", () => this.applySessions(nodeId, sessions, identitySnapshot, connectionToken, now));
       return { ok: true };
     } catch (error) {
-      const rejected = error instanceof Error && ["identity-population-invalid", "identity-duplicate", "identity-snapshot-invalid", "identity-proof-invalid", "identity-node-invalid", "identity-generation-rollback", "identity-generation-conflict"].includes(error.message);
-      return { ok: false, code: rejected ? "IDENTITY_SNAPSHOT_REJECTED" : "IDENTITY_SNAPSHOT_UNAVAILABLE" };
+      const denialReason = rejectedSlotSnapshotReason(error);
+      return { ok: false, code: denialReason ? "IDENTITY_SNAPSHOT_REJECTED" : "IDENTITY_SNAPSHOT_UNAVAILABLE",
+        ...(selection ? { denialReason: denialReason ?? "snapshot_unavailable" } : {}) };
     }
   }
 
@@ -350,38 +356,46 @@ export class Registry extends DurableObject<Env> {
       "SELECT 1 FROM nodes WHERE id=? AND revoked_at IS NULL AND public_key IS NOT NULL AND message_connection_token=? AND registration_token=?",
       nodeId, token, token).toArray().length === 1;
   }
-  private claudeContext(nodeId: string, token: string, slot: string): string | null {
-    if (!this.claudeConnection(nodeId, token)) return null;
+  private claudeContext(nodeId: string, token: string, slot: string): { context: string } | { reason: SlotContextDenialReason } {
+    if (!this.claudeConnection(nodeId, token)) return { reason: "connection_ineligible" };
     const node = this.sql.exec("SELECT os, capabilities FROM nodes WHERE id=?", nodeId).one();
-    if (!["darwin", "win32"].includes(String(node.os)) || slot === "claude-mac" && node.os !== "darwin"
-      || slot === "claude-windows" && node.os !== "win32") return null;
+    if (!["darwin", "win32"].includes(String(node.os))) return { reason: "platform_unsupported" };
+    if (slot === "claude-mac" && node.os !== "darwin" || slot === "claude-windows" && node.os !== "win32") {
+      return { reason: "slot_platform_mismatch" };
+    }
     const runtime = this.sql.exec("SELECT kind FROM runtimes WHERE node_id=? AND name='claude'", nodeId).toArray()[0];
-    if (runtime?.kind !== "cli") return null;
-    return JSON.stringify([node.os, node.capabilities, runtime.kind]);
+    if (runtime?.kind !== "cli") return { reason: "claude_cli_missing" };
+    return { context: JSON.stringify([node.os, node.capabilities, runtime.kind]) };
   }
   async prepareClaudeSelection(nodeId: string, request: ClaudeSlotSelection, token: string): Promise<{
-    result?: ClaudeSlotResult; prepared?: { eventKey: string; digest: string; expectedRevision: number; context: string };
+    result?: ClaudeSlotDecision; prepared?: { eventKey: string; digest: string; expectedRevision: number; context: string };
   }> {
-    const denied: ClaudeSlotResult = { kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome: "denied", revision: null };
-    if (!isClaudeSlotSelection(request)) return { result: denied };
-    const context = this.claudeContext(nodeId, token, request.slot);
-    if (context === null) return { result: denied };
+    type PrepareReason = Extract<NonNullable<ClaudeSlotDecision["denial"]>["reason"], `prepare_${string}`>;
+    const deny = (reason: PrepareReason) => ({ result: deniedClaudeSlot(request, { reason }) });
+    if (!isClaudeSlotSelection(request)) return deny("prepare_invalid_request");
+    const admission = this.claudeContext(nodeId, token, request.slot);
+    if ("reason" in admission) return deny(`prepare_${admission.reason}`);
+    const { context } = admission;
     // Capture revision and policy context before either asynchronous digest.
     const expectedRevision = this.listIntercomSlots().find(s => s.slot === request.slot)!.revision;
     const eventKey = await sha256(JSON.stringify(["kherep-claude-slot-event-v1", nodeId, request.sessionId, request.promptId]));
     const digest = await sha256(JSON.stringify(["kherep-claude-slot-args-v1", request.slot]));
-    if (this.claudeContext(nodeId, token, request.slot) !== context) return { result: denied };
-    const prior = this.claudeSelectionReceipt(eventKey, digest, request);
+    const current = this.claudeContext(nodeId, token, request.slot);
+    if ("reason" in current) return deny(`prepare_${current.reason}`);
+    if (current.context !== context) return deny("prepare_context_changed");
+    const prior = this.claudeSelectionReceipt(eventKey, digest, request, "prepare");
     if (prior) return { result: prior };
-    if (request.expiresAt <= Date.now() || request.observedAt > Date.now() + CLOCK_SKEW_MS) return { result: denied };
+    if (request.expiresAt <= Date.now()) return deny("prepare_expired");
+    if (request.observedAt > Date.now() + CLOCK_SKEW_MS) return deny("prepare_observed_in_future");
     return { prepared: { eventKey, digest, expectedRevision, context } };
   }
-  private claudeSelectionReceipt(eventKey: string, digest: string, request: ClaudeSlotSelection): ClaudeSlotResult | null {
+  private claudeSelectionReceipt(eventKey: string, digest: string, request: ClaudeSlotSelection,
+    phase: "prepare" | "finish"): ClaudeSlotDecision | null {
     const row = this.sql.exec("SELECT detail FROM audit WHERE action='intercom.claude-selection' AND target=?", eventKey).toArray()[0];
     if (!row) return null;
     const receipt = JSON.parse(String(row.detail)) as { digest: string; outcome: "assigned" | "conflict"; revision: number };
-    return { kind: "slot-selection", requestId: request.requestId, slot: request.slot,
-      outcome: receipt.digest === digest ? receipt.outcome : "denied", revision: receipt.digest === digest ? receipt.revision : null };
+    if (receipt.digest !== digest) return deniedClaudeSlot(request, { reason: `${phase}_receipt_mismatch` });
+    return { kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome: receipt.outcome, revision: receipt.revision };
   }
   // Issue #761: the slot CAS with its lead-change notices; run inside the caller's message transaction.
   private commitSlot(slot: IntercomSlot, expectedRevision: number, occupant: SlotOccupant | null, now: number): SlotChange {
@@ -391,26 +405,38 @@ export class Registry extends DurableObject<Env> {
   // queue heads go and the alarm covers their expiry. effects: routed by the
   // caller after it answered.
   finishClaudeSelection(nodeId: string, request: ClaudeSlotSelection, token: string, generation: number,
-    prepared: { eventKey: string; digest: string; expectedRevision: number; context: string }): Promise<ClaudeSlotResult & { effects?: MessageEffects }> {
-    const denied: ClaudeSlotResult = { kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome: "denied", revision: null };
+    prepared: { eventKey: string; digest: string; expectedRevision: number; context: string }): Promise<ClaudeSlotDecision> {
     return this.messageTx("finishClaudeSelection", () => {
-      if (!isClaudeSlotSelection(request) || this.claudeContext(nodeId, token, request.slot) !== prepared.context) return denied;
-      const replay = this.claudeSelectionReceipt(prepared.eventKey, prepared.digest, request);
+      if (!isClaudeSlotSelection(request)) return deniedClaudeSlot(request, { reason: "finish_invalid_request" });
+      const context = this.claudeContext(nodeId, token, request.slot);
+      if ("reason" in context) return deniedClaudeSlot(request, { reason: `finish_${context.reason}` });
+      if (context.context !== prepared.context) return deniedClaudeSlot(request, { reason: "finish_context_changed" });
+      const replay = this.claudeSelectionReceipt(prepared.eventKey, prepared.digest, request, "finish");
       if (replay) return replay;
       const now = Date.now();
-      if (request.expiresAt <= now || request.observedAt > now + CLOCK_SKEW_MS || now - request.observedAt > 60_000) return denied;
+      if (request.expiresAt <= now) return deniedClaudeSlot(request, { reason: "finish_expired" });
+      if (request.observedAt > now + CLOCK_SKEW_MS) return deniedClaudeSlot(request, { reason: "finish_observed_in_future" });
+      const age = now - request.observedAt;
+      if (age > 60_000) return deniedClaudeSlot(request, { reason: "finish_observation_stale", observationAge: staleSlotObservationAge(age) });
       const node = this.sql.exec("SELECT identity_generation FROM nodes WHERE id=?", nodeId).one();
       const actor = this.sql.exec("SELECT runtime, state, kind FROM sessions WHERE node_id=? AND session_id=?", nodeId, request.sessionId).toArray()[0];
-      if (node.identity_generation !== generation || !actor || actor.runtime !== "claude-code"
-        || !["running", "idle-loaded", "reachable-probable"].includes(String(actor.state))
-        || actor.kind !== null && !["interactive", "session", "fork"].includes(String(actor.kind))) return denied;
+      if (node.identity_generation !== generation) return deniedClaudeSlot(request, { reason: "finish_generation_mismatch" });
+      if (!actor) return deniedClaudeSlot(request, { reason: "finish_actor_missing" });
+      if (actor.runtime !== "claude-code") return deniedClaudeSlot(request, { reason: "finish_actor_runtime_ineligible" });
+      const state = String(actor.state);
+      if (!["running", "idle-loaded", "reachable-probable"].includes(state)) {
+        return deniedClaudeSlot(request, { reason: "finish_actor_state_ineligible", observedState: rejectedSlotActorState(state) });
+      }
+      if (actor.kind !== null && !["interactive", "session", "fork"].includes(String(actor.kind))) {
+        return deniedClaudeSlot(request, { reason: "finish_actor_kind_ineligible", observedKind: rejectedSlotActorKind(String(actor.kind)) });
+      }
       const { revision, effects } = this.commitSlot(request.slot, prepared.expectedRevision,
         { nodeId, runtime: "claude-code", sessionId: request.sessionId, chatName: null }, now);
       const actual = revision ?? this.listIntercomSlots().find(s => s.slot === request.slot)!.revision;
       const outcome = revision === null ? "conflict" : "assigned";
       // Permanent existing audit, unique event key. A write failure rolls back CAS and notices.
       this.audit(`node:${nodeId}`, "intercom.claude-selection", prepared.eventKey, { digest: prepared.digest, outcome, revision: actual });
-      return withEffects<ClaudeSlotResult>({ kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome, revision: actual }, effects);
+      return withEffects<ClaudeSlotDecision>({ kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome, revision: actual }, effects);
     });
   }
   slotAddress(nodeId: string, token: string, slot: FixedSlot, requestId: string): SlotAddressResult {
