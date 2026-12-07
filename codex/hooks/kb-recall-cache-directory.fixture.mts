@@ -8,6 +8,7 @@ import path from "node:path";
 import { after, before, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
+import { observeRawWindowsAclClose } from "./kb-recall-cache-close.fixture.mts";
 import { installWindowsCacheDiagnostic } from "./kb-recall-cache-frame.fixture.mts";
 import { rankingCache, type RankingHint } from "./kb-recall-cache.mts";
 
@@ -156,9 +157,19 @@ export async function attestWindowsCacheFixture(raw: () => Promise<boolean>, com
 export async function verifyWindowsCacheFixtureComparison(t: TestContext): Promise<void> {
   const cleanup = (remove: () => void) => t.after(remove);
   const rawRoot = provisionPrivateWindowsCacheFixture(cleanup);
-  await attestWindowsCacheFixture(() => checkWindowsCacheFixture(rawRoot), {
+  const close = observeRawWindowsAclClose(t.mock);
+  await attestWindowsCacheFixture(async () => {
+    try {
+      return await checkWindowsCacheFixture(rawRoot);
+    } finally {
+      close.restore();
+    }
+  }, {
     report: line => t.diagnostic(line),
     async check() {
+      const rawClose = await close.wait();
+      t.diagnostic("Windows ACL raw-close: " + rawClose.status);
+      if (!rawClose.observed) return undefined;
       const traceRoot = provisionPrivateWindowsCacheFixture(cleanup);
       const trace: string[] = [];
       const restore = installWindowsCacheDiagnostic(t.mock, line => trace.push(line), true);

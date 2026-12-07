@@ -5,7 +5,11 @@ import { errorMessage } from "../../bootstrap/shape.mts";
 import { combineTapReports } from "./codex-run-tap.mts";
 import { prepareWorkerTiming, WORKER_TIMING_ENV } from "./codex-run-worker-timing.mts";
 
-const WINDOWS_ACL_FILES = ["codex/hooks/kb-recall-cache.test.mts", "codex/hooks/kb-recall-hooks.test.mts"];
+const WINDOWS_ACL_FILES = [
+  "codex/hooks/kb-recall-cache.test.mts",
+  "codex/hooks/kb-recall-hooks.test.mts",
+  "codex/hooks/kb-recall-cache-timing.test.mts",
+];
 
 interface RunSelection {
   tap: string;

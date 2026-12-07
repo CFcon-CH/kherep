@@ -10,6 +10,7 @@ import { parseTap } from "./codex-run-tap.mts";
 const guard = path.join(import.meta.dirname, "codex-run-guard.mts");
 const ACL_CACHE = "codex/hooks/kb-recall-cache.test.mts";
 const ACL_HOOKS = "codex/hooks/kb-recall-hooks.test.mts";
+const ACL_TIMING = "codex/hooks/kb-recall-cache-timing.test.mts";
 const OTHER = "codex/ordinary.test.mts";
 const SKIP = { name: "synthetic conditional check", reason: "fixture skip reason" };
 
@@ -69,12 +70,12 @@ function fixture(t: TestContext, fault = "", host = "win32") {
   const expected = path.join(repo, "expected.json");
   fs.mkdirSync(path.join(repo, "codex", "hooks"), { recursive: true });
   fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ scripts: { "test:codex": 'node --test "codex/*.test.mts" "codex/hooks/*.test.mts"' } }));
-  const minTests = fault === "empty-acl" ? 1 : fault === "empty-rest" ? 3 : 4;
+  const minTests = fault === "empty-acl" ? 1 : fault === "empty-rest" ? 4 : 5;
   fs.writeFileSync(expected, JSON.stringify({ minTests, skips: { win32: fault === "empty-acl" ? [] : [SKIP] } }));
   fs.writeFileSync(tap, "STALE\n");
-  const rows = [[ACL_CACHE, "cache"], [ACL_HOOKS, "hooks"], [OTHER, "rest"]];
+  const rows = [[ACL_CACHE, "cache"], [ACL_HOOKS, "hooks"], [ACL_TIMING, "timing"], [OTHER, "rest"]];
   for (const [file, label] of rows) {
-    if (fault === "missing-required-file" && label === "cache") continue;
+    if (fault === "missing-required-" + label) continue;
     const tests = [
       'import fs from "node:fs";',
       'import { test } from "node:test";',
@@ -100,27 +101,33 @@ function fixture(t: TestContext, fault = "", host = "win32") {
   return { repo, tap, expected, result, children };
 }
 
-test("Windows runs both ACL-heavy files serially before the rest and keeps full TAP for check and print", t => {
+test("Windows runs the ACL fixtures and timing comparison serially and keeps full TAP for check and print", t => {
   const { repo, result, children, tap, expected } = fixture(t);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(children.map(({ paths, serial }) => ({ paths, serial })), [
-    { paths: [ACL_CACHE, ACL_HOOKS], serial: true },
+    { paths: [ACL_CACHE, ACL_HOOKS, ACL_TIMING], serial: true },
     { paths: [OTHER], serial: false },
   ]);
-  assert.equal(fs.readFileSync(path.join(repo, "order.log"), "utf8"), "cache start\ncache end\nhooks start\nhooks end\nrest start\nrest end\n");
+  const order = fs.readFileSync(path.join(repo, "order.log"), "utf8").trimEnd().split("\n");
+  const labels = order.filter((_, index) => index % 2 === 0).map(line => line.slice(0, -" start".length));
+  // The native runner may reorder files; every ACL child must finish before the next begins.
+  assert.deepEqual(order, labels.flatMap(label => [label + " start", label + " end"]));
+  assert.deepEqual(labels.slice(0, -1).sort(), ["cache", "hooks", "timing"]);
+  assert.equal(labels.at(-1), "rest");
   assert.equal(children.every(child => child.report !== tap && fs.existsSync(child.report)), true);
-  assert.deepEqual(children.map(child => parseTap(fs.readFileSync(child.report, "utf8")).summary.tests), [3, 1]);
+  assert.deepEqual(children.map(child => parseTap(fs.readFileSync(child.report, "utf8")).summary.tests), [4, 1]);
   const full = fs.readFileSync(tap, "utf8");
-  assert.deepEqual(full.match(/^ok \d+ -/gm), ["ok 1 -", "ok 2 -", "ok 3 -", "ok 4 -"]);
-  assert.deepEqual(parseTap(full).records.map(record => record.name), ["cache", "hooks", SKIP.name, "rest"]);
-  assert.match(result.stderr, /codex-worker-timing: selected=2 started=2 exited=2 active=0 omitted=0/);
+  assert.deepEqual(full.match(/^ok \d+ -/gm), ["ok 1 -", "ok 2 -", "ok 3 -", "ok 4 -", "ok 5 -"]);
+  const expectedRecords = labels.flatMap(label => label === "hooks" ? [label, SKIP.name] : [label]);
+  assert.deepEqual(parseTap(full).records.map(record => record.name), expectedRecords);
+  assert.match(result.stderr, /codex-worker-timing: selected=3 started=3 exited=3 active=0 omitted=0/);
   assert.match(result.stderr, /codex-worker-timing: selected=1 started=1 exited=1 active=0 omitted=0/);
   const printed = spawnSync(process.execPath, [guard, "print", tap], { encoding: "utf8" });
   assert.equal(printed.status, 0, printed.stderr);
   assert.deepEqual(JSON.parse(printed.stdout), [SKIP]);
   const checked = spawnSync(process.execPath, [guard, "check", tap, "--platform", "win32", "--repo", repo, "--expected", expected], { encoding: "utf8" });
   assert.equal(checked.status, 0, checked.stdout + checked.stderr);
-  assert.match(checked.stdout, /win32 tests=4 skipped=1 todo=0 ok/);
+  assert.match(checked.stdout, /win32 tests=5 skipped=1 todo=0 ok/);
 });
 
 for (const fault of ["omit-acl", "omit-rest", "empty-acl", "empty-rest", "bad-index-acl", "bad-index-rest", "malformed-acl", "malformed-rest", "balanced-mismatch"]) {
@@ -164,15 +171,18 @@ for (const phase of ["acl", "rest"]) {
 }
 
 test("Windows refuses a selection that omitted one mandatory isolated file", t => {
-  const { result, children } = fixture(t, "missing-required-file");
-  assert.notEqual(result.status, 0);
-  assert.equal(children.length, 0);
-  assert.match(result.stderr, /Windows ACL.*kb-recall-cache/i);
+  for (const [label, file] of [["cache", ACL_CACHE], ["timing", ACL_TIMING]]) {
+    const { result, children } = fixture(t, "missing-required-" + label);
+    assert.notEqual(result.status, 0);
+    assert.equal(children.length, 0);
+    assert.match(result.stderr, /Windows ACL tests missing from selection/);
+    assert.ok(result.stderr.includes(file));
+  }
 });
 
 test("the non-Windows host still selects its tests in one ordinary invocation", t => {
   const { result, children, tap } = fixture(t, "", "linux");
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(children, [{ paths: ["codex/*.test.mts", "codex/hooks/*.test.mts"], report: tap, serial: false }]);
-  assert.equal(parseTap(fs.readFileSync(tap, "utf8")).summary.tests, 4);
+  assert.equal(parseTap(fs.readFileSync(tap, "utf8")).summary.tests, 5);
 });

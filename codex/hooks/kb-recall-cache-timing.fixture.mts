@@ -25,6 +25,7 @@ const RAW_DESCRIPTOR = "$raw = [Security.AccessControl.RawSecurityDescriptor]::n
 const REPLY = "[Console]::Out.Write('ok')";
 const RETRIEVAL = "$acl = if ($directory) {";
 const RETRIEVAL_RETURN = "acl-retrieval-return";
+const BINARY_RETURN = "descriptor-binary-return";
 const RETRIEVAL_END = "    }\n    " + RAW_DESCRIPTOR;
 const SITES: ReadonlyArray<{ anchor: string; site: string; role?: typeof TRACE_ROLES[number];
   timed?: boolean; firstOnly?: boolean }> = [
@@ -39,7 +40,7 @@ const SITES: ReadonlyArray<{ anchor: string; site: string; role?: typeof TRACE_R
   { anchor: "if (-not $create -or (Test-Path -LiteralPath $file))", site: "slot-exists", role: "slot" },
   { anchor: REPLY, site: "reply", role: "setup", timed: true },
 ];
-const timedSites = [...new Set(SITES.filter(marker => marker.timed).map(marker => marker.site)), RETRIEVAL_RETURN];
+const timedSites = [...new Set(SITES.filter(marker => marker.timed).map(marker => marker.site)), RETRIEVAL_RETURN, BINARY_RETURN];
 const timedLine = new RegExp("^" + TRACE_PREFIX + "timed:(" + timedSites.join("|") + ")/(" + TRACE_ROLES.join("|") +
   ")/(" + TRACE_DEPTHS.join("|") + ")/([1-9][0-9]?)/(0|[1-9][0-9]{0,4})\\r?\\n$");
 
@@ -87,7 +88,9 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
     source.split(RAW_DESCRIPTOR).length !== 2) return unavailable;
   const returned = "    if ($script:kherepDiagRole -eq 'leaf' -and $script:kherepDiagDepth -eq 'ancestor') { " +
     "Write-KherepDiagTick '" + RETRIEVAL_RETURN + "' }";
-  const lines = source.replace(RETRIEVAL_END, () => ["    }", returned, BINARY, DECODE].join("\n")).split("\n");
+  const binaryReturned = "    if ($script:kherepDiagRole -eq 'leaf' -and $script:kherepDiagDepth -eq 'ancestor') { " +
+    "Write-KherepDiagTick '" + BINARY_RETURN + "' }";
+  const lines = source.replace(RETRIEVAL_END, () => ["    }", returned, BINARY, binaryReturned, DECODE].join("\n")).split("\n");
   const fixed = (stage: string) => "[Console]::Error.WriteLine('" + TRACE_PREFIX + stage + "'); [Console]::Error.Flush()";
   const roleDepth = (role: string) => "$script:kherepDiagRole = '" + role + "'; $script:kherepDiagDepth = 'outside'";
   function insert(anchor: string, marker: string, after = false): boolean {
@@ -136,6 +139,7 @@ export function diagnosticStderr(forward: (data: Buffer) => void, observe?: Mark
   const phases: string[] = [];
   const timing: string[] = [];
   let timingCount = 0;
+  let binaryReturnCount = 0;
   let entrySeen = false;
   let lastMs = 0;
   let refusal: string | undefined;
@@ -159,6 +163,9 @@ export function diagnosticStderr(forward: (data: Buffer) => void, observe?: Mark
     if (Number(ordinal) !== timingCount + 1 || ms < lastMs || ms > MAX_TIMING_MS) return false;
     if (site === RETRIEVAL_RETURN && (role !== "leaf" || depth !== "ancestor" ||
       !timing.at(-1)?.startsWith(timingCount + ":acl-retrieval/leaf/ancestor@"))) return false;
+    if (site === BINARY_RETURN && (role !== "leaf" || depth !== "ancestor" ||
+      !timing.at(-1)?.startsWith(timingCount + ":acl-retrieval-return/leaf/ancestor@"))) return false;
+    if (site === BINARY_RETURN) binaryReturnCount++;
     timingCount++;
     lastMs = ms;
     timing.push(ordinal + ":" + site + "/" + role + "/" + depth + "@" + milliseconds);
@@ -171,6 +178,7 @@ export function diagnosticStderr(forward: (data: Buffer) => void, observe?: Mark
     timing,
     get refusal() { return refusal; },
     get timingCount() { return timingCount; },
+    get binaryReturnCount() { return binaryReturnCount; },
     write(input: Buffer) {
       const bytes = input.toString("latin1");
       for (let offset = 0; offset < bytes.length;) {
