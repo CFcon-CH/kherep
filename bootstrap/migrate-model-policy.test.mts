@@ -18,6 +18,12 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "migrate-model-policy-"));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 let n = 0;
 
+// Node 24.1 can prepend this exact two-line warning when loading a .mts entry.
+const TYPE_STRIPPING_WARNING = new RegExp("^\\(node:\\d+\\) ExperimentalWarning: Type Stripping is an experimental "
+  + "feature and might change at any time\\r?\\n\\(Use `node --trace-warnings \\.\\.\\.` to show where the warning was "
+  + "created\\)\\r?\\n");
+const withoutTypeStrippingWarning = (stderr: string): string => stderr.replace(TYPE_STRIPPING_WARNING, "");
+
 // The frontmatter the pre-#737 installer wrote: `model: haiku` only on the two.
 function legacyAgent(agent: string, extra: string[] = []): string {
   const model = LEGACY_FRONTMATTER[agent]?.model;
@@ -185,7 +191,7 @@ test("invalid CLI arguments and a malformed shipped policy cannot publish an ove
   fs.writeFileSync(malformed, "{");
   const result = cli(instance, { KHEREP_ALLOWED_MODELS: "sonnet" }, malformed);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /^FATAL: /);
+  assert.match(withoutTypeStrippingWarning(result.stderr), /^FATAL: /);
   assert.equal(result.stdout, "");
   assert.equal(fs.existsSync(result.out), false);
 });

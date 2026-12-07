@@ -12,6 +12,12 @@ import {
 const STEP = path.join(import.meta.dirname, "atl-mcp-claude.mts");
 const TEMP = process.platform === "win32" ? os.tmpdir() : fs.realpathSync(os.tmpdir());
 
+// Node 24.1 can prepend this exact two-line warning when loading a .mts entry.
+const TYPE_STRIPPING_WARNING = new RegExp("^\\(node:\\d+\\) ExperimentalWarning: Type Stripping is an experimental "
+  + "feature and might change at any time\\r?\\n\\(Use `node --trace-warnings \\.\\.\\.` to show where the warning was "
+  + "created\\)\\r?\\n");
+const withoutTypeStrippingWarning = (stderr: string): string => stderr.replace(TYPE_STRIPPING_WARNING, "");
+
 interface Host {
   root: string;
   claudeHome: string;
@@ -231,7 +237,7 @@ test("a failed fake registration command leaves the synthetic user registry inta
 
   assert.equal(run.status, 1);
   assert.match(run.stdout, /WARNING failed: .*did not read back as registered/);
-  assert.equal(run.stderr, "");
+  assert.equal(withoutTypeStrippingWarning(run.stderr), "");
   assert.doesNotMatch(run.stdout, /synthetic native command failure/);
   assert.deepEqual(fs.readFileSync(h.registryFile), saved);
 });
@@ -249,7 +255,7 @@ test("the step rejects missing arguments and reports a malformed synthetic regis
   const corrupt = runStep(h);
   assert.equal(corrupt.status, 1);
   assert.equal(corrupt.stdout, "");
-  assert.match(corrupt.stderr, /^atl-mcp-claude: WARNING failed: /);
+  assert.match(withoutTypeStrippingWarning(corrupt.stderr), /^atl-mcp-claude: WARNING failed: /);
   assert.equal(fs.readFileSync(h.registryFile, "utf8"), "{");
 });
 
