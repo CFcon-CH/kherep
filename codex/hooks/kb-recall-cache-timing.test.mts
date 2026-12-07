@@ -6,8 +6,9 @@ import { test } from "node:test";
 import { diagnosticCommand, diagnosticStderr } from "./kb-recall-cache-timing.fixture.mts";
 
 const prefix = "kherep-acl-phase:";
-const timed = (site: string, role: string, depth: string, ordinal: number, milliseconds: number) =>
-  prefix + "timed:" + [site, role, depth, ordinal, milliseconds].join("/") + "\n";
+const timed = (site: string, role: string, depth: string, ordinal: number, milliseconds: number,
+  terminator: "\n" | "\r\n" = "\n") =>
+  prefix + "timed:" + [site, role, depth, ordinal, milliseconds].join("/") + terminator;
 
 test("timing markers preserve their stage across chunk boundaries and child termination", async t => {
   const unmarked: Buffer[] = [];
@@ -39,7 +40,7 @@ test("timing markers preserve their stage across chunk boundaries and child term
 test("malformed timing or ordinary stderr reaches the guard byte for byte", () => {
   const unmarked: Buffer[] = [];
   const trace = diagnosticStderr(chunk => unmarked.push(chunk));
-  const valid = timed("acl-retrieval", "leaf", "ancestor", 1, 10).replace("\n", "\r\n");
+  const valid = timed("acl-retrieval", "leaf", "ancestor", 1, 10, "\r\n");
   const unknown = timed("unrecognized-site", "base", "first", 2, 11);
   const badOrdinal = timed("descriptor-decode", "base", "first", 3, 11);
   const backwards = timed("descriptor-policy", "base", "first", 2, 9);
