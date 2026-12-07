@@ -9,6 +9,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 
 import { findTrustedExecutable } from "../../../claude/hooks/lib/trusted-executable.mts";
+import { withoutTypeStrippingWarning } from "../../../codex/lib/node-warning-fixture.mts";
 import { readAttribution } from "./attribution.mts";
 import { attributionIntents, handleAttributionHook, type AttributionHookDeps } from "./attribution-hook.mts";
 import { nodePaths } from "./config.mts";
@@ -156,7 +157,7 @@ for (const scenario of fallbackCases) {
         NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE },
     });
     assert.ifError(run.error);
-    assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""]);
+    assert.deepEqual([run.status, run.stdout, withoutTypeStrippingWarning(run.stderr, 1)], [0, "", ""]);
     const [entry, ...extra] = readAttribution(nodePaths(config));
     assert.equal(extra.length, 0);
     assert.ok(entry);
