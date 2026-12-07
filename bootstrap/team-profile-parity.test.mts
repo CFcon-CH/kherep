@@ -183,3 +183,19 @@ test("the profiles are correct before the Control Plane names roles", () => {
     }
   }
 });
+
+test("Codex REPORT guidance suppresses interim wakes and separates new package sessions", () => {
+  const routing = prose(teamSection(read(ROUTING.codex), ROUTING.codex));
+  const lead = prose(read(profile("codex", "kherep-lead")));
+  const teamLead = prose(read(profile("codex", "kherep-team-lead")));
+  for (const sender of [routing, teamLead]) {
+    assert.match(sender, /only on a state change or when a deadline is due/);
+    assert.match(sender, /Never send an \x60in-progress\x60 REPORT/);
+    assert.doesNotMatch(sender, /\x60blocked\x60 or \x60in-progress\x60/);
+  }
+  for (const assignment of [routing, lead]) {
+    assert.match(assignment, /propose \x60\/compact\x60 at milestones/);
+    assert.match(assignment, /a fresh, operator-authorized Codex session for each new package/);
+  }
+  assert.match(lead, /\x60in-progress\x60 remains valid in received REPORTs/);
+});

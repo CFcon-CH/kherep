@@ -3,7 +3,7 @@
 // file everything else imports, and it is already at the size where a reader
 // stops reading. Argument checking here, everything after it in
 // confluence-neighbours.mts.
-import { writeFile } from "node:fs/promises";
+import { realpath, writeFile } from "node:fs/promises";
 
 import { ConfluenceError } from "./confluence-contract.mts";
 import { findSpace, getPageBody, listChildren, listLabels, movePage, updatePage } from "./confluence-content.mts";
@@ -12,6 +12,7 @@ import { spaceIndex } from "./confluence-related.mts";
 import type { Proposals, SemanticOptions } from "./confluence-semantic.mts";
 import { codexHome } from "./confluence-model-gates.mts";
 import { codexScopeError } from "./confluence-semantic-model.mts";
+import { freshRankingHint, recallBinding, RECALL_BINDING, RECALL_ID, type RecallRankingCache, type RecallRankingHint } from "./confluence-semantic-pool.mts";
 import { createSession, siteOrigin, type ConfluenceContext } from "./confluence-session.mts";
 import { stitchCandidates, stitchDecisions, stitchSweep } from "./confluence-stitch.mts";
 
@@ -135,17 +136,55 @@ export async function cmdStitch(ctx: NeighbourCliContext, args: NeighbourArgs): 
 // Three outcomes, three exit codes, grep's convention: 0 hits, 1 the search ran
 // and nothing in the space matched, 2 the search could not run. A search that
 // never ran is UNKNOWN and must not read like a measured zero (golden rule 12).
+function recallCacheInput(text: string, now: number, limit: number) {
+  const input = JSON.parse(text) as { version: number; query: string; hint?: RecallRankingHint };
+  const { hint } = input;
+  if (JSON.stringify(input) !== text || input.version !== 1 || typeof input.query !== "string"
+    || Object.keys(input).length !== (hint ? 3 : 2)) throw new ConfluenceError("Invalid recall request.");
+  if (hint && (Object.keys(hint).length !== 4 || typeof hint.binding !== "string" || !RECALL_BINDING.test(hint.binding)
+    || typeof hint.truncated !== "boolean" || !Number.isSafeInteger(hint.createdAt)
+    || !Array.isArray(hint.ids) || hint.ids.length < 1 || hint.ids.length > limit
+    || new Set(hint.ids).size !== hint.ids.length || !hint.ids.every(id => typeof id === "string" && RECALL_ID.test(id)))) {
+    throw new ConfluenceError("Invalid recall request.");
+  }
+  return { query: input.query, hint: hint && freshRankingHint(hint, now) ? hint : undefined };
+}
+
+async function recallCacheScope(ctx: NeighbourCliContext, deps: NeighbourDeps, limit: number): Promise<string | undefined> {
+  // A token that would be refreshed during this short call cannot bind one principal.
+  if (!ctx.session.principalBinding || !ctx.session.cloudId
+    || (ctx.session.tokenExpiresAt ?? 0) <= ctx.now() + 75_000) return;
+  try {
+    const home = await realpath(codexHome(ctx.env));
+    const workspace = await realpath(ctx.env.KHEREP_WORKSPACE ?? process.cwd());
+    return recallBinding([home, workspace, deps.session.origin, ctx.session.cloudId, deps.spaceKey, deps.spaceId, ctx.session.principalBinding, limit]);
+  } catch {
+    // An unresolvable installation never supplies a cache match.
+  }
+}
+
+const LABELS_UNKNOWN = "evidence UNKNOWN - labels not readable";
+const currentEvidence = (deps: NeighbourDeps, id: string): Promise<string> => listLabels(deps.session, id)
+  .then(labels => labels.filter(label => label.startsWith("evidence-")).join(",") || "no evidence label")
+  .catch(() => LABELS_UNKNOWN);
+
 export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): Promise<number> {
   // Only the Codex entry accepts --format. Both default CLI protocols stay the same.
   const machine = args.format !== undefined;
+  const cacheVersion = args.format === "recall-cache-v1";
   let backend: "model:codex" | "local" | "twg" | undefined;
   try {
-    const input = machine && args.query === "-" ? await ctx.readRecallQuery?.() : undefined;
-    const query = (input ? new TextDecoder("utf-8", { fatal: true }).decode(input) : args.query ?? "").trim();
-    if (machine && (input && input.byteLength > 2400 || Array.from(query).length > 600)) throw new ConfluenceError("Recall query exceeds its limit.");
-    if (!query) throw new ConfluenceError("--query is missing.");
     const limit = positive(args.limit, "--limit") ?? 3;
-    if (machine && (args.format !== "recall" || limit > 5)) throw new ConfluenceError("Invalid recall format or limit.");
+    if (machine && ((!cacheVersion && args.format !== "recall") || limit > 5 || (cacheVersion && args.query !== "-"))) {
+      throw new ConfluenceError("Invalid recall format or limit.");
+    }
+    const input = machine && args.query === "-" ? await ctx.readRecallQuery?.() : undefined;
+    if (input && input.byteLength > (cacheVersion ? 4096 : 2400)) throw new ConfluenceError("Recall query exceeds its byte limit.");
+    const raw = input ? new TextDecoder("utf-8", { fatal: true }).decode(input) : args.query ?? "";
+    const request = cacheVersion ? recallCacheInput(raw, ctx.now(), limit) : { query: raw };
+    const query = request.query.trim();
+    if (machine && (Buffer.byteLength(query) > 2400 || Array.from(query).length > 600)) throw new ConfluenceError("Recall query exceeds its limit.");
+    if (!query) throw new ConfluenceError("--query is missing.");
     const deps = await neighbourDeps(ctx, args);
     if (machine && await codexScopeError(deps, { home: codexHome(ctx.env), origin: () => siteOrigin(ctx.env) })) {
       throw new ConfluenceError("Recall requires the configured knowledge space.");
@@ -153,7 +192,25 @@ export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): 
     const index = await spaceIndex(deps.session, deps.spaceId);
     // Issue #315: both backends use the 100-proposal cap of one ranked twg page.
     const asked = Math.min(Math.max(limit, 25), 100);
-    const proposed = await deps.semantic(query, asked, { spaceKey: deps.spaceKey, pool: { session: deps.session, spaceKey: deps.spaceKey, spaceId: deps.spaceId, pages: index } });
+    const scope = cacheVersion && await recallCacheScope(ctx, deps, limit);
+    const verifiedLabels = new Map<string, string>();
+    let labelsUnreadable = false;
+    const recallCache: RecallRankingCache | undefined = scope ? {
+      scope,
+      hint: "hint" in request ? request.hint : undefined,
+      now: ctx.now,
+      async revalidateLabels(ids) {
+        const labels = await Promise.all(ids.map(id => currentEvidence(deps, id)));
+        if (labels.includes(LABELS_UNKNOWN)) {
+          labelsUnreadable = true;
+          return false;
+        }
+        ids.forEach((id, index) => verifiedLabels.set(id, labels[index]!));
+        return true;
+      },
+    } : undefined;
+    const proposed = await deps.semantic(query, asked, { spaceKey: deps.spaceKey, ...(recallCache && { recallCache }),
+      pool: { session: deps.session, spaceKey: deps.spaceKey, spaceId: deps.spaceId, pages: index } });
     if (machine) {
       if (proposed.backend !== "model:codex" && proposed.backend !== "local" && proposed.backend !== "twg") throw new ConfluenceError("Unverified recall backend.");
       backend = proposed.backend;
@@ -175,18 +232,18 @@ export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): 
     const base = `${siteOrigin(ctx.env)}/wiki/spaces/${encodeURIComponent(deps.spaceKey)}/pages`;
     const rows: Array<{ id: string; title: string; evidence: string; url: string }> = [];
     for (const [id, title] of hits) {
-      const evidence = await listLabels(deps.session, id)
-        .then((labels) => labels.filter((label) => label.startsWith("evidence-")).join(",") || "no evidence label")
-        .catch(() => "evidence UNKNOWN - labels not readable");
+      const evidence = verifiedLabels.get(id) ?? await currentEvidence(deps, id);
       const url = base + "/" + id;
       if (machine) rows.push({ id, title, evidence, url });
       else ctx.log(["hit", id, title, evidence, url].join("\t"));
     }
-    const truncated = more || items.length >= asked || limit > asked;
+    const reused = recallCache?.result?.reused && recallCache.hint;
+    const truncated = reused ? reused.truncated : more || items.length >= asked || limit > asked;
     const status = hits.size ? "hit" : "no match";
     if (machine && backend) {
       logRecallTrace(ctx, backend, status);
-      ctx.log(JSON.stringify({ status, count: hits.size, truncated, hits: rows }));
+      const cache = status === "hit" && !labelsUnreadable && rows.every(row => row.evidence !== LABELS_UNKNOWN) ? recallCache?.result : undefined;
+      ctx.log(JSON.stringify({ status, count: hits.size, truncated, hits: rows, ...(cache && { cache }) }));
     } else {
       ctx.log("truncated: " + truncated);
       ctx.log("count: " + hits.size);
