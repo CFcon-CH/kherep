@@ -558,6 +558,44 @@ for (const scenario of ["approval", "memory", "deadline", "benchmark"] as const)
   });
 }
 
+test("local recall refuses cached IDs if the admitted model directory changes during label checks", async t => {
+  const clock = Date.now();
+  const s = setup({}, { env: RECALL, start: clock, now: () => clock });
+  const replacement = fakeCache();
+  t.after(s.remove);
+  t.after(replacement.remove);
+  assert.equal(replacement.id, s.box.id);
+  assert.notEqual(replacement.models, s.box.models);
+  const env = { ...s.deps.env, KHEREP_LOCAL_RANKER_HOME: s.box.home };
+  s.deps.env = env;
+  delete s.deps.localRanker!.home;
+
+  const firstCache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  s.deps.recallCache = firstCache;
+  const first = await s.search();
+  assert.equal(first.error, undefined);
+  assert.equal(firstCache.result?.reused, false);
+  const ids = first.items!.map(item => item.id);
+  const scored = s.scorer.scored.length;
+  let labelChecks = 0;
+  const secondCache: RecallRankingCache = {
+    scope: firstCache.scope, now: () => clock,
+    hint: { binding: firstCache.result!.binding, ids, truncated: false, createdAt: clock },
+    async revalidateLabels(currentIds) {
+      labelChecks++;
+      assert.deepEqual(currentIds, ids);
+      env.KHEREP_LOCAL_RANKER_HOME = replacement.home;
+      return true;
+    },
+  };
+  s.deps.recallCache = secondCache;
+
+  const result = await s.search();
+  assert.equal(result.error, "semantic search did not run: the local ranker admission changed while revalidating cached labels");
+  assert.deepEqual(result.items, []);
+  assert.deepEqual([labelChecks, s.scorer.scored.length, secondCache.result], [1, scored, undefined]);
+});
+
 test("local recall refuses cached IDs when a pinned artifact changes without changing size", async (t) => {
   const s = setup({}, { env: { KHEREP_SEMANTIC_CONTEXT: "recall" } });
   t.after(s.remove);

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import childProcess, { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { syncBuiltinESMExports } from "node:module";
 import { test, type TestContext } from "node:test";
 
 import { observeRawWindowsAclClose } from "./kb-recall-cache-close.fixture.mts";
@@ -186,20 +185,16 @@ const rawArguments = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
 
 async function withFakeClose(t: TestContext, children: EventEmitter[],
   check: (probe: ReturnType<typeof observeRawWindowsAclClose>) => Promise<void>): Promise<void> {
-  const fake = t.mock.method(childProcess, "spawn", () => {
+  const probe = observeRawWindowsAclClose(t.mock, () => {
     const child = children.shift();
     assert.ok(child);
     return child as unknown as ChildProcess;
   });
-  syncBuiltinESMExports();
-  const probe = observeRawWindowsAclClose(t.mock);
   try {
     await check(probe);
     assert.equal(children.length, 0);
   } finally {
     probe.restore();
-    fake.mock.restore();
-    syncBuiltinESMExports();
   }
 }
 

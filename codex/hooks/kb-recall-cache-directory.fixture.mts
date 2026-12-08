@@ -168,7 +168,8 @@ export async function verifyWindowsCacheFixtureComparison(t: TestContext): Promi
     report: line => t.diagnostic(line),
     async check() {
       const rawClose = await close.wait();
-      t.diagnostic("Windows ACL raw-close: " + rawClose.status + ", physical=" + rawClose.category);
+      t.diagnostic("Windows ACL raw-close: " + rawClose.status + ", physical=" + rawClose.category +
+        ", parent-kill=" + close.parentKillOrder());
       if (!rawClose.observed) return undefined;
       const traceRoot = provisionPrivateWindowsCacheFixture(cleanup);
       const trace: string[] = [];

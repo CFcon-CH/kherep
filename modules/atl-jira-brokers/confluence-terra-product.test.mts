@@ -372,6 +372,28 @@ test("a cache hint with unreadable current labels takes the normal ranking path"
   assert.equal(f.providerCalls().filter(call => call === "app-inference").length, 2);
 });
 
+test("recall rejects invalid format, limit or direct cache query before reading or sending a request", async t => {
+  const f = harness(t, {});
+  const invalid = [
+    ["search", "--space", SPACE.key, "--query", "-", "--format", "unsupported"],
+    ["search", "--space", SPACE.key, "--query", "-", "--format", "recall", "--limit", "6"],
+    [...ARGS, "--format", "recall-cache-v1"],
+  ];
+  for (const args of invalid) {
+    const out: string[] = [];
+    let reads = 0, ranks = 0;
+    const result = await runCli(args, {
+      ...f.context, semanticIO: f.semanticIO,
+      log: line => out.push(line), logError: line => f.errors.push(line),
+      readRecallQuery: async () => { reads++; return Buffer.from(recallFrame()); },
+      semantic: async () => { ranks++; return assert.fail("unexpected synthetic ranking"); },
+    });
+    assert.equal(result, 2);
+    assert.deepEqual(out, ['{"status":"unavailable"}']);
+    assert.deepEqual([reads, ranks, f.calls, f.errors], [0, 0, [], []]);
+  }
+});
+
 test("versioned recall rejects malformed and duplicate-key frames before any provider call", async t => {
   const f = harness(t);
   const invalids = [
@@ -413,4 +435,35 @@ test("the broker does not stamp a recall after its cache label read was denied",
   assert.equal(result.hits[0].evidence, "evidence-confirmed");
   assert.equal(result.cache, undefined);
   assert.equal(labelChecks, 2);
+});
+
+test("a fresh ranking hint is not reused after its workspace moves", async t => {
+  const now = 2_000_000;
+  const f = harness(t, { now: () => now });
+  const workspace = path.join(f.home, "workspace");
+  fs.mkdirSync(workspace);
+  Object.assign(f.context.env, { KHEREP_WORKSPACE: workspace });
+
+  assert.equal(await f.run(CACHE_ARGS, recallFrame()), 0);
+  const first = JSON.parse(f.output.at(-1)!);
+  assert.equal(first.status, "hit");
+  assert.equal(first.hits[0].id, PAGE.id);
+  assert.match(first.cache.binding, /^[0-9a-f]{64}$/);
+  const hint = { binding: first.cache.binding, ids: [PAGE.id], truncated: first.truncated, createdAt: now };
+
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+  assert.equal(JSON.parse(f.output.at(-1)!).cache.reused, true);
+  const inferences = () => f.providerCalls().filter(call => call === "app-inference").length;
+  const before = inferences();
+  assert.equal(before, 1);
+
+  fs.renameSync(workspace, path.join(f.home, "moved-workspace"));
+  assert.equal(f.context.env.KHEREP_WORKSPACE, workspace);
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+  const after = JSON.parse(f.output.at(-1)!);
+  assert.equal(after.status, "hit");
+  assert.deepEqual(after.hits, first.hits);
+  assert.equal(Object.hasOwn(after, "cache"), false);
+  assert.equal(inferences(), before + 1);
+  assert.equal(f.twgArgs.length, 0);
 });
