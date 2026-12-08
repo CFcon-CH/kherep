@@ -10,7 +10,7 @@ import { isResolveRequest, SELECTED_BINDING_CAPABILITY } from "../protocol-messa
 import type { MessageReferenceResolver } from "./message-reference.mts";
 import { identitySnapshotOf } from "./session-identity.mts";
 import {
-  isCommandBody, makeEnvelope, MAX_FRAME_BYTES, parseEnvelope, PONG_FRAME, type ChallengeBody, type Envelope, type MessageType,
+  isCommandBody, isIdentityPublicationWatermark, makeEnvelope, MAX_FRAME_BYTES, parseEnvelope, PONG_FRAME, type ChallengeBody, type Envelope, type MessageType,
   type NodeFacts, type Phase1Command, type RuntimeInfo, type SessionCommand, type SessionInfo,
 } from "../protocol.mts";
 import {
@@ -71,6 +71,7 @@ export interface ClientOptions {
   // discovery cannot postpone connectedAt. Transport-free clients keep the
   // original synchronous auth snapshot by default.
   deferInitialSessions?: boolean;
+  publicationCurrent?: () => boolean;
   // Stores an accepted message in the node inbox; throws when it cannot.
   storeMessage: (body: MessageDeliverBody) => void;
   // The last local session listing (sessions.json), so a policy rule for a
@@ -136,6 +137,24 @@ export class NodeClient {
   private snapshotLimitLog: string | null = null;
   authenticated = false;
   private now(): number { return this.options.now?.() ?? Date.now(); }
+  private publicationRegistration?: { requestId: string; expiresAt: number; watermark?: number | null; reported?: true };
+
+  get identityPublicationWatermark(): number | null | undefined { return this.publicationRegistration?.watermark; }
+
+  canPublishSessions(): boolean {
+    if (!this.authenticated || this.options.publicationCurrent?.() === false) return false;
+    const publication = this.publicationRegistration;
+    if (!publication || publication.watermark !== undefined) return true;
+    if (publication.expiresAt <= this.now() && !publication.reported) {
+      publication.reported = true;
+      this.options.log?.("kherep-node: identity-watermark-unavailable");
+    }
+    return false;
+  }
+
+  private canPublishAssociatedSessions(): boolean {
+    return this.canPublishSessions() && (!this.publicationRegistration || this.lastSnapshot !== null);
+  }
   private assignmentGeneration = 0;
   private snapshotGeneration = 0;
   private readonly activityAdmissions = new Map<string, { stamp: CodexActivityStamp; wire: CodexActivityRegistration; generation: number; snapshotGeneration: number; confirmed: boolean }>();
@@ -187,6 +206,7 @@ export class NodeClient {
   }
 
   connectionClosed(): void {
+    this.publicationRegistration = undefined;
     this.slotGeneration++;this.slotAddresses.clear();this.slotSelections.clear();
     this.assignmentGeneration++;this.leadAdmissions.clear();this.clearCodexActivity();
     this.options.selectedReferences?.clear();
@@ -247,7 +267,29 @@ export class NodeClient {
           this.callback(envelope.body.requestId, () => this.options.taskControlQueryResult?.(envelope.body as TaskControlQueryResultBody));
           return [];
         }
-        if ((envelope.body as { name?: unknown }).name !== "auth.ok") return [];
+        const publicationEvent = envelope.body as { name?: unknown; nodeId?: unknown; identityPublication?: unknown; requestId?: unknown };
+        if (publicationEvent.name === "identity.publication.watermark") {
+          const pending = this.publicationRegistration;
+          if (!live || !this.authenticated || !pending || pending.watermark !== undefined
+            || pending.requestId !== publicationEvent.requestId || pending.expiresAt <= this.now()) return [];
+          if (isIdentityPublicationWatermark(envelope.body)) {
+            pending.watermark = envelope.body.generation;
+            return this.options.deferInitialSessions ? [] : this.sessionsSnapshot();
+          }
+          else if (!pending.reported) {
+            pending.reported = true;
+            this.options.log?.("kherep-node: identity-watermark-invalid");
+          }
+          return [];
+        }
+        if (!live || publicationEvent.name !== "auth.ok") return [];
+        if (publicationEvent.identityPublication !== undefined
+          && (publicationEvent.identityPublication !== 1 || publicationEvent.nodeId !== this.options.nodeId)) {
+          this.options.log?.("kherep-node: identity-watermark-unavailable");
+          return [];
+        }
+        this.publicationRegistration = publicationEvent.identityPublication === 1
+          ? { requestId: crypto.randomUUID(), expiresAt: this.now() + 30_000 } : undefined;
         this.assignmentGeneration++;this.leadAdmissions.clear();this.clearCodexActivity();
         this.options.codexActivity?.connect(this.now());
         this.options.selectedReferences?.clear();
@@ -431,10 +473,10 @@ export class NodeClient {
     const generation = this.slotGeneration;
     const run = async (): Promise<void> => {
       try {
-        if (!this.authenticated || generation !== this.slotGeneration || selection.expiresAt <= this.now()
+        if (!this.canPublishAssociatedSessions() || generation !== this.slotGeneration || selection.expiresAt <= this.now()
           || !this.options.recordClaudeHook?.(selection)) return;
         const sessions = await this.options.sessions();
-        if (!this.authenticated || generation !== this.slotGeneration || selection.expiresAt <= this.now()) return;
+        if (!this.canPublishAssociatedSessions() || generation !== this.slotGeneration || selection.expiresAt <= this.now()) return;
         const identitySnapshot = identitySnapshotOf(sessions);
         if (!identitySnapshot || unlistedRuntimes(sessions).includes("*") || !sessions.some(s => s.sessionId === selection.sessionId && s.runtime === "claude-code"
           && ["running", "idle-loaded", "reachable-probable"].includes(s.state))) return;
@@ -460,7 +502,7 @@ export class NodeClient {
   }
 
   async sessionsSnapshot(): Promise<string[]> {
-    if (!this.authenticated) return [];
+    if (!this.canPublishSessions()) return [];
     let sessions: SessionInfo[];
     try {
       sessions = await this.options.sessions();
@@ -472,9 +514,10 @@ export class NodeClient {
   }
 
   sessionFrames(sessions: SessionInfo[]): string[] {
-    if (!this.authenticated) return [];
+    if (!this.canPublishSessions()) return [];
     this.snapshotGeneration++;
     const identitySnapshot = identitySnapshotOf(sessions);
+    if (this.publicationRegistration && (!identitySnapshot || identitySnapshot.generation <= (this.publicationRegistration.watermark ?? 0))) return [];
     const extras = identitySnapshot ? { identitySnapshot } : {};
     const rows = this.rowsWithinFrame(sessions, extras);
     if (!rows) {
@@ -639,7 +682,7 @@ export class NodeClient {
   private async prepareCodexActivity(stamp: CodexActivityStamp, signal: AbortSignal, owned: () => boolean,
     beforePublish?: () => Promise<boolean>, send?: (frame: string) => boolean): Promise<string[]> {
     const generation = this.assignmentGeneration, snapshotGeneration = this.snapshotGeneration;
-    const live = () => owned() && !signal.aborted && this.authenticated && generation === this.assignmentGeneration
+    const live = () => owned() && !signal.aborted && this.canPublishAssociatedSessions() && generation === this.assignmentGeneration
       && mcpRuntimeEnabled(this.policy, "codex");
     const valid = () => live() && snapshotGeneration === this.snapshotGeneration && this.now() >= stamp.observedAt
       && this.now() < stamp.observedAt + CODEX_ACTIVITY_INGRESS_MS;
@@ -869,6 +912,8 @@ export class NodeClient {
     const ready = this.readyRuntimes();
     this.advertisedReady = JSON.stringify(ready);
     return this.frame("register", {
+      ...(this.publicationRegistration && this.publicationRegistration.watermark === undefined
+        ? { identityPublication: { version: 1, requestId: this.publicationRegistration.requestId } } : {}),
       facts: this.options.facts(), runtimes: this.lastRuntimes, capabilities: [...advertisedCapabilities(this.policy, ready),
         ...(this.storageReady && this.options.selectedReferences ? [SELECTED_BINDING_CAPABILITY] : [])],
     });

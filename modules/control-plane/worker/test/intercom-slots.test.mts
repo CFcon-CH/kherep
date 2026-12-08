@@ -577,7 +577,11 @@ async function slotNode(paths: NodePaths, ids: string[]) {
   const send = (frame: string) => { ws.send(client.stamp(frame)); return true; };
   ws.addEventListener("message", event => { chain = chain.then(async () => { for (const frame of await client.onFrame(event.data as string)) send(frame); }); });
   ws.accept();
-  await vi.waitFor(async () => { expect(client.authenticated).toBe(true); expect((await registry().getNode(nodeId))?.runtimes).toEqual([{ name: "claude", kind: "cli" }]); }, { timeout: 5_000 });
+  await vi.waitFor(async () => {
+    expect(client.authenticated).toBe(true);
+    expect((await registry().getNode(nodeId))?.runtimes).toEqual([{ name: "claude", kind: "cli" }]);
+    expect((await registry().listSessions()).some(row => row.nodeId === nodeId)).toBe(true);
+  }, { timeout: 5_000 });
   const inflight = new Map<string, number>();
   const exchange = async () => { chain = chain.then(() => { pollExchange(client, paths, inflight, send); }); await chain; };
   const select = async (sessionId: string) => {

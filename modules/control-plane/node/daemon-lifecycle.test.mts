@@ -147,12 +147,13 @@ test("a completed command does not send or consume a wire sequence while the soc
 
 test("an initial listing that completes while its socket closes is discarded", async t => {
   const h = intakeHarness(t);
+  const seed = fs.readFileSync(h.paths.sessions, "utf8");
   const socket = await initialListing(h);
   socket.beginClosing();
   h.release(sessions(h, "retired-listing"));
   await flush();
   assert.deepEqual(snapshots(socket), []);
-  assert.ok(!fs.existsSync(h.paths.sessions), "the retired listing did not create sessions.json");
+  assert.equal(fs.readFileSync(h.paths.sessions, "utf8"), seed, "the retired listing did not change the established projection");
 
   const replacement = await h.reconnect();
   replacement.message(AUTH_OK);
@@ -161,5 +162,5 @@ test("an initial listing that completes while its socket closes is discarded", a
   h.release(sessions(h, "replacement-listing"));
   await flush();
   assert.deepEqual(snapshots(replacement), [["replacement-listing"]]);
-  assert.ok(fs.existsSync(h.paths.sessions), "the replacement recorded its snapshot");
+  assert.notEqual(fs.readFileSync(h.paths.sessions, "utf8"), seed, "the replacement recorded its snapshot");
 });

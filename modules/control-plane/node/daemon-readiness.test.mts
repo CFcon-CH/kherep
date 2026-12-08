@@ -1,3 +1,4 @@
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -101,6 +102,7 @@ test("authentication records connected state while drained discovery waits, then
   fs.mkdirSync(paths.dir, { recursive: true });
   const identity = generateIdentity();
   writePrivateKey(paths.privateKey, identity);
+  seedLegacyPublication(paths);
   fs.writeFileSync(paths.policy, JSON.stringify({ version: 1, allowedCommands: ["runtime.list"],
     sessions: { enabled: true, workspaceRoots: [root], runtimes: ["claude"] } }));
   const config: NodeConfig = { version: 1, controlUrl: "https://control.example.invalid",
@@ -188,6 +190,7 @@ test("a failed periodic discovery preserves the snapshot until the next successf
   fs.mkdirSync(paths.dir, { recursive: true });
   const identity = generateIdentity();
   writePrivateKey(paths.privateKey, identity);
+  seedLegacyPublication(paths);
   fs.writeFileSync(paths.policy, JSON.stringify({ version: 1, allowedCommands: ["runtime.list"],
     sessions: { enabled: true, workspaceRoots: [root], runtimes: ["claude"] } }));
   const config: NodeConfig = { version: 1, controlUrl: "https://control.example.invalid",

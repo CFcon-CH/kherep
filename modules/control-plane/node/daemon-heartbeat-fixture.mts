@@ -11,6 +11,7 @@ import { FakeClock, flush } from "./connection-test-fixture.mts";
 import { generateIdentity, writePrivateKey } from "./identity.mts";
 import { NodeClient } from "./client.mts";
 import { DIRECTORY_INTERVAL_MS } from "./exchange.mts";
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 
 export async function heartbeatFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-heartbeat-")), clock = new FakeClock();
@@ -68,6 +69,7 @@ export async function heartbeatFixture() {
   globalThis.clearInterval = ((timer: { ms: number }) => { intervals.delete(timer.ms); }) as unknown as typeof clearInterval;
   Math.random = () => 0;
   const identity = generateIdentity(); fs.mkdirSync(paths.dir, { recursive: true }); writePrivateKey(paths.privateKey, identity);
+  seedLegacyPublication(paths);
   fs.writeFileSync(paths.policy, JSON.stringify({ version: 1, allowedCommands: [] }));
   const config: NodeConfig = { version: 1, controlUrl: "https://control.example.invalid", nodeId: "00000000-0000-4000-8000-0000000000aa",
     name: "synthetic", publicKey: identity.publicKey, privateKeyFile: paths.privateKey, policyFile: paths.policy, enrolledAt: new Date(0).toISOString() };

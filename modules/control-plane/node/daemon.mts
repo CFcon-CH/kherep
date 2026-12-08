@@ -44,7 +44,8 @@ import { retainServiceAdmission, waitForServiceAdmission } from "./service-drain
 import { reportSlowSync } from "./sync-timing.mts";
 import { continueTask, startTask, stopTask, type RunnerDeps } from "./session-runner.mts";
 import { listSessions } from "./sessions.mts";
-import { recordAndPublishSessions } from "./periodic-session-publication.mts";
+import { recordAndPublishSessions, sessionPublicationWatermark } from "./periodic-session-publication.mts";
+import { claimIdentityPublisher } from "./identity-publication-writer.mts";
 import { recordRequestResult } from "./task-exchange.mts";
 import { watchTasks } from "./task-watch.mts";
 import { handleTaskControlExecute } from "./task-control-exchange.mts";
@@ -107,6 +108,7 @@ export function startDaemon(config: NodeConfig, paths: NodePaths, log: (line: st
   // ready verdicts and a Claude probe its stop interrupted (daemon-state.mts).
   let state: DaemonState = { pid: process.pid, startedAt: new Date().toISOString(), source: captureRuntimeSourceIdentity(),
     ...(service ? { service } : {}), ...carriedOver(previousDaemonState(paths), noticeInterruptedProbe(paths, log), Date.now()) };
+  const publisher = claimIdentityPublisher(paths);
   recordDaemonState(paths, state, log);
   // Issue #225: locks of wake listeners whose process is gone, now and hourly.
   const stopSweep = scheduleListenerSweep(paths, log);
@@ -163,7 +165,8 @@ export function startDaemon(config: NodeConfig, paths: NodePaths, log: (line: st
   const sessions = recordingSessions(paths, (signal) => {
     backgroundDiscovery?.controller.abort();
     return source(signal);
-  }, log, undefined, undefined, () => inbox.records(), livenessAuthority, undefined, codexActivity);
+  }, log, undefined, undefined, () => inbox.records(), livenessAuthority, undefined, codexActivity,
+    () => sessionPublicationWatermark(client), publisher);
   // Issue #197: one readiness probe per enabled runtime at the start, then only
   // when a run needs a runtime whose verdict aged out (runtime-readiness.mts).
   // Issue #420: none at the start for a runtime with a carried-over verdict.
@@ -199,6 +202,7 @@ export function startDaemon(config: NodeConfig, paths: NodePaths, log: (line: st
     nodeId: config.nodeId, identity, policy, handlers: commandHandlers(config, Date.now(), sessions, live, runtimeDiscovery),
     facts: detectFacts, runtimes: runtimeDiscovery, readyRuntimes: () => readiness.ready(),
     sessions, codexActivity, deferInitialSessions: true,
+    publicationCurrent: () => { try { publisher.assertCurrent(); return true; } catch { return false; } },
     refreshCodexActivityPolicy: () => refreshCodexActivityPolicy(),
     beforeCodexActivityDiscovery: () => backgroundDiscovery?.controller.abort(),
     runCodexActivityBatch: run => {
@@ -369,7 +373,7 @@ export function startDaemon(config: NodeConfig, paths: NodePaths, log: (line: st
         }).then((listed) => {
           chain = chain.then(enqueued(timed, "chain", "snapshot", async () => {
             if (!generation.current() || ws.readyState !== WebSocket.OPEN) return;
-            if (listed && !controller.signal.aborted) await recordAndPublishSessions(client, paths, listed, send, log, controller.signal, () => inbox.records(), livenessAuthority, discovery);
+            if (listed && !controller.signal.aborted) await recordAndPublishSessions(client, paths, listed, send, log, controller.signal, () => inbox.records(), livenessAuthority, discovery, publisher);
             if (!generation.current()) return;
             // Issue #889: no closed-session fallback runs here any more, whatever
             // messaging.resumeClosed says; a message for a closed target waits on the
@@ -437,6 +441,7 @@ export function startDaemon(config: NodeConfig, paths: NodePaths, log: (line: st
         if (!generation.current()) return;
         publishRegistration(refreshed);
         const wasAuthed = client.authenticated;
+        const wasPublicationReady = client.canPublishSessions();
         // Issue #408 (design r3 section 3.3): live is decided when the lane reaches the frame.
         const frames = await client.onFrame(data, generation.current() && ws.readyState === WebSocket.OPEN, arrival);
         if (!generation.current()) return;
@@ -451,25 +456,25 @@ export function startDaemon(config: NodeConfig, paths: NodePaths, log: (line: st
           const sinceStart = ((Date.now() - Date.parse(state.startedAt)) / 1000).toFixed(1);
           log(`kherep-node: connected as ${config.nodeId} (${sinceStart} s after start, process up ${process.uptime().toFixed(1)} s)`);
           maintain();
-          // Session discovery may be service-drained. Start it after the
-          // authenticated health record, then serialize publication back onto
-          // the frame lane without fabricating an empty snapshot.
-          if (sent && !backgroundDiscovery) {
-            const controller = new AbortController();
-            backgroundDiscovery = { controller, socket: ws };
-            const discovery=beginSessionDiscovery(paths);
-            void source(controller.signal).then((listed) => {
-              chain = chain.then(enqueued(timed, "chain", "snapshot", async () => {
-                if (!generation.current() || ws.readyState !== WebSocket.OPEN || controller.signal.aborted) return;
-                await recordAndPublishSessions(client, paths, listed, send, log, controller.signal, () => inbox.records(), livenessAuthority, discovery);
-              }));
-              return chain;
-            }).catch((error: unknown) => {
-              if (!controller.signal.aborted) log(`kherep-node: initial session snapshot failed: ${String(error)}`);
-            }).finally(() => {
-              if (backgroundDiscovery?.controller === controller) backgroundDiscovery = null;
-            });
-          }
+        }
+        // Session discovery may be service-drained. Start it after the
+        // authenticated health record, then serialize publication back onto
+        // the frame lane without fabricating an empty snapshot.
+        if (sent && !wasPublicationReady && client.canPublishSessions() && !backgroundDiscovery) {
+          const controller = new AbortController();
+          backgroundDiscovery = { controller, socket: ws };
+          const discovery=beginSessionDiscovery(paths);
+          void source(controller.signal).then((listed) => {
+            chain = chain.then(enqueued(timed, "chain", "snapshot", async () => {
+              if (!generation.current() || ws.readyState !== WebSocket.OPEN || controller.signal.aborted) return;
+              await recordAndPublishSessions(client, paths, listed, send, log, controller.signal, () => inbox.records(), livenessAuthority, discovery, publisher);
+            }));
+            return chain;
+          }).catch((error: unknown) => {
+            if (!controller.signal.aborted) log(`kherep-node: initial session snapshot failed: ${String(error)}`);
+          }).finally(() => {
+            if (backgroundDiscovery?.controller === controller) backgroundDiscovery = null;
+          });
         }
       }))).catch((error: unknown) => log(`kherep-node: frame handling failed: ${String(error)}`));
     };
@@ -488,6 +493,7 @@ export function startDaemon(config: NodeConfig, paths: NodePaths, log: (line: st
       stopSweep();
       const closing = socket;
       connections.stop();
+      try { publisher.release(); } catch { log("kherep-node: identity-publication-writer-unavailable"); }
       if (closing && closing.readyState <= WebSocket.OPEN) {
         try { closing.close(1000, "node stopping"); } catch { /* retirement already finished */ }
       }

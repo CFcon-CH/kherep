@@ -1,3 +1,4 @@
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -38,6 +39,7 @@ async function fixture(t: test.TestContext) {
   const paths = nodePaths(root), identity = generateIdentity();
   fs.mkdirSync(paths.dir, { recursive: true });
   writePrivateKey(paths.privateKey, identity);
+  seedLegacyPublication(paths);
   const work = path.join(root, "synthetic-work");
   fs.mkdirSync(work);
   const writePolicy = (resumeClosed: boolean): void => {

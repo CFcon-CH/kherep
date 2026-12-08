@@ -14,6 +14,7 @@ import { recordCodexSession } from "./codex-sessions.mts";
 import { writeTask } from "./task-records.mts";
 import { getMessage, getReceipt, markDelivered, storeMessage } from "./inbox.mts";
 import { EXCHANGE_INTERVAL_MS, writeOutbox } from "./exchange.mts";
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 
 const root = fs.mkdtempSync(path.join(import.meta.dirname, ".intake-window-"));
 const scenario = process.argv[2] ?? "progress";
@@ -105,6 +106,7 @@ globalThis.setInterval = ((cb: () => void, ms: number) => {
 globalThis.clearInterval = (() => {}) as typeof clearInterval;
 fs.mkdirSync(paths.dir, { recursive: true });
 writePrivateKey(paths.privateKey, identity);
+seedLegacyPublication(paths);
 const policy = { version: 1, allowedCommands: ["node.status"], remoteMcp: { enabled: true },
   messaging: { accept: [{ from: ["*"], session: "*" }] }, wake: { enabled: true, sessions: [SID, TASK_SID] } };
 fs.writeFileSync(paths.policy, JSON.stringify(policy));
