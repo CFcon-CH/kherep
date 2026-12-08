@@ -82,8 +82,11 @@ function syntheticRunner(root: string, modules: Record<string, Record<string, st
 test("the default binding reader applies source and environment guards before native startup readback", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-runner-binding-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const temp = path.join(root, "AppData", "Local", "Temp");
+  const tempParts = ["AppData", "Local", "Temp"];
+  const temp = path.join(root, ...tempParts);
   fs.mkdirSync(temp, { recursive: true });
+  const windowsProfile = process.platform === "win32" ? root : "C:\\synthetic runner profile";
+  const windowsTemp = path.win32.join(windowsProfile, ...tempParts);
   const binding = pathToFileURL(path.join(import.meta.dirname, "service-runner-binding.mts")).href;
   const forbiddenSpawn = 'export function spawnSync(){ throw new Error("unexpected native spawn"); }';
   for (const mode of ["unverified", "execution environment", "win32", "darwin"] as const) {
@@ -93,12 +96,14 @@ test("the default binding reader applies source and environment guards before na
       "service-runner-binding.mts": {
         "./daemon-source.mts": "export const captureRuntimeSourceIdentity = () => (" + JSON.stringify(source) + ");",
         "./service-platform.mts": "export const supportedServicePlatform = () => " + JSON.stringify(platform) + ";",
-        "node:os": "export default { userInfo: () => (" + JSON.stringify({ homedir: root, uid: 1000, gid: 1000 }) + ") };",
+        "node:os": "export default { userInfo: () => (" + JSON.stringify({
+          homedir: platform === "win32" ? windowsProfile : root, uid: 1000, gid: 1000,
+        }) + ") };",
         "node:child_process": `
           export function spawnSync(executable, args, options) {
             if (!executable.endsWith("powershell.exe") || !options.env.KHEREP_SERVICE_PAYLOAD) throw new Error("unexpected Windows readback call");
-            if (options.env.TEMP !== ${JSON.stringify(temp)} ||
-                options.env.TMP !== ${JSON.stringify(temp)}) throw new Error("wrong fixture Temp");
+            if (options.env.TEMP !== ${JSON.stringify(windowsTemp)} ||
+                options.env.TMP !== ${JSON.stringify(windowsTemp)}) throw new Error("wrong fixture Temp");
             globalThis.nativeCalls.push("task-read");
             return { status: 0, signal: null, stdout: '{"missing":true}', stderr: "" };
           }
@@ -116,6 +121,16 @@ test("the default binding reader applies source and environment guards before na
       "service-platform-mac-native.mts": { "node:child_process": forbiddenSpawn },
       "service-windows-invoke.mts": { "node:child_process": forbiddenSpawn },
     };
+    if (platform === "win32" && process.platform !== "win32") {
+      // Bridge the simulated Win32 path to the real directory owned by this fixture.
+      Object.assign(modules["service-runner-binding.mts"], { "node:fs": `
+        import { lstatSync as statFixture } from "node:fs";
+        export function lstatSync(file) {
+          if (file !== ${JSON.stringify(windowsTemp)}) throw new Error("unexpected fixture Temp path");
+          return statFixture(${JSON.stringify(temp)});
+        }
+      ` });
+    }
     const script = `
       import assert from "node:assert/strict";
       import { resolveServiceRunnerBinding } from ${JSON.stringify(binding)};

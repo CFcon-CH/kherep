@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { nodePaths, type NodeConfig } from "./config.mts";
 import { generateIdentity } from "./identity.mts";
+import { pinIdentityStateRoot } from "./identity-state-path.mts";
 import { DEFAULT_POLICY } from "./policy.mts";
 import { labelsFile, prepareEnrollmentLabels, readBindingView } from "./session-labels.mts";
 
@@ -35,7 +36,7 @@ test("enrollment label preparation leaves a pre-existing projection witness unch
 
 test("enrollment label readback refuses when the scoped policy changes after publication", t => {
   const { paths, config } = fixture(t);
-  const labels = labelsFile(paths);
+  const labels = pinIdentityStateRoot(paths.dir).file("labels", labelsFile(paths)).current();
   const updated = JSON.stringify(DEFAULT_POLICY, null, 2);
   const read = fs.readFileSync;
   let changed = false;
