@@ -9,6 +9,7 @@ import { DEFAULT_POLICY } from "./policy.mts";
 import { prepareEnrollmentLabels } from "./session-labels.mts";
 import { acquireServiceLock } from "./service-records.mts";
 import { withIdentityPublicationWriter } from "./identity-publication-writer.mts";
+import { pinIdentityStateRoot } from "./identity-state-path.mts";
 
 export interface OnboardOptions {
   controlUrl: string;
@@ -37,10 +38,12 @@ export async function onboard(options: OnboardOptions): Promise<NodeConfig> {
   if (!/^[\w.-]{1,64}$/.test(name)) throw new Error("node name may use letters, digits, '.', '_' and '-' (max 64)");
 
   ensureDir(paths.dir);
+  const root = pinIdentityStateRoot(paths.dir);
+  const key = root.file("enrollmentKey", paths.privateKey);
   const identity = generateIdentity();
   // Reserve this exact key before the server can redeem the one-time code.
   // An exclusive prepared file prevents a competing enrollment from replacing it.
-  try { writeDurableNewFile(paths.privateKey, identity.privateKey.export({ type: "pkcs8", format: "pem" })); }
+  try { writeDurableNewFile(key, identity.privateKey.export({ type: "pkcs8", format: "pem" })); }
   catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === "EEXIST") throw new Error("identity-enrollment-key-present", { cause });
     throw cause;
@@ -64,7 +67,7 @@ export async function onboard(options: OnboardOptions): Promise<NodeConfig> {
   } catch (error) {
     // A lost or ambiguous reply can follow a successful redemption. Preserve its key.
     if (!definitiveRefusal) throw new Error("identity-enrollment-unconfirmed", { cause: error });
-    try { if (readPrivateKey(paths.privateKey).publicKey === identity.publicKey) fs.rmSync(paths.privateKey); }
+    try { if (readPrivateKey(key.current()).publicKey === identity.publicKey) fs.rmSync(key.current()); }
     catch { /* preserve the definitive enrollment refusal */ }
     throw error;
   }
@@ -75,17 +78,18 @@ export async function onboard(options: OnboardOptions): Promise<NodeConfig> {
   };
   // Publish the accepted enrollment under the existing local service transaction guard.
   // No daemon can read the final config before the key and the new empty label context.
+  root.assertCurrent(paths.dir);
   const release = acquireServiceLock(paths);
   try {
     if (readConfig(paths.config)) throw new Error("already enrolled");
-    if (readPrivateKey(paths.privateKey).publicKey !== identity.publicKey)
+    if (readPrivateKey(key.current()).publicKey !== identity.publicKey)
       throw new Error("identity-local-state-invalid");
     if (!fs.existsSync(paths.policy)) fs.writeFileSync(paths.policy, JSON.stringify(DEFAULT_POLICY, null, 2) + "\n", { mode: 0o600 });
     withIdentityPublicationWriter(paths, () => {
-      prepareEnrollmentLabels(paths, config);
+      prepareEnrollmentLabels(paths, config, root);
       ensureDir(paths.outbox);
       writeConfig(paths.config, config);
-    });
+    }, root);
   } finally { release(); }
   return config;
 }

@@ -1,11 +1,11 @@
 import fs from "node:fs";
-import path from "node:path";
 import { createHash } from "node:crypto";
 import { isIdentityPublicationGeneration } from "../protocol.mts";
 import type { NodePaths } from "./config.mts";
+import { pinIdentityStateRoot, type IdentityStateFile, type IdentityStateRoot } from "./identity-state-path.mts";
 import { writeDurableFile } from "./inbox.mts";
 import { readLabelState } from "./session-labels.mts";
-import { livenessFile, readLivenessSnapshot } from "./session-lifecycle.mts";
+import { readLivenessSnapshot } from "./session-lifecycle.mts";
 
 const MAX_STATE_BYTES = 512 * 1024;
 export const IDENTITY_PUBLICATION_ERRORS = [
@@ -21,11 +21,11 @@ export class IdentityPublicationWait extends Error {
   }
 }
 
-function presentBytes(file: string): Buffer | null {
+function presentBytes(file: IdentityStateFile): Buffer | null {
   try {
-    const stat = fs.lstatSync(file);
+    const stat = fs.lstatSync(file.current());
     if (!stat.isFile() || stat.size > MAX_STATE_BYTES) throw new Error("identity-local-state-invalid");
-    return fs.readFileSync(file);
+    return fs.readFileSync(file.current());
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new Error("identity-local-state-invalid", { cause: error });
@@ -51,9 +51,9 @@ function projectionGeneration(bytes: Buffer | null): number {
   } catch (cause) { throw new Error("identity-local-state-invalid", { cause }); }
 }
 
-function archiveBlank(file: string, bytes: Buffer): void {
+function archiveBlank(root: IdentityStateRoot, role: "ledger" | "projection", file: IdentityStateFile, bytes: Buffer): void {
   const digest = createHash("sha256").update(bytes).digest("hex");
-  const archive = path.join(path.dirname(file), ".identity-recovery-" + path.basename(file) + "-" + digest + ".bak");
+  const archive = root.archive(role, digest);
   const previous = presentBytes(archive);
   if (previous === null) writeDurableFile(archive, bytes);
   if (!presentBytes(archive)?.equals(bytes) || !presentBytes(file)?.equals(bytes)) throw new Error("identity-local-state-invalid");
@@ -67,10 +67,13 @@ export interface IdentityPublicationState {
   recoveryWatermark?: "empty" | "present";
 }
 
-export function prepareIdentityPublication(paths: NodePaths, watermark: number | null | undefined, fresh: boolean): IdentityPublicationState {
+export function prepareIdentityPublication(paths: NodePaths, watermark: number | null | undefined, fresh: boolean,
+  root = pinIdentityStateRoot(paths.dir)): IdentityPublicationState {
   if (watermark !== undefined && !isIdentityPublicationGeneration(watermark)) throw new Error("identity-watermark-invalid");
-  const ledgerFile = livenessFile(paths);
-  const bytes = presentBytes(ledgerFile), projection = presentBytes(paths.sessions);
+  root.assertCurrent(paths.dir);
+  const ledgerFile = root.file("ledger"), projectionFile = root.file("projection", paths.sessions);
+  root.file("labels").current();
+  const bytes = presentBytes(ledgerFile), projection = presentBytes(projectionFile);
   const ledger = readLivenessSnapshot(paths), labels = readLabelState(paths);
   const blankLedger = bytes && blankIdentityState(bytes) ? bytes : undefined;
   const blankProjection = projection && blankIdentityState(projection) ? projection : undefined;
@@ -90,8 +93,8 @@ export function prepareIdentityPublication(paths: NodePaths, watermark: number |
   const floor = Math.max(watermark ?? 0, local);
   if (!Number.isSafeInteger(floor + 1)) throw new Error("identity-generation-exhausted");
   if (watermark !== undefined && (missing || floor > (ledger?.generation ?? 0)) && !fresh) throw new IdentityPublicationWait("identity-recovery-awaiting-observation");
-  if (blankLedger) archiveBlank(ledgerFile, blankLedger);
-  if (blankProjection) archiveBlank(paths.sessions, blankProjection);
+  if (blankLedger) archiveBlank(root, "ledger", ledgerFile, blankLedger);
+  if (blankProjection) archiveBlank(root, "projection", projectionFile, blankProjection);
   const recoveryWatermark = missing && !freshEnrollment && watermark !== undefined ? watermark === null ? "empty" : "present" : undefined;
   return { generation: floor + 1, blankLedger, blankProjection, historyUnavailable: !labels, recoveryWatermark };
 }

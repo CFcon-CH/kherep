@@ -72,3 +72,61 @@ test("read-only inspection never debits, locks or creates evidence", async t => 
   assert.equal(inspectTurnBudget(paths, "owner", NOW).ledgerStatus, "unreadable");
   assert.equal(inspectTurnBudget(paths, "unsafe.id", NOW).ledgerStatus, "unsupported-identity");
 });
+
+test("a budget lock released between exclusive open and stat retries and books one turn", async t => {
+  const { takeTurn } = await import(api);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "budget-lock-release-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = nodePaths(root);
+  const dir = path.join(paths.dir, "listeners");
+  const ledger = path.join(dir, "owner.turns.json");
+  const lock = ledger + ".lock";
+  const otherLock = path.join(dir, "other.turns.json.lock");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(lock, "previous holder", { flag: "wx" });
+  fs.writeFileSync(otherLock, "other holder", { flag: "wx" });
+
+  const observed: string[] = [];
+  const open = fs.openSync;
+  const stat = fs.statSync;
+  const rm = fs.rmSync;
+  let released = false;
+
+  t.mock.method(fs, "openSync", (file: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode | null) => {
+    if (file !== lock || flags !== "wx") return open(file, flags, mode);
+    try {
+      const fd = open(file, flags, mode);
+      observed.push("open:acquired");
+      return fd;
+    } catch (error) {
+      observed.push("open:" + (error as NodeJS.ErrnoException).code);
+      throw error;
+    }
+  });
+
+  t.mock.method(fs, "statSync", ((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+    if (file !== lock || released) return stat(file, options);
+    released = true;
+    fs.unlinkSync(lock);
+    try {
+      return stat(file, options);
+    } catch (error) {
+      observed.push("stat:" + (error as NodeJS.ErrnoException).code);
+      throw error;
+    }
+  }) as typeof fs.statSync);
+
+  t.mock.method(fs, "rmSync", (file: fs.PathLike, options?: fs.RmOptions) => {
+    if (file === lock) {
+      assert.equal(fs.readFileSync(lock, "utf8"), String(process.pid));
+      observed.push("remove:owned");
+    }
+    return rm(file, options);
+  });
+
+  assert.equal(takeTurn(paths, "owner", NOW), "ok");
+  assert.deepEqual(observed, ["open:EEXIST", "stat:ENOENT", "open:acquired", "remove:owned"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(ledger, "utf8")), { turns: [NOW] });
+  assert.equal(fs.existsSync(lock), false);
+  assert.equal(fs.readFileSync(otherLock, "utf8"), "other holder");
+});
