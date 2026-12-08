@@ -11,6 +11,7 @@ import { MAX_DIRECTORY_NODES, MESSAGING_CAPABILITY, type MessageDeliverBody } fr
 import { NodeClient, type ClientOptions } from "../../node/client.mts";
 import { generateIdentity } from "../../node/identity.mts";
 import { DEFAULT_POLICY } from "../../node/policy.mts";
+import { attachIdentitySnapshot } from "../../node/session-identity.mts";
 import { directoryBody } from "../src/directory.mts";
 import { routeEffects } from "../src/message-routing.mts";
 import { enroll, FACTS, newKey, registry, session, workerFetch } from "./helpers.mts";
@@ -22,16 +23,27 @@ function settle(ms = 100): Promise<void> {
 async function connectClient(options: Partial<ClientOptions> = {}) {
   const identity = generateIdentity();
   const nodeId = await enroll({ publicKey: identity.publicKey, privateKey: undefined as unknown as CryptoKey });
-  const client = new NodeClient({
+  let generation = 0;
+  const client: NodeClient = new NodeClient({
     nodeId, identity, policy: DEFAULT_POLICY,
     handlers: {
       "node.status": async () => ({ nodeId }),
       "runtime.list": async () => [{ name: "ollama", kind: "local-endpoint", endpoint: "http://127.0.0.1:11434" }],
       "session.list": async () => [{ sessionId: "s1", runtime: "claude", state: "running" }],
     },
-    facts: () => FACTS, runtimes: async () => [{ name: "codex", kind: "cli" }], sessions: async () => [],
+    facts: () => FACTS, runtimes: async () => [{ name: "codex", kind: "cli" }],
     storeMessage: () => { throw new Error("not enabled"); },
     ...options,
+    sessions: async () => {
+      const rows = await options.sessions?.() ?? [];
+      const watermark = client.identityPublicationWatermark;
+      // Mirror the daemon's recording boundary only on the negotiated publication path.
+      if (watermark !== undefined) {
+        generation = Math.max(generation, watermark ?? 0) + 1;
+        attachIdentitySnapshot(rows, generation);
+      }
+      return rows;
+    },
   });
   const response = await workerFetch(`/node/connect?nodeId=${nodeId}`, { headers: { upgrade: "websocket" } });
   const ws = response.webSocket!;
@@ -52,15 +64,17 @@ async function connectClient(options: Partial<ClientOptions> = {}) {
 
 describe("node client against the Worker", () => {
   it("authenticates, registers and answers a dispatched command", async () => {
-    const { nodeId, ws } = await connectClient();
+    const listed: SessionInfo = { sessionId: "s1", runtime: "claude", state: "running" };
+    const { nodeId, ws } = await connectClient({ sessions: async () => [listed] });
     expect((await registry().getNode(nodeId))).toMatchObject({ status: "online", runtimes: [{ name: "codex", kind: "cli" }] });
 
     await session(nodeId).enqueue("session.list");
     await session(nodeId).enqueue("runtime.list");
     await settle();
     // RPC typing maps the `unknown` result field to never; the value is plain JSON.
-    const commands = await session(nodeId).recentCommands(5) as unknown as { state: string }[];
+    const commands = await session(nodeId).recentCommands(5) as unknown as { command: string; state: string; result: unknown }[];
     expect(commands.map((c) => c.state)).toEqual(["done", "done"]);
+    expect(commands.find(command => command.command === "session.list")?.result).toEqual([listed]);
     expect(await registry().listSessions()).toEqual(
       expect.arrayContaining([expect.objectContaining({ nodeId, sessionId: "s1", runtime: "claude" })]));
     expect((await registry().getNode(nodeId))?.runtimes).toEqual(
