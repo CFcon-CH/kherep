@@ -117,7 +117,26 @@ export interface SessionInfo {
   title?: string; canonicalIdentity?: CanonicalIdentityV1;
 }
 export interface NodeFacts { hostname: string; os: string; arch: string; cpus: number; memoryBytes: number }
-export interface RegisterBody { facts: NodeFacts; runtimes: RuntimeInfo[]; capabilities: string[] }
+export interface IdentityWatermarkRequest { version: 1; requestId: string }
+export interface IdentityPublicationWatermark extends IdentityWatermarkRequest {
+  name: "identity.publication.watermark"; generation: number | null;
+}
+export interface RegisterBody {
+  facts: NodeFacts; runtimes: RuntimeInfo[]; capabilities: string[]; identityPublication?: IdentityWatermarkRequest;
+}
+
+export function isIdentityPublicationGeneration(value: unknown): value is number | null {
+  return value === null || isCounter(value) && value > 0;
+}
+
+function isIdentityWatermarkRequest(value: unknown): value is IdentityWatermarkRequest {
+  return isObject(value) && value.version === 1 && isNodeId(value.requestId);
+}
+
+export function isIdentityPublicationWatermark(value: unknown): value is IdentityPublicationWatermark {
+  return isObject(value) && value.name === "identity.publication.watermark" && isIdentityWatermarkRequest(value)
+    && isIdentityPublicationGeneration(value.generation);
+}
 // args: only session commands carry them (protocol-tasks.mts isCommandArgs).
 export interface CommandBody { commandId: string; command: NodeCommand; args?: Record<string, unknown> }
 export interface CommandAckBody { commandId: string }
@@ -177,7 +196,8 @@ export function isSessionList(value: unknown): value is SessionInfo[] {
 
 export function isRegisterBody(body: unknown): body is RegisterBody {
   return isObject(body) && isNodeFacts(body.facts) && isRuntimeList(body.runtimes)
-    && Array.isArray(body.capabilities) && body.capabilities.length <= 64 && body.capabilities.every((c) => isShortString(c, 64));
+    && Array.isArray(body.capabilities) && body.capabilities.length <= 64 && body.capabilities.every((c) => isShortString(c, 64))
+    && (body.identityPublication === undefined || isIdentityWatermarkRequest(body.identityPublication));
 }
 
 export function isCommandBody(body: unknown): body is CommandBody {

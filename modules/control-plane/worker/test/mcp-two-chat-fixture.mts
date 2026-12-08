@@ -180,7 +180,7 @@ export async function startNativeNode(name: string, sessions: SessionInfo[], cod
       });
     });
     socket.accept();
-    try { await vi.waitFor(() => expect(connected.authenticated && hasMcpCredential(paths)).toBe(true), WAIT); }
+    try { await vi.waitFor(() => expect(connected.canPublishSessions() && hasMcpCredential(paths)).toBe(true), WAIT); }
     catch (cause) { throw new Error(`synthetic connection failed: authenticated=${connected.authenticated}; frameTypes=${received.map((f) => f.type).join(",")}`, { cause }); }
     await chain;
   };

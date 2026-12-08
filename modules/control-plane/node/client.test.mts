@@ -505,3 +505,33 @@ test("1012: a BOUND answer with one second or more left still logs nothing with 
   assert.equal((await client.onFrame(resolveFrame({ expiresAt: RESOLVE_NOW + 1000 }), true, arrivedAt(4000))).length, 1);
   assert.deepEqual(logs, []);
 });
+
+test("negotiated identity snapshots wait for this connection's accepted registration watermark", async () => {
+  const { client } = setup();
+  const auth = () => JSON.stringify(makeEnvelope("event", { name: "auth.ok", nodeId: NODE_ID, identityPublication: 1 }, 0, 0));
+  const answer = (requestId: string, generation: number | null) => JSON.stringify(makeEnvelope("event", {
+    name: "identity.publication.watermark", version: 1, requestId, generation,
+  }, 0, 0));
+  const frames = decode(await client.onFrame(auth()));
+  assert.deepEqual(frames.map(frame => frame.type), ["register", "directory.get"]);
+  const requested = (frames[0].body as { identityPublication?: { version: 1; requestId: string } }).identityPublication;
+  assert.ok(requested);
+  assert.equal(requested.version, 1);
+  assert.deepEqual(await client.sessionsSnapshot(), []);
+  const rows: SessionInfo[] = [{ sessionId: "synthetic-current", runtime: "codex", state: "running" }];
+  attachIdentitySnapshot(rows, 42);
+  assert.deepEqual(client.sessionFrames(rows), []);
+  await client.onFrame(answer("00000000-0000-4000-8000-0000000000bb", 41));
+  assert.deepEqual(client.sessionFrames(rows), []);
+  await client.onFrame(answer(requested.requestId, 41), false);
+  assert.deepEqual(client.sessionFrames(rows), []);
+  await client.onFrame(answer(requested.requestId, 41));
+  assert.deepEqual(decode(client.sessionFrames(rows))[0].body, { sessions: rows, identitySnapshot: { version: 1, generation: 42 } });
+
+  client.connectionClosed();
+  const next = decode(await client.onFrame(auth()));
+  const newer = (next[0].body as { identityPublication: { requestId: string } }).identityPublication;
+  assert.notEqual(newer.requestId, requested.requestId);
+  await client.onFrame(answer(requested.requestId, null));
+  assert.deepEqual(client.sessionFrames(rows), []);
+});

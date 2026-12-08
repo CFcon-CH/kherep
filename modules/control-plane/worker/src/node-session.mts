@@ -1,5 +1,5 @@
 import { isClaudeSlotSelection } from "../../protocol.mts";
-import { deniedClaudeSlot, type ClaudeSlotDecision } from "./slot-selection-diagnostics.mts";
+import { deniedClaudeSlot, ordinarySnapshotDenial, type ClaudeSlotDecision } from "./slot-selection-diagnostics.mts";
 import { isSlotAddressRequest } from "../../protocol-messages.mts";
 import { blockerDiagnostic, compatibleDiagnostic, type BlockerCode, type MessageDiagnostic, MESSAGING_DIAGNOSTICS_CAPABILITY } from "../../protocol-diagnostics.mts";
 import { isResolveRequest, SELECTED_BINDING_CAPABILITY, type ResolveRequest, type ResolveResponse } from "../../protocol-message-binding.mts";
@@ -239,7 +239,7 @@ export class NodeSession extends DurableObject<Env> {
 
     // Resume: drop what the node already processed, resend the rest in order.
     if (envelope.ack > 0) this.store.ackThrough(envelope.ack);
-    this.sendControl(ws, "event", { name: "auth.ok", nodeId: attachment.nodeId });
+    this.sendControl(ws, "event", { name: "auth.ok", nodeId: attachment.nodeId, identityPublication: 1 });
     for (const pending of this.store.pendingEnvelopes(0)) ws.send(JSON.stringify(pending));
     // Messages queued while the node was away, oldest first.
     const registry = registryStub(this.env);
@@ -368,10 +368,20 @@ export class NodeSession extends DurableObject<Env> {
           // https://developers.cloudflare.com/durable-objects/api/state/#blockconcurrencywhile
           const failure = await this.ctx.blockConcurrencyWhile(async () => {
             try {
-              const accepted = await registry.updateRegistration(nodeId, body.facts, body.runtimes, body.capabilities, a.connectionToken);
+              const request = body.identityPublication;
+              const accepted = request
+                ? await registry.updateRegistration(nodeId, body.facts, body.runtimes, body.capabilities, a.connectionToken, true)
+                : await registry.updateRegistration(nodeId, body.facts, body.runtimes, body.capabilities, a.connectionToken);
               // A superseded socket never certifies the current connection.
-              if (accepted && this.loopCapabilityEvidence().token === a.connectionToken) ws.serializeAttachment({ ...ws.deserializeAttachment() as Attachment,
-                registrationAccepted: true, loopCapability: loopCapability(body.capabilities), selectedBindingCapability: body.capabilities.includes(SELECTED_BINDING_CAPABILITY), diagnosticCapabilities: body.capabilities } satisfies Attachment);
+              if ((typeof accepted === "boolean" ? accepted : accepted.accepted)
+                && this.authedSocket() === ws && this.loopCapabilityEvidence().token === a.connectionToken) {
+                ws.serializeAttachment({ ...ws.deserializeAttachment() as Attachment,
+                  ...(request ? { identityPublication: "awaiting" as const } : {}),
+                  registrationAccepted: true, loopCapability: loopCapability(body.capabilities), selectedBindingCapability: body.capabilities.includes(SELECTED_BINDING_CAPABILITY), diagnosticCapabilities: body.capabilities } satisfies Attachment);
+                if (request && typeof accepted !== "boolean" && accepted.accepted) {
+                  this.sendControl(ws, "event", { name: "identity.publication.watermark", version: 1, requestId: request.requestId, generation: accepted.generation });
+                }
+              }
               return null;
             } catch (error) { return { error }; }
           });
@@ -405,12 +415,27 @@ export class NodeSession extends DurableObject<Env> {
         const notices = await this.enqueueSessionWrite(ws, token, async () => {
           const preparation = await preparing;
           if (this.authedSocket() !== ws) return;
+          const current = ws.deserializeAttachment() as Attachment;
+          if (current.connectionToken !== token) return;
+          if (request && current.identityPublication === "awaiting") {
+            return this.sendClaudeSlotDecision(ws, deniedClaudeSlot(request, { reason: "snapshot_unavailable" }));
+          }
           if (preparation?.result) return this.sendClaudeSlotDecision(ws, preparation.result);
-          // Commit the ordinary full snapshot before selection. Registry checks
-          // the accepted socket inside its transaction, so an old socket writes nothing.
-          const result = request ? await registry.replaceSessions(nodeId, sessions, identitySnapshot, token, true)
-            : await registry.replaceSessions(nodeId, sessions, identitySnapshot, token);
-          if (!request) { if (!result.ok) this.sendControl(ws, "error", { error: result.code }); return; }
+          // Commit or verify the identical replay through the existing Registry transaction.
+          const result = await registry.replaceSessions(nodeId, sessions, identitySnapshot, token, true);
+          if (this.authedSocket() !== ws) return;
+          if (!request) {
+            if (!result.ok) {
+              this.sendControl(ws, "error", { error: result.code });
+              this.noteOrdinarySnapshotDenial(ordinarySnapshotDenial(result.denialReason));
+            } else if (identitySnapshot) {
+              const latest = ws.deserializeAttachment() as Attachment;
+              if (latest.connectionToken === token && latest.registrationAccepted && latest.identityPublication === "awaiting") {
+                ws.serializeAttachment({ ...latest, identityPublication: "committed" } satisfies Attachment);
+              }
+            }
+            return;
+          }
           let answer = deniedClaudeSlot(request, {
             reason: !result.ok ? result.denialReason ?? "snapshot_unavailable"
               : !identitySnapshot ? "snapshot_missing_identity" : "snapshot_unavailable",
@@ -479,7 +504,8 @@ export class NodeSession extends DurableObject<Env> {
           const { registrationAccepted, connectionToken } = ws.deserializeAttachment() as Attachment;
           if (this.authedSocket() !== ws || !registrationAccepted || !connectionToken) return deny();
           return this.enqueueSessionWrite(ws, connectionToken, async () => {
-            if (!(ws.deserializeAttachment() as Attachment).registrationAccepted) return deny();
+            const current = ws.deserializeAttachment() as Attachment;
+            if (!current.registrationAccepted || current.identityPublication === "awaiting") return deny();
             const registered = await registry.registerCodexActivity(nodeId, body, connectionToken);
             if (this.authedSocket() === ws) this.sendControl(ws, "mcp.intent.receipt", registered.ok
               ? { requestId: body.intent.requestId, ok: true, expiresAt: registered.expiresAt, version: registered.version }
@@ -557,6 +583,16 @@ export class NodeSession extends DurableObject<Env> {
         await registryStub(this.env).replaceSessions(nodeId, sessions, undefined, token);
       });
     }
+  }
+
+  private noteOrdinarySnapshotDenial(reason: string): void {
+    try {
+      const now = Date.now(), key = "snapshotDenialAt:" + reason;
+      const previous = this.store.get(key);
+      if (previous !== null && previous !== undefined && now - Number(previous) < 60_000) return;
+      this.store.set(key, String(now));
+      console.log({ event: "intercom.sessions-snapshot.denied", reason });
+    } catch { /* The diagnostic must not affect the sent error or session write lane. */ }
   }
 
   private sendClaudeSlotDecision(ws: WebSocket, decision: ClaudeSlotDecision): void {

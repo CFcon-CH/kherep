@@ -1,4 +1,4 @@
-import { CLOCK_SKEW_MS, isClaudeSlotSelection, isFixedSlot, isNodeId, type ClaudeSlotSelection, type FixedSlot } from "../../protocol.mts";
+import { CLOCK_SKEW_MS, isClaudeSlotSelection, isFixedSlot, isIdentityPublicationGeneration, isNodeId, type ClaudeSlotSelection, type FixedSlot } from "../../protocol.mts";
 import { commitSlotChange, withEffects, type SlotChange } from "./slot-notice.mts";
 import {
   deniedClaudeSlot, rejectedSlotActorKind, rejectedSlotActorState, rejectedSlotSnapshotReason, staleSlotObservationAge,
@@ -53,6 +53,8 @@ export type EnrollResult = { ok: true; nodeId: string } | { ok: false; reason: "
 // synchronous SQL, so no request can interleave with it. Every request path
 // runs its SQL inside one measured synchronous region, which logs the rows it
 // read and wrote (issue #308).
+type RegistrationWatermark = { accepted: false } | { accepted: true; generation: number | null };
+
 export class Registry extends DurableObject<Env> {
   private readonly meter: SqlMeter;
   private readonly sql: SqlStorage;
@@ -237,9 +239,14 @@ export class Registry extends DurableObject<Env> {
   invalidateMessageConnection(nodeId: string, token: string): void {
     this.tx("invalidateMessageConnection", () => this.sql.exec("UPDATE nodes SET message_connection_token=NULL,registration_token=NULL WHERE id=? AND message_connection_token=?", nodeId, token));
   }
-  updateRegistration(nodeId: string, facts: NodeFacts, runtimes: RuntimeInfo[], capabilities: string[], connectionToken?: string): boolean {
+  updateRegistration(nodeId: string, facts: NodeFacts, runtimes: RuntimeInfo[], capabilities: string[], connectionToken?: string,
+    watermark?: true): boolean | RegistrationWatermark {
     return this.tx("updateRegistration", () => {
-      if (connectionToken !== undefined && this.sql.exec("SELECT message_connection_token FROM nodes WHERE id=? AND revoked_at IS NULL", nodeId).toArray()[0]?.message_connection_token !== connectionToken) return false;
+      const node = connectionToken === undefined ? undefined
+        : this.sql.exec("SELECT message_connection_token, identity_generation FROM nodes WHERE id=? AND revoked_at IS NULL AND public_key IS NOT NULL", nodeId).toArray()[0];
+      const generation = node?.identity_generation;
+      if (watermark && (connectionToken === undefined || !isIdentityPublicationGeneration(generation))) return { accepted: false };
+      if (connectionToken !== undefined && node?.message_connection_token !== connectionToken) return watermark ? { accepted: false } : false;
       this.directoryRows = null;
       this.sql.exec(`UPDATE nodes SET hostname = ?, os = ?, arch = ?, cpus = ?, memory_bytes = ?, capabilities = ?, registration_token = ?
         WHERE id = ? AND revoked_at IS NULL`,
@@ -247,7 +254,7 @@ export class Registry extends DurableObject<Env> {
       this.writeRuntimes(nodeId, runtimes);
       if (!capabilities.includes(REMOTE_MCP_CAPABILITY)) this.mcp.removeNode(nodeId);
       else if (!capabilities.includes(CLAUDE_MCP_CAPABILITY)) this.mcp.removeRuntime(nodeId, "claude-code");
-      return true;
+      return watermark && isIdentityPublicationGeneration(generation) ? { accepted: true, generation } : true;
     });
   }
 
@@ -259,14 +266,14 @@ export class Registry extends DurableObject<Env> {
   }
 
   replaceSessions(nodeId: string, sessions: SessionInfo[], identitySnapshot?: IdentitySnapshotV1, connectionToken?: string,
-    selection?: true): ReplaceSessionsResult {
+    includeDenialReason?: true): ReplaceSessionsResult {
     const now = Date.now();
     try { this.tx("replaceSessions", () => this.applySessions(nodeId, sessions, identitySnapshot, connectionToken, now));
       return { ok: true };
     } catch (error) {
       const denialReason = rejectedSlotSnapshotReason(error);
       return { ok: false, code: denialReason ? "IDENTITY_SNAPSHOT_REJECTED" : "IDENTITY_SNAPSHOT_UNAVAILABLE",
-        ...(selection ? { denialReason: denialReason ?? "snapshot_unavailable" } : {}) };
+        ...(includeDenialReason ? { denialReason: denialReason ?? "snapshot_unavailable" } : {}) };
     }
   }
 

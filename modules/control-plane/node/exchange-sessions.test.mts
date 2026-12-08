@@ -10,7 +10,7 @@ import { listenerDir } from "./autonomy.mts";
 import { nodePaths, type NodePaths } from "./config.mts";
 import { startDaemon, SESSIONS_INTERVAL_MS } from "./daemon.mts";
 import { attachCodexTitles } from "./codex-titles.mts";
-import { recordingSessions } from "./exchange-sessions.mts";
+import { recordingSessions, writeLocalSessions } from "./exchange-sessions.mts";
 import { getMessage, readJson, UNDELIVERABLE_AFTER_MS, type InboxRecord } from "./inbox.mts";
 import { knownSessionsFile, readKnownSessions } from "./known-sessions.mts";
 import { MessageReferenceResolver } from "./message-reference.mts";
@@ -69,6 +69,9 @@ test("U2: a stale copy does not refuse a record whose file names a running sessi
 // After the index is built, a session.list command's refusal check stats the records and reads none of their files.
 test("T8: the daemon's second session listing reads no inbox record file", async (t) => {
   const node = fixture(t, { inbox: 20, sent: 10 });
+  const seedTime = Date.now() - 1000;
+  publishLiveness(node.paths, [], seedTime);
+  writeLocalSessions(node.paths, [], seedTime);
   const socket = fakeSocket(t);
   let reads = 0;
   const read = fs.readFileSync;
@@ -83,7 +86,7 @@ test("T8: the daemon's second session listing reads no inbox record file", async
   socket.open();
   socket.feed("event", { name: "auth.ok" }, 0);
   // The first listing builds the index (one read per record) and the start maintenance reads the inbox once more.
-  await until(() => seconds(logs) !== null && readJson<{ updatedAt?: string }>(node.paths.sessions)?.updatedAt !== undefined, logs);
+  await until(() => seconds(logs) !== null && readJson<{ updatedAt?: string }>(node.paths.sessions)?.updatedAt !== new Date(seedTime).toISOString(), logs);
   const first = readJson<{ updatedAt: string }>(node.paths.sessions)!.updatedAt;
   await new Promise((resolve) => setTimeout(resolve, 5)); // a later updatedAt
   reads = 0;
@@ -99,6 +102,9 @@ test("T8: the daemon's second session listing reads no inbox record file", async
 // between the rename onto sessions.json and the published snapshot frame; the snapshot's later steps read the inbox.
 test("T9: the daemon's periodic session snapshot reads no inbox record file in its refusal check", async (t) => {
   const node = fixture(t, { inbox: 20, sent: 10 });
+  const seedTime = Date.now() - 1000;
+  publishLiveness(node.paths, [], seedTime);
+  writeLocalSessions(node.paths, [], seedTime);
   const socket = fakeSocket(t);
   const intervals: { callback: () => void; ms: number }[] = [];
   globalThis.setInterval = ((callback: () => void, ms: number) => { intervals.push({ callback, ms }); return { interval: ms }; }) as unknown as typeof setInterval;
@@ -124,7 +130,7 @@ test("T9: the daemon's periodic session snapshot reads no inbox record file in i
   t.after(() => handle.stop());
   socket.open();
   socket.feed("event", { name: "auth.ok" }, 0);
-  await until(() => seconds(logs) !== null && readJson<{ updatedAt?: string }>(node.paths.sessions)?.updatedAt !== undefined, logs);
+  await until(() => seconds(logs) !== null && readJson<{ updatedAt?: string }>(node.paths.sessions)?.updatedAt !== new Date(seedTime).toISOString(), logs);
   // The open handler sets ping, snapshots, exchange, directory, in this order; snapshots is the first at its interval.
   const snapshot = intervals.find((entry) => entry.ms === SESSIONS_INTERVAL_MS);
   assert.ok(snapshot, "the snapshot interval was set");

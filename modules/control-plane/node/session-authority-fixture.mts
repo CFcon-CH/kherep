@@ -34,3 +34,9 @@ export function publishSynthetic(paths: NodePaths, evidence: SessionEvidence[], 
   commitAuthority(authority, paths, observation, snapshot, now);
   return authority;
 }
+
+// Legacy Worker fixtures start with an already coherent established publication.
+export function seedLegacyPublication(paths: NodePaths, now = Date.now() - 1000): void {
+  const snapshot = publishLiveness(paths, [], now);
+  writeLocalSessions(paths, [], now, snapshot.generation);
+}

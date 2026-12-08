@@ -1,3 +1,4 @@
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 // Shared in-process harness of daemon-intake-lane.test.mts and
 // daemon-intake-log.test.mts (issue #441): the production daemon with a fake
 // socket, fake intervals, a held session listing and fake readiness probes.
@@ -55,6 +56,7 @@ export function intakeHarness(t: TestContext, options: HarnessOptions = {}) {
   fs.mkdirSync(paths.dir, { recursive: true });
   const identity = generateIdentity();
   writePrivateKey(paths.privateKey, identity);
+  seedLegacyPublication(paths);
   fs.writeFileSync(paths.policy, JSON.stringify(options.policy ?? { version: 1, allowedCommands: ["session.list"],
     sessions: { enabled: true, workspaceRoots: [root], runtimes: ["claude"] },
     messaging: { accept: [{ from: ["*"], session: "*" }] } }));

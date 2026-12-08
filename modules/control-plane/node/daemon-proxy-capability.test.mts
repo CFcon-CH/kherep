@@ -1,3 +1,4 @@
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -52,6 +53,7 @@ function daemon(t: test.TestContext) {
   fs.mkdirSync(paths.dir, { recursive: true });
   const identity = generateIdentity();
   writePrivateKey(paths.privateKey, identity);
+  seedLegacyPublication(paths);
   const config: NodeConfig = { version: 1, controlUrl: "https://control.example.invalid", nodeId: "00000000-0000-4000-8000-0000000000aa",
     name: "synthetic-node", publicKey: identity.publicKey, privateKeyFile: paths.privateKey, policyFile: paths.policy,
     enrolledAt: new Date(0).toISOString() };

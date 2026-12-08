@@ -9,6 +9,7 @@ export interface Attachment {
   authed: boolean;
   connectionToken?: string;
   registrationAccepted?: boolean;
+  identityPublication?: "awaiting" | "committed";
   loopCapability?: boolean;
   selectedBindingCapability?: boolean;
   diagnosticCapabilities?: string[];

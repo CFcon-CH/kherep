@@ -35,9 +35,13 @@ export function readLivenessSnapshot(paths: NodePaths): LivenessSnapshot | null 
     return value;
   } catch { return null; }
 }
-export function publishLiveness(paths: NodePaths, evidence: SessionEvidence[], now: number, current: SessionTarget[] = evidence): LivenessSnapshot {
+export function publishLiveness(paths: NodePaths, evidence: SessionEvidence[], now: number, current: SessionTarget[] = evidence,
+  publication?: { generation: number; blankLedger?: Buffer }): LivenessSnapshot {
   const previous = readLivenessSnapshot(paths);
-  if (!previous && fs.existsSync(livenessFile(paths))) throw new Error("invalid liveness cache");
+  if (!previous && fs.existsSync(livenessFile(paths))
+    && (!publication?.blankLedger || !fs.readFileSync(livenessFile(paths)).equals(publication.blankLedger))) throw new Error("invalid liveness cache");
+  if (publication && (!generation(publication.generation) || publication.generation <= (previous?.generation ?? 0)))
+    throw new Error("identity-local-state-invalid");
   let capped = false;
   const tombstones = new Map(previous?.tombstones.map(v => [targetKey(v), v]));
   const sessions = new Map<string, SessionVerdict>(previous?.sessions.map(v => [targetKey(v), { ...v, state: "unknown" as const, reasonCode: "missing" as const }]));
@@ -91,10 +95,10 @@ export function publishLiveness(paths: NodePaths, evidence: SessionEvidence[], n
   if (retained.slice(LIMIT).some(s => currentKeys.has(targetKey(s)))) capped = true;
   const bounded = retained.slice(0, LIMIT).map(s => tombstones.size === LIMIT && !tombstones.has(targetKey(s))
     ? { ...s, state: "unknown" as const, reasonCode: "capped" as const } : s);
-  const snapshot: LivenessSnapshot = { version: 1, generation: (previous?.generation ?? 0) + 1,
+  const snapshot: LivenessSnapshot = { version: 1, generation: publication?.generation ?? (previous?.generation ?? 0) + 1,
     sessions: bounded, tombstones: [...tombstones.values()], ...(capped || tombstones.size === LIMIT ? { capped: true } : {}) };
   fs.mkdirSync(paths.dir, { recursive: true });
-  writeJsonAtomic(livenessFile(paths), snapshot);
+  writeJsonAtomic(livenessFile(paths), snapshot, { durable: true });
   return snapshot;
 }
 function verdictFrom(snapshot: LivenessSnapshot | null, target: SessionTarget, now: number): SessionVerdict {

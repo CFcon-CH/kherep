@@ -180,6 +180,7 @@ import { startDaemon } from "./daemon.mts";
 import { generateIdentity, writePrivateKey } from "./identity.mts";
 import { EXCHANGE_INTERVAL_MS, pollExchange } from "./exchange.mts";
 import { DEFAULT_POLICY } from "./policy.mts";
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 
 function clientOptions(extra: Partial<ClientOptions> = {}): ClientOptions {
   return { nodeId: N, identity: generateIdentity(), policy: DEFAULT_POLICY,
@@ -208,6 +209,7 @@ test("client accepts only current matching directory lookup, never caches slot-a
 test("normal daemon factory publishes the first absent actor without injected liveness, and socket loss cancels a delayed source", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response("synthetic runtime absent", { status: 404 }));
   const { root, paths } = fixture(t); const identity = generateIdentity(); writePrivateKey(paths.privateKey, identity);
+  seedLegacyPublication(paths);
   const config = { version: 1 as const, controlUrl: "https://control.example.invalid", nodeId: N, name: "synthetic", publicKey: identity.publicKey,
     privateKeyFile: paths.privateKey, policyFile: paths.policy, enrolledAt: new Date(0).toISOString() }; writeConfig(paths.config, config);
   // A source-only fixture, no user runtime or liveness adapter. The daemon
@@ -299,6 +301,7 @@ async function lifetimeDaemon(t:TestContext, options:{root?:string;keep?:boolean
  const exists=fs.existsSync(paths.privateKey);const identity=exists?readPrivateKey(paths.privateKey):generateIdentity();if(!exists)writePrivateKey(paths.privateKey,identity);
  const config={version:1 as const,controlUrl:"https://control.example.invalid",nodeId:N,name:"synthetic",publicKey:identity.publicKey,privateKeyFile:paths.privateKey,policyFile:paths.policy,enrolledAt:new Date(0).toISOString()};
  writeConfig(paths.config,config);fs.writeFileSync(paths.policy,JSON.stringify({version:1,allowedCommands:[],wake:{enabled:true,sessions:["*"]}}));
+ if(!fs.existsSync(paths.sessions))seedLegacyPublication(paths,T0-1000);
  let now=T0;t.mock.method(Date,"now",()=>now);t.mock.method(os,"homedir",()=>root);t.mock.method(os,"hostname",()=>"synthetic.example.invalid");t.mock.method(globalThis,"fetch",async()=>{throw new Error("synthetic endpoint unavailable");});
  t.mock.method(defaultServiceOwnerProbe,"current",()=>({version:1 as const,pid:process.pid,startedAt:"2026-01-01T00:00:00.000Z",owner:"synthetic-owner"}));
  const historyFile=path.join(root,"synthetic-history.json");
