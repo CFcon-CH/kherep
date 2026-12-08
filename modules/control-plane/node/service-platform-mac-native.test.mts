@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { adoptMacDefinition, freshMacDefinition, managedArguments, retargetMacDefinition } from "./service-definitions.mts";
 import { MacServiceAdapter } from "./service-platform-mac.mts";
 import {
   parseLaunchctlPrint, probeMacLaunchAgent, type MacCommand, type MacCommandResult,
@@ -118,6 +119,42 @@ function nativeRunner(outputs: MacCommandResult[], mac: Record<string, unknown>,
     return result(1, "", "unexpected synthetic command");
   };
 }
+
+test("Mac startup reads the installed runner arguments and preserves adopted custom paths", async t => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+  fs.chmodSync(f.file, 0o400);
+  const pid = 12345;
+  const installed = { ...f.binding, nodeExecutable: fs.realpathSync.native(process.execPath) };
+  const custom = { ...installed, configRoot: path.join(f.root, "custom root é") };
+  const legacy = { Label: label, ProgramArguments: [custom.nodeExecutable, f.args[1], "daemon"], WorkingDirectory: f.home };
+  for (const [binding, plist] of [
+    [installed, freshMacDefinition(installed)],
+    [custom, retargetMacDefinition(adoptMacDefinition(legacy, custom, f.stat.uid), custom)],
+  ] as const) {
+    const argv = [binding.nodeExecutable, ...managedArguments(binding)];
+    const print = loaded(f.file, binding.nodeExecutable, argv, pid, { workingDirectory: String(plist.WorkingDirectory) })
+      .replace(`gui/${uid}/`, `gui/${f.stat.uid}/`);
+    const run = (observedUid: number, configuredLabel: string): MacCommand => (file, args) => {
+      if (file === "launchctl" && args[0] === "print") return result(0, print);
+      if (file === "launchctl" && args[0] === "getenv") return result(1);
+      if (file === "plutil") return result(0, JSON.stringify({ ...plist, Label: configuredLabel }));
+      if (file === "/bin/ls") return result(0, "-r-------- 1 operator staff 1 Oct 14 10:00 synthetic.plist\n");
+      if (file === "ps") return result(0, `Wed Oct 14 10:00:00 2026 ${observedUid} ${pid} 1 ${argv.join(" ")}\n`);
+      if (file === "/usr/bin/osascript") return result(0, binding.nodeExecutable);
+      return assert.fail("unexpected native probe");
+    };
+    const owner = (observedUid: number, configuredLabel = label) => new MacServiceAdapter(
+      path.join(f.root, "service"), f.home, f.stat.uid, f.stat.gid, run(observedUid, configuredLabel));
+    const runtime = { pid, nodeExecutable: process.execPath, source: binding.source,
+      startedAt: new Date(2026, 9, 14, 10, 0, 0).toISOString() };
+    assert.deepEqual(await owner(f.stat.uid).readOwnedRunner({ serviceName: label }, runtime), binding);
+    assert.equal(await owner(f.stat.uid + 1).readOwnedRunner({ serviceName: label }, runtime), null);
+    assert.equal(await owner(f.stat.uid, "org.kherep.other").readOwnedRunner({ serviceName: label }, runtime), null);
+    assert.equal(await owner(f.stat.uid).readOwnedRunner({ serviceName: label }, { ...runtime, pid: pid + 1 }), null);
+    assert.equal(fs.existsSync(binding.configRoot), false, "proving the loaded definition must not read or create its root");
+  }
+});
 
 test("Mac read binds raw backup to one stable loaded origin and definition", async (t) => {
   const f = fixture();

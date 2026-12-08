@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
 
+import { compareSourceIdentity } from "./daemon-source.mts";
 import {
   legacyDaemonArguments, managedArguments, validateWindowsAdoption, validateWindowsManaged, windowsArgs,
   windowsLegacyLogFile, windowsManagedAction, windowsSupervisorProcess,
@@ -9,11 +11,12 @@ import {
   waitForWindowsQuiescence, windowsProcessObservation, windowsProvenanceState, windowsStopObservation,
   type WindowsProvenance, type WindowsQuiescenceObservation,
 } from "./service-windows-quiescence.mts";
-import { invokeNative, invokeNativeJson, nativeOutputFailure, type NativeCall } from "./service-windows-invoke.mts";
+import { decodeSupervisorBinding } from "./service-supervisor-data.mts";
+import { invokeNative, invokeNativeJson, nativeOutputFailure, type NativeCall, type NativeInvokeDeps } from "./service-windows-invoke.mts";
 import { classifyWindowsStop } from "./service-windows-stop-code.mts";
 import {
   FAILED_WRITE_SNAPSHOT, type FailedServiceWrite, type NativeServiceSnapshot, type ServiceAction, type ServiceAdapter, type ServiceBinding,
-  type ServiceStopContext, type ServiceStopProof, type WindowsServiceSummary,
+  type ServiceRunnerIdentity, type ServiceSelection, type ServiceStopContext, type ServiceStopProof, type WindowsServiceSummary,
 } from "./service-types.mts";
 
 export { powerShellInvocation } from "./service-windows-invoke.mts";
@@ -37,7 +40,7 @@ export function splitWindowsService(value: string, taskPath?: string): { service
   return { serviceName, taskPath: normalizeTaskPath(taskPath ?? embedded) };
 }
 
-const selector = (binding: ServiceBinding) => ({ serviceName: binding.serviceName, taskPath: normalizeTaskPath(binding.taskPath) });
+const selector = (binding: ServiceSelection) => ({ serviceName: binding.serviceName, taskPath: normalizeTaskPath(binding.taskPath) });
 
 export function windowsFreshXml(binding: ServiceBinding, user: string): Buffer {
   const action = windowsManagedAction(binding);
@@ -112,7 +115,11 @@ export class WindowsServiceAdapter implements ServiceAdapter {
   #user?: Promise<string>;
   #stopInvoke: WindowsStopInvoke;
   #stopped?: string;
-  constructor(stopInvoke: WindowsStopInvoke = invokeNative) { this.#stopInvoke = stopInvoke; }
+  constructor(stopInvoke: WindowsStopInvoke = invokeNative, startupRead?: NativeInvokeDeps) {
+    this.#stopInvoke = stopInvoke;
+    this.#readDeps = startupRead;
+  }
+  readonly #readDeps?: NativeInvokeDeps;
   #proofKey(binding: ServiceBinding, expected: ServiceStopContext): string {
     return JSON.stringify([binding.platform, binding.serviceName, binding.taskPath, binding.workspace, binding.configRoot,
       binding.nodeExecutable, binding.logFile, binding.source.root, binding.source.commit, binding.source.digest, binding.source.kind, binding.source.verified,
@@ -126,19 +133,46 @@ export class WindowsServiceAdapter implements ServiceAdapter {
   }
   async currentUser(): Promise<string> {
     this.#user ??= Promise.resolve().then(() => {
-      const sid = invokeNative("current-user", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value", {});
+      const sid = invokeNative("current-user", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value", {}, 30_000, this.#readDeps);
       if (!/^S-\d+(?:-\d+)+$/.test(sid)) throw new Error("Scheduled Task current-user identity is unresolved");
       return sid;
     });
     return this.#user;
   }
   async read(binding: ServiceBinding): Promise<NativeServiceSnapshot | null> {
+    return this.#readSelection(binding);
+  }
+
+  async #readSelection(binding: ServiceSelection): Promise<NativeServiceSnapshot | null> {
     const value = invokeNativeJson<{ missing: boolean; definition?: string; security?: string; running?: boolean | "unknown"; summary?: WindowsServiceSummary }>(
-      "task-read", WINDOWS_READ_SCRIPT, selector(binding), "Scheduled Task readback is incomplete");
+      "task-read", WINDOWS_READ_SCRIPT, selector(binding), "Scheduled Task readback is incomplete", 30_000, this.#readDeps);
     if (value.missing) return null;
     if (!value.definition || !value.security || !value.summary) throw new Error("Scheduled Task readback is incomplete");
     return { definition: Buffer.from(value.definition, "base64"), security: Buffer.from(value.security, "base64"),
       running: value.running === true ? true : value.running === false ? false : "unknown", windows: value.summary };
+  }
+  async readOwnedRunner(selection: ServiceSelection, runtime: ServiceRunnerIdentity): Promise<ServiceBinding | null> {
+    const snapshot = await this.#readSelection(selection);
+    const action = snapshot?.windows?.actions[0];
+    if (!snapshot || snapshot.running !== true || !action || !snapshot.definition.length || !snapshot.security.length) return null;
+    const tokens = windowsArgs(action.arguments);
+    if (tokens.length !== 4 || tokens[0] !== "--headless") return null;
+    const binding = decodeSupervisorBinding(tokens[3]);
+    if (binding.serviceName !== selection.serviceName || binding.taskPath !== selector(selection).taskPath
+      || runtime.source.kind !== "pin" || compareSourceIdentity(binding.source, runtime.source).status !== "match"
+      || binding.source.root.toLowerCase() !== runtime.source.root.toLowerCase()) return null;
+    await this.validateManaged(snapshot, binding);
+    if (fs.realpathSync.native(binding.nodeExecutable).toLowerCase() !== fs.realpathSync.native(runtime.nodeExecutable).toLowerCase()) return null;
+    const wrapper = windowsSupervisorProcess(action, binding);
+    const process = invokeNativeJson<Parameters<typeof windowsProcessObservation>[1]>("process-provenance", WINDOWS_PROCESS_PROVENANCE_SCRIPT,
+      { pid: runtime.pid, ...selector(binding), action, wrapper, runnerSnapshot: {
+        definition: snapshot.definition.toString("base64"), security: snapshot.security.toString("base64"),
+      } }, "Scheduled Task process provenance is incomplete", 30_000, this.#readDeps);
+    // The proof command is itself a descendant. Only shutdown needs the stronger quiescence condition.
+    if (!windowsProcessObservation(snapshot, process, binding, runtime.pid, runtime.startedAt, runtime.source.root, true)) return null;
+    const checked = await this.#readSelection(selection);
+    return checked?.running === true && checked.definition.equals(snapshot.definition)
+      && checked.security.equals(snapshot.security) ? binding : null;
   }
   async fresh(binding: ServiceBinding): Promise<Buffer> {
     const environment = invokeNativeJson<Record<string, string>>("environment-read", "$v=@{};foreach($k in @('NODE_OPTIONS','NODE_PATH')){foreach($scope in @('User','Machine')){$x=[Environment]::GetEnvironmentVariable($k,$scope);if($x){$v[$k]=$x}}};$v|ConvertTo-Json -Compress", {},

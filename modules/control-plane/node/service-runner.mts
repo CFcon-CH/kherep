@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { codexLivenessSource } from "./codex-liveness-source.mts";
 import { nodePaths, readConfig } from "./config.mts";
 import { startDaemon } from "./daemon.mts";
+import { resolveServiceRunnerBinding } from "./service-runner-binding.mts";
 import { serviceSelector, supportedServicePlatform } from "./service-platform.mts";
 
 export interface ServiceRunnerArgs { configDir: string; serviceName: string; taskPath?: string; workspace: string }
@@ -46,15 +47,16 @@ export function stopOnSignals(daemon: { stop(): void }): void {
 
 async function run(argv: string[]): Promise<void> {
   const args = parseServiceRunnerArgs(argv);
-  const paths = nodePaths(args.configDir);
+  const binding = await resolveServiceRunnerBinding(args);
+  const paths = nodePaths(binding.configRoot);
   const config = readConfig(paths.config);
   if (!config) throw new Error("managed daemon service is not enrolled");
-  process.chdir(args.workspace);
-  const platform = supportedServicePlatform();
+  process.chdir(binding.workspace);
   // Issue #706: the Codex liveness source; it probes only with wake.nativeQueue.
   const log = timestamped();
   const daemon = startDaemon(config, paths, log, undefined, undefined,
-    { name: args.serviceName, platform, ...(args.taskPath ? { taskPath: args.taskPath } : {}) }, undefined, undefined, codexLivenessSource({ paths, log }));
+    { name: binding.serviceName, platform: binding.platform, ...(binding.taskPath ? { taskPath: binding.taskPath } : {}) },
+    undefined, undefined, codexLivenessSource({ paths, log }));
   stopOnSignals(daemon);
   await daemon.done;
 }
