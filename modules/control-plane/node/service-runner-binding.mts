@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { lstatSync, type Stats } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -10,7 +11,7 @@ import { runMacCommand, type MacCommand } from "./service-platform-mac-native.mt
 import { WindowsServiceAdapter } from "./service-platform-windows.mts";
 import { supportedServicePlatform } from "./service-platform.mts";
 import type { ServiceBinding, ServiceRunnerIdentity, ServiceSelection } from "./service-types.mts";
-import type { NativeInvokeDeps } from "./service-windows-invoke.mts";
+import type { NativeInvokeDeps, NativeSpawn } from "./service-windows-invoke.mts";
 
 type AssertedBinding = ServiceSelection & { configDir: string; workspace: string };
 type ReadRunnerBinding = (selection: ServiceSelection) => Promise<ServiceBinding | null>;
@@ -23,16 +24,42 @@ const macRunnerCommand: MacCommand = (file, ...args) => {
   return runMacCommand(executable, ...args);
 };
 
-function windowsRunnerRead(): NativeInvokeDeps {
-  const root = process.env.SystemRoot;
+class WindowsRunnerTempUnavailable extends Error {
+  constructor() { super("Windows service runner profile Temp directory is unavailable"); }
+}
+
+export function windowsRunnerRead({ env = process.env, home = () => os.userInfo().homedir,
+  lstat = lstatSync, spawn = spawnSync }: {
+  env?: NodeJS.ProcessEnv;
+  home?: () => string;
+  lstat?: (file: string) => Pick<Stats, "isDirectory" | "isSymbolicLink">;
+  spawn?: NativeSpawn;
+} = {}): NativeInvokeDeps {
+  const root = env.SystemRoot;
   if (!root || !/^[A-Za-z]:[\\/]/u.test(root)) throw new Error("Windows system root is unavailable");
   const system32 = path.win32.join(root, "System32");
   const shell = path.win32.join(system32, "WindowsPowerShell", "v1.0");
-  return { spawn: (_command, args, options) => spawnSync(path.win32.join(shell, "powershell.exe"), args, { ...options, env: {
-    SystemRoot: root, WINDIR: root, PATH: system32, PSModulePath: path.win32.join(shell, "Modules"),
-    TEMP: process.env.TEMP, TMP: process.env.TMP, USERPROFILE: os.userInfo().homedir,
-    KHEREP_SERVICE_PAYLOAD: options.env?.KHEREP_SERVICE_PAYLOAD,
-  } }) };
+  const profileTemp = () => {
+    try {
+      const profile = home();
+      if (profile && !profile.includes("\0") && fullyQualifiedPath(profile, "win32")) {
+        const temp = path.win32.join(profile, "AppData", "Local", "Temp");
+        const stat = lstat(temp);
+        if (stat.isDirectory() && !stat.isSymbolicLink()) return { profile, temp };
+      }
+    } catch {
+      // Profile and filesystem errors can contain paths.
+    }
+    throw new WindowsRunnerTempUnavailable();
+  };
+  return { spawn: (_command, args, options) => {
+    const { profile, temp } = profileTemp();
+    return spawn(path.win32.join(shell, "powershell.exe"), args, { ...options, env: {
+      SystemRoot: root, WINDIR: root, PATH: system32, PSModulePath: path.win32.join(shell, "Modules"),
+      TEMP: temp, TMP: temp, USERPROFILE: profile,
+      KHEREP_SERVICE_PAYLOAD: options.env?.KHEREP_SERVICE_PAYLOAD,
+    } });
+  } };
 }
 
 async function readInstalledRunner(selection: ServiceSelection): Promise<ServiceBinding | null> {
@@ -49,7 +76,10 @@ export async function resolveServiceRunnerBinding(asserted: AssertedBinding, rea
   const { configDir, workspace, ...selection } = asserted;
   let binding: ServiceBinding | null;
   try { binding = await read(selection); }
-  catch { throw new Error("installed service runner authority unavailable"); }
+  catch (error) {
+    if (error instanceof WindowsRunnerTempUnavailable) throw error;
+    throw new Error("installed service runner authority unavailable");
+  }
   if (!binding) throw new Error("installed service runner authority unavailable");
   const windows = binding.platform === "win32";
   const normal = (value: string) => windows ? path.win32.resolve(value).toLowerCase() : path.posix.resolve(value);
