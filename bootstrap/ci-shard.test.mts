@@ -21,6 +21,7 @@ const repo = path.resolve(import.meta.dirname, "..");
 const bootstrap = path.join(repo, "bootstrap");
 const workflow = fs.readFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "utf8").replace(/\r\n/g, "\n");
 const SELF = path.basename(import.meta.filename);
+const TYPE_WARNING = /^\(node:\d+\) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\r?\n\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\r?\n/gm;
 
 // The glob population of `node --test "bootstrap/*.test.mts"`, read here
 // rather than through the module under test.
@@ -94,7 +95,7 @@ test("the CLI emits the ordered repository-relative files for bootstrap-rest", (
   const expected = population.filter(file => !named.has(file)).map(file => "bootstrap/" + file);
   const result = spawnSync(process.execPath, [cli, "files", REST], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stderr, "");
+  assert.equal(result.stderr.replace(TYPE_WARNING, ""), "");
   assert.equal(result.stdout.replace(/\r\n/g, "\n"), expected.join("\n") + "\n");
 });
 
@@ -103,5 +104,5 @@ test("the CLI rejects extra arguments to list without printing shards", () => {
   const result = spawnSync(process.execPath, [cli, "list", "extra"], { encoding: "utf8" });
   assert.equal(result.status, 2, result.stderr);
   assert.equal(result.stdout, "");
-  assert.match(result.stderr, /^usage: ci-shard\.mts list \| files <shard> \| run <shard>\r?\n$/);
+  assert.match(result.stderr.replace(TYPE_WARNING, ""), /^usage: ci-shard\.mts list \| files <shard> \| run <shard>\r?\n$/);
 });

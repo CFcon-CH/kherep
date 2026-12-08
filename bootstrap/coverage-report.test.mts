@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { normalizeLcovPaths, relocateV8Report, validateLcov } from "./coverage-paths.mts";
 
 const cli = resolve("bootstrap/coverage-report.mts");
+const TYPE_WARNING = /^\(node:\d+\) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\r?\n\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\r?\n/gm;
 const sha = "a".repeat(40);
 function run(args: string[], cwd = process.cwd()) {
   return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
@@ -269,7 +270,7 @@ test("scanner verification rejects identity mismatch and absent or empty reports
         try {
           const result = run(["verify", "--output", output, "--root", root, ...identity()]);
           assert.equal(result.status, 1, result.stderr);
-          assert.equal(result.stderr.trim(), "coverage: LCOV source ownership mismatch");
+          assert.equal(result.stderr.replace(TYPE_WARNING, "").trim(), "coverage: LCOV source ownership mismatch");
           assert.doesNotMatch(result.stdout, /coverage: verified checkout/);
         } finally { writeFileSync(file, original); }
       });
