@@ -219,6 +219,31 @@ test("Windows startup rejects ambiguous ownership, unsupported actions and chang
   for (let attempt = 0; attempt < 7; attempt++) assert.equal(await adapter.readOwnedRunner(selection, current), null);
 });
 
+test("Windows startup refuses absent and mismatched readbacks before process provenance", async t => {
+  const { old } = setup(t);
+  const installed = snapshot(windowsManagedAction(old));
+  const persisted = { missing: false, definition: installed.definition.toString("base64"),
+    security: installed.security.toString("base64"), summary: installed.windows, running: true };
+  const differentExecutable = path.join(old.configRoot, "different-node.exe");
+  fs.writeFileSync(differentExecutable, "synthetic file, never executed");
+  const native = nativeResponder(t, {
+    "task-read": [
+      json({ missing: true }), json({ ...persisted, running: false }),
+      json({ ...persisted, summary: { ...persisted.summary, actions: [] } }), json(persisted), json(persisted),
+    ],
+    "current-user": [owner],
+  });
+  const runtime = { pid: 41, startedAt, nodeExecutable: old.nodeExecutable, source: old.source };
+  const adapter = new WindowsServiceAdapter();
+  for (const candidate of [runtime, runtime, runtime,
+    { ...runtime, source: { ...old.source, root: path.join(old.configRoot, "different-pin") } },
+    { ...runtime, nodeExecutable: differentExecutable },
+  ]) {
+    assert.equal(await adapter.readOwnedRunner(selector(old), candidate), null);
+  }
+  assert.deepEqual(native.map(call => call.call), ["task-read", "task-read", "task-read", "task-read", "task-read", "current-user"]);
+});
+
 test("process ownership needs the managed daemon and waits until its descendants are gone", async t => {
   const { old } = setup(t);
   const calls = nativeResponder(t, { "process-provenance": [

@@ -100,6 +100,47 @@ test("a regular source pin still verifies its archived bytes", (t) => {
   assert.equal(result.verified, true);
 });
 
+test("an invalid source manifest entry is refused before any archived payload is read", (t) => {
+  const root = pin(t);
+  const file = path.join(root, SOURCE_MANIFEST);
+  const manifest = JSON.parse(fs.readFileSync(file, "utf8")) as ReturnType<typeof createSourceManifest>;
+  const [entry, ...remaining] = manifest.files;
+  assert.ok(entry);
+  fs.writeFileSync(file, JSON.stringify({
+    ...manifest, files: [{ ...entry, mode: "120000" }, ...remaining],
+  }));
+
+  const canonical = fs.realpathSync.native(root);
+  const payloads = new Set(manifest.files.map(item => path.resolve(canonical, item.path)));
+  const read = fs.readFileSync;
+  let payloadReads = 0;
+  t.mock.method(fs, "readFileSync", ((...args: Parameters<typeof read>) => {
+    if (typeof args[0] === "string" && payloads.has(path.resolve(args[0]))) payloadReads++;
+    return read(...args);
+  }) as typeof read);
+
+  assert.throws(() => captureSourceIdentity(root), { message: "source pin manifest is invalid" });
+  assert.equal(payloadReads, 0);
+});
+
+test("matching archived files cannot repair a mismatched manifest aggregate digest", (t) => {
+  const root = pin(t);
+  assert.equal(captureSourceIdentity(root).verified, true);
+
+  const file = path.join(root, SOURCE_MANIFEST);
+  const manifest = JSON.parse(fs.readFileSync(file, "utf8")) as ReturnType<typeof createSourceManifest>;
+  const payloads = manifest.files.map(entry => path.join(root, entry.path));
+  const original = payloads.map(entry => fs.readFileSync(entry));
+  const wrong = "0".repeat(64);
+  assert.notEqual(manifest.filesDigest, wrong);
+  const altered = JSON.stringify({ ...manifest, filesDigest: wrong });
+  fs.writeFileSync(file, altered);
+
+  assert.throws(() => captureSourceIdentity(root), { message: "source pin manifest digest does not match its files" });
+  assert.equal(fs.readFileSync(file, "utf8"), altered);
+  assert.deepEqual(payloads.map(entry => fs.readFileSync(entry)), original);
+});
+
 for (const redirect of ["manifest", "inventory parent"] as const) {
   test(`a linked ${redirect} refuses before any outside payload read`, (t) => {
     const root = pin(t);
