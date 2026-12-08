@@ -89,10 +89,11 @@ async function characterize(variant: Scenario): Promise<void> {
   let watchProjection = false, expectedAdvisory = false;
   const inbox = await import("./inbox.mts");
   mock.module(new URL("./inbox.mts", import.meta.url).href, { namedExports: { ...inbox,
-    writeJsonAtomic: (file: string, value: unknown, deps?: AtomicWriteDeps) => {
+    writeJsonAtomic: (file: Parameters<typeof inbox.writeJsonAtomic>[0], value: unknown, deps?: AtomicWriteDeps) => {
       if (!deps?.durable) return inbox.writeJsonAtomic(file, value, deps);
       const result = inbox.writeJsonAtomic(file, value, { ...deps, durable: true });
-      if (watchProjection && file === paths.sessions && process.platform === "win32" && result === "windows-directory-sync-unsupported") {
+      const requested = typeof file === "string" ? file : file.requested;
+      if (watchProjection && requested === paths.sessions && process.platform === "win32" && result === "windows-directory-sync-unsupported") {
         expectedAdvisory = true;
       }
       return result;
