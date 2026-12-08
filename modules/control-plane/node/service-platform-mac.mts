@@ -14,7 +14,9 @@ import {
 import { defaultMacSignal, reclaimMacStop, type MacSignal } from "./service-platform-mac-reclaim.mts";
 import { attestMacNoContextStop, beforeStopEffect } from "./service-platform-mac-stop.mts";
 import { assertWritableOverLoaded, realMacWriteClock, type MacWriteClock } from "./service-platform-mac-write-guard.mts";
-import type { NativeServiceSnapshot, ServiceAdapter, ServiceBinding, ServiceStopContext, ServiceStopProof } from "./service-types.mts";
+import type {
+  NativeServiceSnapshot, ServiceAdapter, ServiceBinding, ServiceRunnerIdentity, ServiceSelection, ServiceStopContext, ServiceStopProof,
+} from "./service-types.mts";
 
 export { MAC_EXECUTABLE_PROBE, macAclAbsent } from "./service-platform-mac-native.mts";
 
@@ -53,7 +55,7 @@ export class MacServiceAdapter implements ServiceAdapter {
 
   #file(name: string): string { return path.join(this.#agents, `${validateServiceName(name)}.plist`); }
   #receiptKey(serviceName: string, pid: number): string { return `${serviceName}\0${pid}`; }
-  #probe(binding: ServiceBinding): MacLaunchAgentProbe {
+  #probe(binding: ServiceSelection): MacLaunchAgentProbe {
     return probeMacLaunchAgent(this.#run, this.#uid, validateServiceName(binding.serviceName));
   }
 
@@ -79,7 +81,7 @@ export class MacServiceAdapter implements ServiceAdapter {
 
   async currentUser(): Promise<string> { return os.userInfo().username; }
 
-  async read(binding: ServiceBinding): Promise<NativeServiceSnapshot | null> {
+  async read(binding: ServiceSelection): Promise<NativeServiceSnapshot | null> {
     if (binding.taskPath) throw new Error("task paths apply only to Windows Scheduled Tasks");
     const serviceName = binding.serviceName;
     const file = this.#file(serviceName);
@@ -110,6 +112,27 @@ export class MacServiceAdapter implements ServiceAdapter {
     const pid = after.kind === "loaded" ? after.pid : undefined;
     return { definition, security: metadata, running: pid ? true : after.kind === "absent" ? false : "unknown",
       ...(pid ? { pid } : {}), mac };
+  }
+
+  async readOwnedRunner(selection: ServiceSelection, runtime: ServiceRunnerIdentity): Promise<ServiceBinding | null> {
+    const snapshot = await this.read(selection);
+    if (!snapshot?.mac || snapshot.running !== true || snapshot.pid !== runtime.pid) return null;
+    const security = JSON.parse(snapshot.security.toString("utf8")) as { uid: number; gid: number; mode: number; acl: string };
+    if (security.uid !== this.#uid || security.gid !== this.#gid || !Number.isInteger(security.mode)
+      || (security.mode & 0o022) !== 0 || security.acl !== "absent") return null;
+    const label = snapshot.mac.Label;
+    const args: unknown = snapshot.mac.ProgramArguments;
+    if (typeof label !== "string" || label !== selection.serviceName || !Array.isArray(args)
+      || args.length !== 8 || !args.every((value): value is string => typeof value === "string")
+      || ![args[0], args[3], args[7]].every(value => path.isAbsolute(value) && !value.includes("\0"))) return null;
+    const binding: ServiceBinding = { serviceName: label, platform: this.platform, source: runtime.source,
+      nodeExecutable: args[0], configRoot: args[3], workspace: args[7] };
+    await this.validateManaged(snapshot, binding);
+    if (fs.realpathSync.native(binding.nodeExecutable) !== fs.realpathSync.native(runtime.nodeExecutable)
+      || !await this.processOwned(runtime.pid, binding, runtime.startedAt)) return null;
+    const checked = await this.read(selection);
+    return checked?.pid === runtime.pid && checked.definition.equals(snapshot.definition)
+      && checked.security.equals(snapshot.security) ? binding : null;
   }
 
   async fresh(binding: ServiceBinding): Promise<Buffer> {

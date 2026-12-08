@@ -14,6 +14,14 @@ export interface ServiceBinding {
   source: SourceIdentity;
 }
 
+export type ServiceSelection = Pick<ServiceBinding, "serviceName" | "taskPath">;
+export interface ServiceRunnerIdentity {
+  pid: number;
+  startedAt: string;
+  nodeExecutable: string;
+  source: SourceIdentity;
+}
+
 export interface ServiceAction { executable: string; arguments: string; workingDirectory?: string }
 
 export interface WindowsServiceSummary {

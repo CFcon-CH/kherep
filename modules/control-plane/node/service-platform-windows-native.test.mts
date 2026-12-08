@@ -11,6 +11,7 @@ import {
   windowsTaskProvenanceValid,
 } from "./service-platform-windows.mts";
 import { WINDOWS_PROCESS_PROVENANCE_SCRIPT, WINDOWS_STOP_SCRIPT } from "./service-platform-windows-process.mts";
+import { resolveServiceRunnerBinding } from "./service-runner-binding.mts";
 import { supervisorArguments } from "./service-supervisor-data.mts";
 import { setup } from "./service-transaction-fixture.mts";
 import {
@@ -169,6 +170,54 @@ function provenance(binding: ServiceBinding, descendants: number) {
     enginePid: 7, engineInAncestry: true, matchingEngineTasks: 1, supervisorPid: 40, supervisorOwner: true,
     daemonDirectChild: true, supervisorChildren: 1, daemonDescendants: descendants });
 }
+
+test("Windows startup attests the installed custom root while its proof child is present", async t => {
+  const { old } = setup(t);
+  const binding = { ...old, configRoot: String.raw`D:\Configured service\scope é`, workspace: String.raw`D:\Work Folder` };
+  const installed = snapshot(windowsManagedAction(binding));
+  const definition = installed.definition.toString("base64");
+  const security = installed.security.toString("base64");
+  const persisted = { missing: false, definition, security, summary: installed.windows, running: true };
+  const native = nativeResponder(t, { "task-read": [json(persisted), json(persisted)],
+    "current-user": [owner], "process-provenance": [provenance(binding, 1)] });
+  const adapter = new WindowsServiceAdapter();
+  const selection = selector(old);
+  const claim = { ...selection, configDir: binding.configRoot.toUpperCase(), workspace: binding.workspace };
+  const env = process.env.KHEREP_CONFIG_DIR;
+  process.env.KHEREP_CONFIG_DIR = String.raw`E:\Unrelated invocation`;
+  t.after(() => { if (env === undefined) delete process.env.KHEREP_CONFIG_DIR; else process.env.KHEREP_CONFIG_DIR = env; });
+  const verified = await resolveServiceRunnerBinding(claim, chosen => {
+    assert.deepEqual(chosen, selection);
+    return adapter.readOwnedRunner(chosen, { pid: 41, startedAt, nodeExecutable: old.nodeExecutable, source: old.source });
+  });
+  assert.deepEqual(verified, binding);
+  assert.deepEqual(native.map(item => item.call), ["task-read", "current-user", "process-provenance", "task-read"]);
+  assert.deepEqual(native[2].payload.runnerSnapshot, { definition, security });
+});
+
+test("Windows startup rejects ambiguous ownership, unsupported actions and changed native definitions", async t => {
+  const { old } = setup(t);
+  const selection = selector(old);
+  const current = { pid: 41, startedAt, nodeExecutable: old.nodeExecutable, source: old.source };
+  const installed = snapshot(windowsManagedAction(old));
+  const definition = installed.definition.toString("base64");
+  const security = installed.security.toString("base64");
+  const persisted = { missing: false, definition, security, summary: installed.windows, running: true };
+  const process = (changes: object) => json({ ...JSON.parse(provenance(old, 1)), ...changes });
+  nativeResponder(t, { "task-read": [
+    json(persisted),
+    json(persisted), json(persisted), json(persisted), json(persisted), json(persisted),
+    json({ ...persisted, security: Buffer.from("new descriptor").toString("base64") }),
+    json({ ...persisted, summary: { ...persisted.summary, actions: [{ executable: "powershell.exe", arguments: "-File unsupported.ps1" }] } }),
+  ], "current-user": [owner], "process-provenance": [
+    process({ supervisorOwner: false }), process({ daemonDirectChild: false }), process({ daemonDescendants: undefined }),
+    process({ commandLine: [old.nodeExecutable, ...managedArguments({ ...old, configRoot: path.join(old.configRoot, "decoy") })]
+      .map(quoteWindowsArg).join(" ") }),
+    process({ supervisorCreated: "2026-10-14T10:00:01Z" }), process({}),
+  ] });
+  const adapter = new WindowsServiceAdapter();
+  for (let attempt = 0; attempt < 7; attempt++) assert.equal(await adapter.readOwnedRunner(selection, current), null);
+});
 
 test("process ownership needs the managed daemon and waits until its descendants are gone", async t => {
   const { old } = setup(t);

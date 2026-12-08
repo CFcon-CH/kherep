@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { daemonArgumentsMatch, windowsArgs } from "./service-definitions.mts";
+import { daemonArgumentsMatch, managedArguments, windowsArgs } from "./service-definitions.mts";
 import type { NativeServiceSnapshot, ServiceBinding } from "./service-types.mts";
 
 export interface WindowsProvenance {
@@ -57,7 +57,7 @@ interface WindowsProcessObservation extends WindowsProvenance {
 
 export function windowsProcessObservation(
   snapshot: NativeServiceSnapshot, process: WindowsProcessObservation, binding: ServiceBinding,
-  pid: number, startedAt: string, sourceRoot: string,
+  pid: number, startedAt: string, sourceRoot: string, managedOnly = false,
 ): WindowsQuiescenceObservation | null {
   if (process.missing || process.executable?.toLowerCase() !== path.resolve(binding.nodeExecutable).toLowerCase()) return null;
   const argv = process.commandLine ? windowsArgs(process.commandLine) : [];
@@ -65,10 +65,15 @@ export function windowsProcessObservation(
   const supervisorCreated = Date.parse(process.supervisorCreated ?? "");
   const expectedStarted = Date.parse(startedAt);
   const state = windowsProvenanceState(process);
+  const expected = managedOnly ? managedArguments(binding) : undefined;
+  const argumentsMatch = expected
+    ? argv.length === expected.length + 1 && expected.every((value, index) => argv[index + 1] === value)
+    : daemonArgumentsMatch(argv.slice(1), binding, sourceRoot);
   if (state === "invalid" || argv.length <= 1
     || path.resolve(argv[0]).toLowerCase() !== path.resolve(binding.nodeExecutable).toLowerCase()
-    || !daemonArgumentsMatch(argv.slice(1), binding, sourceRoot) || !Number.isFinite(created) || !Number.isFinite(expectedStarted)
-    || Math.abs(expectedStarted - created) > 60_000 || !Number.isFinite(supervisorCreated)) return null;
+    || !argumentsMatch || !Number.isFinite(created) || !Number.isFinite(expectedStarted)
+    || Math.abs(expectedStarted - created) > 60_000 || !Number.isFinite(supervisorCreated)
+    || (managedOnly && supervisorCreated > created)) return null;
   return { state, definition: snapshot.definition, security: snapshot.security, daemonPid: pid,
     daemonStartedAt: process.created, supervisorPid: process.supervisorPid, supervisorStartedAt: process.supervisorCreated };
 }
