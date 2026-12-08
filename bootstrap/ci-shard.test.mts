@@ -87,3 +87,21 @@ test("the CLI lists the shards and refuses an unknown one by name", () => {
   assert.notEqual(unknown.status, 0);
   assert.match(unknown.stderr, /no-such-shard/);
 });
+
+test("the CLI emits the ordered repository-relative files for bootstrap-rest", () => {
+  const cli = path.join(bootstrap, "ci-shard.mts");
+  const named = new Set(Object.values(NAMED).flat());
+  const expected = population.filter(file => !named.has(file)).map(file => "bootstrap/" + file);
+  const result = spawnSync(process.execPath, [cli, "files", REST], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.equal(result.stdout.replace(/\r\n/g, "\n"), expected.join("\n") + "\n");
+});
+
+test("the CLI rejects extra arguments to list without printing shards", () => {
+  const cli = path.join(bootstrap, "ci-shard.mts");
+  const result = spawnSync(process.execPath, [cli, "list", "extra"], { encoding: "utf8" });
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /^usage: ci-shard\.mts list \| files <shard> \| run <shard>\r?\n$/);
+});

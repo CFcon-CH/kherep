@@ -1,7 +1,7 @@
 import { producers } from "./coverage-artifacts.mts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, cpSync, realpathSync, existsSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, cpSync, realpathSync, existsSync, symlinkSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -53,6 +53,52 @@ test("coverage manifest rejects missing and zero-byte producer data", () => {
       assert.notEqual(result.status, 0, name); assert.match(result.stderr, /coverage:/);
       console.log(`negative ${name}: exit ${result.status}, ${result.stderr.trim()}`);
     }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+function runWorkerManifest(root: string, artifact: string, input: string) {
+  return run(["manifest", "--producer", "worker", "--artifact", artifact, "--input", input,
+    "--root", root, ...identity(), "--test-outcome", "success"]);
+}
+
+for (const placement of ["separate input", "in-place input"] as const) {
+  test("Worker manifest preserves the LCOV bytes with " + placement, () => {
+    const root = fixture();
+    try {
+      const artifact = join(root, "artifact");
+      mkdirSync(artifact);
+      const output = join(artifact, "lcov.info");
+      const input = placement === "in-place input" ? output : join(root, "lcov.info");
+      const lcov = "SF:src/first/same.mts\nDA:1,1\nLF:1\nLH:1\nend_of_record\n";
+      writeFileSync(input, lcov);
+      const earlier = new Date("2020-01-02T03:04:05Z");
+      utimesSync(input, earlier, earlier);
+      const before = statSync(input).mtimeMs;
+
+      const result = runWorkerManifest(root, artifact, input);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), "coverage: manifest worker success");
+      assert.equal(readFileSync(output, "utf8"), lcov);
+      assert.equal(statSync(input).mtimeMs, before);
+      assert.deepEqual(JSON.parse(readFileSync(join(artifact, "manifest.json"), "utf8")), {
+        producer: "worker", runId: "123", attempt: "2", checkoutSha: sha,
+        testOutcome: "success", sourceRootUrl: pathToFileURL(root + "/").href,
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+test("Worker manifest rejects a zero-byte LCOV before writing either file", () => {
+  const root = fixture();
+  try {
+    const artifact = join(root, "artifact"), input = join(root, "lcov.info");
+    writeFileSync(input, "");
+    const result = runWorkerManifest(root, artifact, input);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /coverage: .*empty/);
+    assert.deepEqual(readdirSync(artifact), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -202,7 +248,7 @@ test("coverage rejects inconsistent function and branch totals", () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("scanner verification rejects identity mismatch and absent or empty reports", () => {
+test("scanner verification rejects identity mismatch and absent or empty reports", async t => {
   const root = fixture();
   try {
     const input = artifacts(root); const output = join(root, "coverage");
@@ -212,6 +258,22 @@ test("scanner verification rejects identity mismatch and absent or empty reports
     writeFileSync(join(output, "worker/lcov.info"), normalizeLcovPaths(readFileSync(join(input, "coverage-worker-123-2/lcov.info"), "utf8"), root, join(root, "modules/control-plane/worker")));
     const later = run(["verify", "--output", output, "--root", root, ...identity(), "--consumer-attempt", "10", "--artifact-name", "sonar-coverage-123-2"]);
     assert.equal(later.status, 0, later.stderr);
+    const nodeLcov = join(output, "node/lcov.info"), workerLcov = join(output, "worker/lcov.info");
+    const nodeReport = readFileSync(nodeLcov), workerReport = readFileSync(workerLcov);
+    for (const [family, file, original, other] of [
+      ["Node", nodeLcov, nodeReport, workerReport],
+      ["Worker", workerLcov, workerReport, nodeReport],
+    ] as const) {
+      await t.test("refuses a valid report from the wrong source family in the " + family + " output", () => {
+        writeFileSync(file, other);
+        try {
+          const result = run(["verify", "--output", output, "--root", root, ...identity()]);
+          assert.equal(result.status, 1, result.stderr);
+          assert.equal(result.stderr.trim(), "coverage: LCOV source ownership mismatch");
+          assert.doesNotMatch(result.stdout, /coverage: verified checkout/);
+        } finally { writeFileSync(file, original); }
+      });
+    }
     for (const extra of [["--consumer-attempt", "1"], ["--consumer-attempt", "02"], ["--artifact-name", "sonar-coverage-123-3"]]) assert.notEqual(run(["verify", "--output", output, "--root", root, ...identity(), ...extra]).status, 0);
     for (const [key, value] of [["--checkout-sha", "b".repeat(40)], ["--attempt", "3"], ["--run-id", "999"]]) {
       const args = identity(); args[args.indexOf(key) + 1] = value;
