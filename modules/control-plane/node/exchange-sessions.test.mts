@@ -8,6 +8,7 @@ import test from "node:test";
 import type { SessionInfo } from "../protocol.mts";
 import { listenerDir } from "./autonomy.mts";
 import { nodePaths, type NodePaths } from "./config.mts";
+import { pinIdentityStateRoot } from "./identity-state-path.mts";
 import { startDaemon, SESSIONS_INTERVAL_MS } from "./daemon.mts";
 import { attachCodexTitles } from "./codex-titles.mts";
 import { recordingSessions, writeLocalSessions } from "./exchange-sessions.mts";
@@ -112,15 +113,22 @@ test("T9: the daemon's periodic session snapshot reads no inbox record file in i
   let open = false;
   let checks = 0;
   let reads = 0;
+  const projection = pinIdentityStateRoot(node.paths.dir).file("projection", node.paths.sessions).current();
+  const inboxPrefixes = [node.paths.inbox, fs.realpathSync.native(node.paths.inbox)].map(dir => dir + path.sep);
+  let projectionRenames = 0;
   const [read, rename] = [fs.readFileSync, fs.renameSync];
   t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
     const file = String(args[0]);
-    if (open && file.startsWith(node.paths.inbox + path.sep) && file.endsWith(".json") && !file.includes(`${path.sep}receipts${path.sep}`)) reads++;
+    if (open && inboxPrefixes.some(prefix => file.startsWith(prefix)) && file.endsWith(".json") && !file.includes(`${path.sep}receipts${path.sep}`)) reads++;
     return Reflect.apply(read, fs, args);
   });
   t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
-    if (armed && String(args[1]) === node.paths.sessions) open = true;
-    return Reflect.apply(rename, fs, args);
+    const result = Reflect.apply(rename, fs, args);
+    if (armed && String(args[1]) === projection) {
+      projectionRenames++;
+      open = true;
+    }
+    return result;
   });
   t.mock.method(globalThis.WebSocket.prototype, "send", () => { if (open) checks++; open = false; });
   let n = 0; // a new listing every time, so every snapshot publishes a frame
@@ -136,6 +144,7 @@ test("T9: the daemon's periodic session snapshot reads no inbox record file in i
   assert.ok(snapshot, "the snapshot interval was set");
   armed = true;
   await until(() => { snapshot.callback(); return checks > 0; }, logs); // a tick returns early while a listing runs
+  assert.ok(projectionRenames > 0, "the guarded projection was observed");
   assert.equal(reads, 0, `the periodic snapshot's refusal check read ${reads} inbox record file(s)`);
   handle.stop();
   await handle.done;

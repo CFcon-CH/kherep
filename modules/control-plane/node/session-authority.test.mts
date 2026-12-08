@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { nodePaths } from "./config.mts";
+import { pinIdentityStateRoot } from "./identity-state-path.mts";
 import { createAdmissionAuthority, authorityStatus, observeForAuthority, stopAuthority } from "./session-authority.mts";
 import { publishSynthetic, syntheticListing } from "./session-authority-fixture.mts";
 import { attachLiveness } from "./liveness-pass.mts";
@@ -72,13 +73,19 @@ test("background publisher faults the same authority as direct listing and boot-
   publishSynthetic(paths, [closed], now, [], a);
   assert.equal(closedReference(paths, target.sessionId, now, a), true);
   assert.equal(closedReference(paths, target.sessionId, now, createAdmissionAuthority(paths)), false);
+  const projection = pinIdentityStateRoot(paths.dir).file("projection", paths.sessions).current();
+  let injections = 0;
   const rename = fs.renameSync;
   t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
-    if (String(args[1]) === paths.sessions) throw new Error("generated background failure");
+    if (String(args[1]) === projection) {
+      injections++;
+      throw new Error("generated background failure");
+    }
     return Reflect.apply(rename, fs, args);
   });
   const client = { canPublishSessions: () => true, sessionFrames: () => [], invalidateSessionsSnapshot: () => {} } as unknown as NodeClient;
   await assert.rejects(recordAndPublishSessions(client, paths, syntheticListing(a, [], [closed], now), () => true, () => {}, new AbortController().signal, undefined, a));
+  assert.equal(injections, 1);
   assert.equal(authorityStatus(a), "faulted");
   assert.equal(closedReference(paths, target.sessionId, now, a), false);
 });
