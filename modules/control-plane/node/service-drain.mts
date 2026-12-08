@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { NodePaths } from "./config.mts";
+import { publishPreparedFile } from "./inbox.mts";
 import { classifyExclusiveCreate, CONTENTION_ATTEMPTS, CONTENTION_PAUSE_MS, pauseSync } from "./lock-contention.mts";
 import { defaultServiceOwnerProbe, type ServiceFileOwner, type ServiceOwnerProbe } from "./service-owner-probe.mts";
 
@@ -48,10 +49,16 @@ export function acquireServiceOwnerFile(file: string, activeMessage: string, pro
   return acquireOwnerFile(file, activeMessage, probe, { left: CONTENTION_ATTEMPTS });
 }
 
-function openOwnerFile(file: string, activeMessage: string, budget: { left: number }): number {
+export function acquirePreparedServiceOwnerFile(file: string, activeMessage: string, probe: ServiceOwnerProbe = defaultServiceOwnerProbe): () => void {
+  return acquireOwnerFile(file, activeMessage, probe, { left: CONTENTION_ATTEMPTS }, true);
+}
+
+function installOwner(file: string, activeMessage: string, budget: { left: number }, bytes?: string): number | undefined {
   for (;;) {
     try {
-      return fs.openSync(file, "wx", 0o600);
+      if (bytes === undefined) return fs.openSync(file, "wx", 0o600);
+      publishPreparedFile(file, bytes);
+      return;
     } catch (error) {
       if (classifyExclusiveCreate(error) !== "retry") throw error;
       if (--budget.left <= 0) throw new Error(`${activeMessage}; its owner file cannot be created`, { cause: error });
@@ -60,14 +67,15 @@ function openOwnerFile(file: string, activeMessage: string, budget: { left: numb
   }
 }
 
-function acquireOwnerFile(file: string, activeMessage: string, probe: ServiceOwnerProbe, budget: { left: number }): () => void {
+function acquireOwnerFile(file: string, activeMessage: string, probe: ServiceOwnerProbe, budget: { left: number },
+  prepared = false): () => void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const owner = probe.current();
   const bytes = `${JSON.stringify(owner)}\n`;
   for (let attempt = 0; attempt < 2; attempt++) {
-    let handle: number;
+    let handle: number | undefined;
     try {
-      handle = openOwnerFile(file, activeMessage, budget);
+      handle = installOwner(file, activeMessage, budget, prepared ? bytes : undefined);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       let existing: ReturnType<typeof readOwner>;
@@ -75,7 +83,7 @@ function acquireOwnerFile(file: string, activeMessage: string, probe: ServiceOwn
       const active = probe.active(existing.owner);
       if (active === true) throw new Error(activeMessage);
       if (active === "unknown") throw new Error(`${activeMessage}; its owner cannot be verified`);
-      const releaseReclaim = acquireOwnerFile(`${file}.reclaim`, `${activeMessage}; stale reclaim is already active`, probe, budget);
+      const releaseReclaim = acquireOwnerFile(`${file}.reclaim`, `${activeMessage}; stale reclaim is already active`, probe, budget, prepared);
       try {
         let claimed: ReturnType<typeof readOwner>;
         try { claimed = readOwner(file); }
@@ -91,17 +99,19 @@ function acquireOwnerFile(file: string, activeMessage: string, probe: ServiceOwn
       } finally { releaseReclaim(); }
       continue;
     }
-    let closing = false;
-    try {
-      fs.writeFileSync(handle, bytes);
-      fs.fsyncSync(handle);
-      closing = true;
-      fs.closeSync(handle);
-    } catch (error) {
-      // Closed at most once, then the caller's own file is removed; a failed removal leaves it for manual cleanup.
-      if (!closing) try { fs.closeSync(handle); } catch { /* the write failed already */ }
-      try { fs.rmSync(file, { force: true }); } catch { /* the original error is rethrown */ }
-      throw error;
+    if (handle !== undefined) {
+      let closing = false;
+      try {
+        fs.writeFileSync(handle, bytes);
+        fs.fsyncSync(handle);
+        closing = true;
+        fs.closeSync(handle);
+      } catch (error) {
+        // Closed at most once, then the caller's own file is removed; a failed removal leaves it for manual cleanup.
+        if (!closing) try { fs.closeSync(handle); } catch { /* the write failed already */ }
+        try { fs.rmSync(file, { force: true }); } catch { /* the original error is rethrown */ }
+        throw error;
+      }
     }
     return () => {
       try { if (fs.readFileSync(file, "utf8") === bytes) fs.rmSync(file); }

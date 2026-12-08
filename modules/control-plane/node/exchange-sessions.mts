@@ -4,6 +4,8 @@ import { listenerDir } from "./autonomy.mts";
 import { listingCodexTitles, withCodexTitles } from "./codex-titles.mts";
 import { labelsFile, policyStamp, readBindingView, recordLocalLabels } from "./session-labels.mts";
 import { attachIdentitySnapshot, uniqueSourceRows } from "./session-identity.mts";
+import { IDENTITY_PUBLICATION_ERRORS, IdentityPublicationWait, prepareIdentityPublication, type IdentityPublicationState } from "./identity-publication-state.mts";
+import { withIdentityPublicationWriter, type IdentityPublisher } from "./identity-publication-writer.mts";
 import { currentIdentity } from "../protocol-session-identity.mts";
 import { commitAuthority, faultAuthority, observationBelongs, revokeAuthority, type AdmissionAuthority } from "./session-authority.mts";
 import { listingObservation } from "./liveness-pass.mts";
@@ -27,14 +29,17 @@ const LISTED_FRESH_MS = 3 * 60_000; // As closed-delivery.mts LISTING_FRESH_MS.
 
 // claudeListed: the Claude session ids of a complete Claude listing; without it no row says listed.
 export function writeLocalSessions(paths: NodePaths, sessions: SessionInfo[], now: number = Date.now(), generation = readLivenessSnapshot(paths)?.generation,
-  claudeListed?: ReadonlySet<string>): void {
+  claudeListed?: ReadonlySet<string>, publication?: IdentityPublicationState) {
   ensureDir(paths.dir);
   const local: LocalSession[] = sessions.map((s) => ({ sessionId: s.sessionId, ...(s.name ? { name: s.name } : {}), ...(s.title ? { title: s.title } : {}),
     runtime: s.runtime, state: s.state, ...(claudeListed && s.runtime === "claude-code" ? { listed: claudeListed.has(s.sessionId) } : {}) }));
   let witness:unknown;
-  try { witness=readJson<{labelBindingEpoch?:unknown}>(paths.sessions)?.labelBindingEpoch; }
+  if (publication?.blankProjection && !fs.readFileSync(paths.sessions).equals(publication.blankProjection))
+    throw new Error("identity-local-state-invalid");
+  if (publication?.historyUnavailable) witness = "history-unavailable";
+  else try { witness=readJson<{labelBindingEpoch?:unknown}>(paths.sessions)?.labelBindingEpoch; }
   catch { witness="history-unavailable"; }
-  writeJsonAtomic(paths.sessions, { ...(witness === undefined ? {} : {labelBindingEpoch:witness}), generation, sessions: local, unseen: [...unlistedRuntimes(sessions)], updatedAt: new Date(now).toISOString() });
+  return writeJsonAtomic(paths.sessions, { ...(witness === undefined ? {} : {labelBindingEpoch:witness}), generation, sessions: local, unseen: [...unlistedRuntimes(sessions)], updatedAt: new Date(now).toISOString() }, { durable: true });
 }
 
 export function readLocalSessions(paths: NodePaths, now: number = Date.now()): LocalSession[] {
@@ -60,7 +65,7 @@ export function addLocalSession(paths: NodePaths, session: { sessionId: string; 
     .filter((s): s is LocalSession => snapshotObject(s) && typeof s.sessionId === "string")
     .filter((s) => s.sessionId !== session.sessionId || s.runtime !== undefined);
   const listed = sessions.some((s) => s.sessionId === session.sessionId);
-  writeJsonAtomic(paths.sessions, { ...value, generation: readLivenessSnapshot(paths)?.generation, sessions: listed ? sessions : [...sessions, { ...session, state: "unknown" }] });
+  writeJsonAtomic(paths.sessions, { ...value, sessions: listed ? sessions : [...sessions, { ...session, state: "unknown" }] }, { durable: true });
 }
 
 // The name sessions.json records for a local session id, if any.
@@ -148,9 +153,13 @@ export type RecordedSessions = ((signal?: AbortSignal, pending?: CodexActivitySt
   begin(): SessionDiscovery;
   record(listed: SessionInfo[], discovery: SessionDiscovery, signal?: AbortSignal, pending?: CodexActivityStamp): Promise<SessionInfo[]>;
 };
+const reportedDirectorySync = new Set<string>();
+const reportedRecoveryWatermark = new Set<string>();
+
 export function recordingSessions(paths: NodePaths, list: (signal?: AbortSignal) => Promise<SessionInfo[]>, log: (line: string) => void,
   now: () => number = Date.now, undeliverableAfterMs: number = UNDELIVERABLE_AFTER_MS,
-  records?: () => InboxRecord[], authority?: AdmissionAuthority, discovery?:SessionDiscovery, codexActivity?: CodexActivity): RecordedSessions {
+  records?: () => InboxRecord[], authority?: AdmissionAuthority, discovery?:SessionDiscovery, codexActivity?: CodexActivity,
+  watermark?: () => number | null | undefined, publisher?: IdentityPublisher): RecordedSessions {
   if (codexActivity) codexActivities.set(paths.dir, codexActivity);
   const record = async (signal?: AbortSignal, pending?: CodexActivityStamp): Promise<SessionInfo[]> => {
     const {sequence,stamp}=discovery??beginSessionDiscovery(paths);
@@ -159,68 +168,88 @@ export function recordingSessions(paths: NodePaths, list: (signal?: AbortSignal)
     signal?.throwIfAborted();
     if(discoveries.get(paths.dir)!==sequence) throw new Error("superseded session listing");
     const observedAt = now();
-    const observation = listingObservation(listed);
-    const prior = readLocalSessions(paths);
-    const previousSnapshot = readLivenessSnapshot(paths);
-    // Unsupported/partial metadata cannot remove a previously addressable row.
-    const rows: SessionInfo[] = uniqueSourceRows(listed);
-    const supplied = observation?.status === "value" && observationReason(observation, observedAt) === null ? observation.value : [];
-    const unseen = unlistedRuntimes(listed);
-    // Carry prior identities into classification. Visibility is decided only
-    // after the lifecycle ledger has accepted/rejected the supplied events.
-    const listedRows = rows.length;
-    for (const { listed: _listed, ...s } of prior) if (s.runtime && !rows.some(r => targetKey(r) === targetKey({ runtime: s.runtime!, sessionId: s.sessionId }))) {
-      rows.push({ ...s, runtime: s.runtime, state: "unknown" });
-    }
-    // Issue #828: a carried Codex row takes the title read for this listing.
-    rows.push(...withCodexTitles(boundedCarry(paths, rows.splice(listedRows), records, log), listingCodexTitles(listed) ?? new Map()));
-    const evidence: SessionEvidence[] = rows.flatMap(s => {
-      const matches = supplied.filter(e => targetKey(e) === targetKey(s));
-      return matches.length ? matches.map(e => ({ ...e })) : [{ runtime: s.runtime, sessionId: s.sessionId,
-        app: { status: "unknown" as const, observedAt: listed.some(r => targetKey(r) === targetKey(s)) ? observation?.observedAt ?? observedAt
-            : previousSnapshot?.sessions.find(v => targetKey(v) === targetKey(s))?.observedAt ?? observedAt, complete: false as const,
-          source: "unsupported" as const, reasonCode: observation?.status === "unknown" ? observation.reasonCode : "unsupported" as const } }];
-    });
-    for (const e of supplied) if (!rows.some(v => targetKey(v) === targetKey(e))) evidence.push({ ...e });
-    markUnseen(rows, unseen);
-    mergeClaudeHooks(paths, rows, evidence, observedAt);
-    mergeCodexHooks(paths, listed, evidence, observedAt, codexActivity ?? codexActivities.get(paths.dir), pending);
-    let sessions: SessionInfo[];
-    try {
-    const trusted = observationBelongs(authority, observation);
-    const safeEvidence = trusted ? evidence : evidence.map(({ lifecycle: _untrusted, ...e }) => e);
-    const snapshot = publishLiveness(paths, safeEvidence, observedAt, listed);
-    sessions = rows.filter(s => snapshot.sessions.some(v => targetKey(v) === targetKey(s)) || snapshot.tombstones.some(v => targetKey(v) === targetKey(s))).flatMap(s => {
-      const verdict = sessionVerdict(paths, s, observedAt);
-      const rawPresent = listed.some(r => targetKey(r) === targetKey(s));
-      const completeRuntime = observation && observationReason(observation, observedAt) === null
-        && !unseen.includes("*") && !unseen.includes(s.runtime);
-      // Preserve the old complete-absence closed fallback eligibility, while
-      // UNKNOWN and partial identities remain addressable. Terminal visibility
-      // always follows the accepted ledger verdict, never raw lifecycle input.
-      const omittedClosed = !rawPresent && completeRuntime && verdict.state === "closed";
-      const events = supplied.filter(e => targetKey(e) === targetKey(s)).flatMap(e => e.lifecycle ? [e.lifecycle] : []);
-      const lifecycleAccepted = events.every(e => trusted && e.status === "value" && e.source === "native-lifecycle"
-        && observationReason(e, observedAt) === null && snapshot.tombstones.some(t => targetKey(t) === targetKey(s)
-          && t.generation === e.value.generation && t.state === e.value.state));
-      const { canonicalIdentity, ...display } = s;
-      const proof = rawPresent && lifecycleAccepted && !unseen.includes("*") && !unseen.includes(s.runtime) && currentIdentity(canonicalIdentity, s, observedAt)
-        && !["closed", "archived", "deleted"].includes(verdict.state)
-        && !["identity", "malformed", "conflict", "capped", "failed", "aborted"].includes(verdict.reasonCode)
-        && !snapshot.capped ? { ...canonicalIdentity, lifecycleGeneration: verdict.lifecycleGeneration ?? 0 } : undefined;
-      return directoryVisibility(verdict) && !omittedClosed ? [{ ...display, state: verdict.state, ...(proof ? { canonicalIdentity: proof } : {}) }] : [];
-    });
-    // Keep the original completeness markers on the normalized population.
-    markUnseen(sessions, snapshot.capped ? [...new Set([...unlistedRuntimes(listed), "*"])] : unlistedRuntimes(listed));
+    const publish = (): SessionInfo[] => {
+      publisher?.assertCurrent();
+      const observation = listingObservation(listed);
+      const trusted = observationBelongs(authority, observation);
+      const publication = watermark ? prepareIdentityPublication(paths, watermark(), !!trusted
+        && observation?.status === "value" && observationReason(observation, observedAt) === null && unlistedRuntimes(listed).length === 0) : undefined;
+      if (publication?.recoveryWatermark && !reportedRecoveryWatermark.has(paths.dir)) {
+        reportedRecoveryWatermark.add(paths.dir);
+        try { log("kherep-node: identity-recovery-watermark-" + publication.recoveryWatermark); }
+        catch { /* Operator status never decides publication. */ }
+      }
+      const prior = publication?.blankProjection ? [] : readLocalSessions(paths);
+      const previousSnapshot = readLivenessSnapshot(paths);
+      // Unsupported/partial metadata cannot remove a previously addressable row.
+      const rows: SessionInfo[] = uniqueSourceRows(listed);
+      const supplied = observation?.status === "value" && observationReason(observation, observedAt) === null ? observation.value : [];
+      const unseen = unlistedRuntimes(listed);
+      // Carry prior identities into classification. Visibility is decided only
+      // after the lifecycle ledger has accepted/rejected the supplied events.
+      const listedRows = rows.length;
+      for (const { listed: _listed, ...s } of prior) if (s.runtime && !rows.some(r => targetKey(r) === targetKey({ runtime: s.runtime!, sessionId: s.sessionId }))) {
+        rows.push({ ...s, runtime: s.runtime, state: "unknown" });
+      }
+      // Issue #828: a carried Codex row takes the title read for this listing.
+      rows.push(...withCodexTitles(boundedCarry(paths, rows.splice(listedRows), records, log), listingCodexTitles(listed) ?? new Map()));
+      const evidence: SessionEvidence[] = rows.flatMap(s => {
+        const matches = supplied.filter(e => targetKey(e) === targetKey(s));
+        return matches.length ? matches.map(e => ({ ...e })) : [{ runtime: s.runtime, sessionId: s.sessionId,
+          app: { status: "unknown" as const, observedAt: listed.some(r => targetKey(r) === targetKey(s)) ? observation?.observedAt ?? observedAt
+              : previousSnapshot?.sessions.find(v => targetKey(v) === targetKey(s))?.observedAt ?? observedAt, complete: false as const,
+            source: "unsupported" as const, reasonCode: observation?.status === "unknown" ? observation.reasonCode : "unsupported" as const } }];
+      });
+      for (const e of supplied) if (!rows.some(v => targetKey(v) === targetKey(e))) evidence.push({ ...e });
+      markUnseen(rows, unseen);
+      mergeClaudeHooks(paths, rows, evidence, observedAt);
+      mergeCodexHooks(paths, listed, evidence, observedAt, codexActivity ?? codexActivities.get(paths.dir), pending);
+      const safeEvidence = trusted ? evidence : evidence.map(({ lifecycle: _untrusted, ...e }) => e);
+      const snapshot = publishLiveness(paths, safeEvidence, observedAt, listed, publication);
+      const sessions = rows.filter(s => snapshot.sessions.some(v => targetKey(v) === targetKey(s)) || snapshot.tombstones.some(v => targetKey(v) === targetKey(s))).flatMap(s => {
+        const verdict = sessionVerdict(paths, s, observedAt);
+        const rawPresent = listed.some(r => targetKey(r) === targetKey(s));
+        const completeRuntime = observation && observationReason(observation, observedAt) === null
+          && !unseen.includes("*") && !unseen.includes(s.runtime);
+        // Preserve the old complete-absence closed fallback eligibility, while
+        // UNKNOWN and partial identities remain addressable. Terminal visibility
+        // always follows the accepted ledger verdict, never raw lifecycle input.
+        const omittedClosed = !rawPresent && completeRuntime && verdict.state === "closed";
+        const events = supplied.filter(e => targetKey(e) === targetKey(s)).flatMap(e => e.lifecycle ? [e.lifecycle] : []);
+        const lifecycleAccepted = events.every(e => trusted && e.status === "value" && e.source === "native-lifecycle"
+          && observationReason(e, observedAt) === null && snapshot.tombstones.some(t => targetKey(t) === targetKey(s)
+            && t.generation === e.value.generation && t.state === e.value.state));
+        const { canonicalIdentity, ...display } = s;
+        const proof = rawPresent && lifecycleAccepted && !unseen.includes("*") && !unseen.includes(s.runtime) && currentIdentity(canonicalIdentity, s, observedAt)
+          && !["closed", "archived", "deleted"].includes(verdict.state)
+          && !["identity", "malformed", "conflict", "capped", "failed", "aborted"].includes(verdict.reasonCode)
+          && !snapshot.capped ? { ...canonicalIdentity, lifecycleGeneration: verdict.lifecycleGeneration ?? 0 } : undefined;
+        return directoryVisibility(verdict) && !omittedClosed ? [{ ...display, state: verdict.state, ...(proof ? { canonicalIdentity: proof } : {}) }] : [];
+      });
+      // Keep the original completeness markers on the normalized population.
+      markUnseen(sessions, snapshot.capped ? [...new Set([...unlistedRuntimes(listed), "*"])] : unlistedRuntimes(listed));
       const claudeListingComplete = !snapshot.capped && !unseen.includes("*") && !unseen.includes("claude-code");
-      recordLocalLabels(paths, sessions, observedAt, claudeListingComplete, stamp, snapshot.generation, {snapshot,listed,evidence:safeEvidence});
-      writeLocalSessions(paths, sessions, observedAt, snapshot.generation, claudeListingComplete
-        ? new Set(listed.filter(r => r.runtime === "claude-code").map(r => r.sessionId)) : undefined);
+      recordLocalLabels(paths, sessions, observedAt, claudeListingComplete, stamp, snapshot.generation, {snapshot,listed,evidence:safeEvidence}, !publication);
+      const durability = writeLocalSessions(paths, sessions, observedAt, snapshot.generation, claudeListingComplete
+        ? new Set(listed.filter(r => r.runtime === "claude-code").map(r => r.sessionId)) : undefined, publication);
+      if (publication && durability === "windows-directory-sync-unsupported" && !reportedDirectorySync.has(paths.dir)) {
+        reportedDirectorySync.add(paths.dir);
+        log("kherep-node: identity file synced; Windows directory sync unavailable");
+      }
       signal?.throwIfAborted();
       commitAuthority(authority, paths, observation, snapshot, observedAt);
       attachIdentitySnapshot(sessions, snapshot.generation);
+      return sessions;
+    };
+    let sessions: SessionInfo[];
+    try {
+      sessions = watermark ? withIdentityPublicationWriter(paths, publish) : publish();
     } catch (error) {
-      faultAuthority(authority);
+      if (!(error instanceof IdentityPublicationWait)) faultAuthority(authority);
+      if (watermark && error instanceof Error && IDENTITY_PUBLICATION_ERRORS.some(code => code === error.message)) {
+        log("kherep-node: " + error.message);
+        throw error;
+      }
       log("kherep-node: session publication failed; autonomous admission faulted for this daemon run");
       throw new Error("session publication failed");
     }
@@ -241,7 +270,7 @@ export function recordingSessions(paths: NodePaths, list: (signal?: AbortSignal)
     raw: list,
     begin: () => beginSessionDiscovery(paths),
     record: (listed: SessionInfo[], token: SessionDiscovery, signal?: AbortSignal, pending?: CodexActivityStamp) =>
-      recordingSessions(paths, async () => listed, log, now, undeliverableAfterMs, records, authority, token, codexActivity)(signal, pending),
+      recordingSessions(paths, async () => listed, log, now, undeliverableAfterMs, records, authority, token, codexActivity, watermark, publisher)(signal, pending),
   });
 }
 

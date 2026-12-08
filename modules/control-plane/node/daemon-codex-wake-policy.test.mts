@@ -11,6 +11,7 @@ import { NodeClient } from "./client.mts";
 import { codexQueueIdle } from "./codex-queue.mts";
 import { nodePaths, writeConfig, type NodeConfig } from "./config.mts";
 import { startDaemon, SESSIONS_INTERVAL_MS } from "./daemon.mts";
+import { makeEnvelope } from "../protocol.mts";
 import { EXCHANGE_INTERVAL_MS } from "./exchange.mts";
 import { generateIdentity, writePrivateKey } from "./identity.mts";
 import { getMessageProgress, storeMessage } from "./inbox.mts";
@@ -85,7 +86,7 @@ async function daemon(t: test.TestContext) {
   globalThis.setInterval = ((callback: () => void, ms: number) => { if (!timers.has(ms)) timers.set(ms, callback); return { interval: ms }; }) as unknown as typeof setInterval;
   globalThis.clearInterval = (() => {}) as typeof clearInterval;
   NodeClient.prototype.refreshPolicy = async () => [];
-  NodeClient.prototype.onFrame = async () => [];
+
   const handle = startDaemon(config, paths, () => {}, async () => [{ runtime: "codex", sessionId: OWNER, state: "unknown" }],
     () => new Promise<ProbeResult>(() => {}), undefined, {}, {}, {
       observe: () => ({ status: "value", value: evidence, observedAt: measuredAt, source: "native-app", complete: true, reasonCode: "observed" }),
@@ -104,6 +105,7 @@ async function daemon(t: test.TestContext) {
   });
   listeners.get("open")?.({});
   const generationBefore = JSON.parse(fs.readFileSync(paths.sessions, "utf8")).generation;
+  listeners.get("message")?.({ data: JSON.stringify(makeEnvelope("event", { name: "auth.ok" }, 0, 0)) });
   timers.get(SESSIONS_INTERVAL_MS)!();
   await until(() => JSON.parse(fs.readFileSync(paths.sessions, "utf8")).generation !== generationBefore, "current daemon source observation committed");
   const tick = timers.get(EXCHANGE_INTERVAL_MS);

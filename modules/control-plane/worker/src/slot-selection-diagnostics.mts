@@ -66,3 +66,17 @@ export function rejectedSlotSnapshotReason(error: unknown): Exclude<SnapshotDeni
 export type ReplaceSessionsResult = { ok: true } | {
   ok: false; code: "IDENTITY_SNAPSHOT_REJECTED" | "IDENTITY_SNAPSHOT_UNAVAILABLE"; denialReason?: SnapshotDenialReason;
 };
+
+// Private ordinary-snapshot diagnostic categories. The generic wire error stays unchanged.
+export function ordinarySnapshotDenial(reason: SnapshotDenialReason | undefined): string {
+  switch (reason) {
+    case "snapshot_population_invalid": return "identity-population-invalid";
+    case "snapshot_duplicate": return "identity-duplicate";
+    case "snapshot_header_invalid": return "identity-snapshot-invalid";
+    case "snapshot_proof_invalid": return "identity-proof-invalid";
+    case "snapshot_node_invalid": return "identity-node-invalid";
+    case "snapshot_generation_rollback": return "identity-generation-rollback";
+    case "snapshot_generation_conflict": return "identity-generation-conflict";
+    default: return "unavailable";
+  }
+}

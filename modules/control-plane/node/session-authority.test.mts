@@ -77,7 +77,7 @@ test("background publisher faults the same authority as direct listing and boot-
     if (String(args[1]) === paths.sessions) throw new Error("generated background failure");
     return Reflect.apply(rename, fs, args);
   });
-  const client = { sessionFrames: () => [], invalidateSessionsSnapshot: () => {} } as unknown as NodeClient;
+  const client = { canPublishSessions: () => true, sessionFrames: () => [], invalidateSessionsSnapshot: () => {} } as unknown as NodeClient;
   await assert.rejects(recordAndPublishSessions(client, paths, syntheticListing(a, [], [closed], now), () => true, () => {}, new AbortController().signal, undefined, a));
   assert.equal(authorityStatus(a), "faulted");
   assert.equal(closedReference(paths, target.sessionId, now, a), false);

@@ -1,3 +1,4 @@
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -76,6 +77,7 @@ test("T3: replies that arrive during the settle are kept and settled once each, 
 // without the margin, and the listing waits 100 ms, so the refusal lands beyond a coarse file tick after the pass start.
 test("T6: a record refused during the pass is kept for the next start, not removed before its refusal is reported", async (t) => {
   const node = fixture(t, { inbox: 20, sent: SENT });
+  seedLegacyPublication(node.paths);
   const socket = fakeSocket(t);
   const waiting = id(200);
   const at = new Date(Date.now() - 15 * 24 * 60 * 60_000).toISOString();

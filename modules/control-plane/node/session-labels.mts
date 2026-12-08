@@ -3,7 +3,9 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { currentIdentity, fullSessionId, natural } from "../protocol-session-identity.mts";
 import type { SessionInfo } from "../protocol.mts";
-import { ensureDir, readConfig, type NodePaths } from "./config.mts";
+import { ensureDir, readConfig, type NodeConfig, type NodePaths } from "./config.mts";
+import { livenessFile } from "./session-lifecycle.mts";
+import { daemonStateFile } from "./daemon-state.mts";
 import { readJson, writeJsonAtomic } from "./inbox.mts";
 import { readPolicy } from "./policy.mts";
 import { identityVetoes, type LabelIdentityObservation } from "./session-label-vetoes.mts";
@@ -80,6 +82,32 @@ export function policyStamp(p: NodePaths): string | null {
         return null;
     }
 }
+function emptyLabelState(scope: string, epoch: string): LabelState {
+    return { schemaVersion: 1, scope, epoch, version: 1, bindings: [], identityVetoes: [], knownTokens: [], local: [],
+        observedAt: 0, complete: false, ambiguousNames: [], localGeneration: 0, identityGeneration: 0 };
+}
+
+// Called only after the one-time enrollment has succeeded, before config is visible to a daemon.
+export function prepareEnrollmentLabels(p: NodePaths, config: NodeConfig): void {
+    for (const file of [p.sessions, labelsFile(p), livenessFile(p), daemonStateFile(p)]) {
+        if (fs.lstatSync(file, { throwIfNoEntry: false })) return;
+    }
+    const scope = hash(JSON.stringify([config.nodeId, path.resolve(config.policyFile)]));
+    const epoch = randomUUID();
+    const state = emptyLabelState(scope, epoch);
+    const stamp = hash(fs.readFileSync(config.policyFile, "utf8"));
+    if (!readPolicy(config.policyFile, true)) return;
+    writeJsonAtomic(p.sessions, { sessions: [], labelBindingEpoch: epoch }, { durable: true });
+    writeJsonAtomic(labelsFile(p), state, { durable: true });
+    const label = readJson<LabelState>(labelsFile(p));
+    const witness = readJson<{ sessions: unknown; labelBindingEpoch: unknown }>(p.sessions);
+    if (!validLabelState(label) || label.scope !== scope || label.epoch !== epoch || label.version !== 1
+        || label.bindings.length || label.identityVetoes.length || !Array.isArray(witness?.sessions) || witness.sessions.length
+        || witness.labelBindingEpoch !== epoch || hash(fs.readFileSync(config.policyFile, "utf8")) !== stamp) {
+        throw new Error("identity-local-state-invalid");
+    }
+}
+
 function initialize(p: NodePaths): LabelState | null {
     if (fs.existsSync(labelsFile(p)))
         return readLabelState(p);
@@ -93,8 +121,8 @@ function initialize(p: NodePaths): LabelState | null {
         return null;
     const epoch = randomUUID();
     ensureDir(p.dir);
-    writeJsonAtomic(p.sessions, { ...projection, labelBindingEpoch: epoch }); // witness first, so any failed next write is detectable
-    return { schemaVersion: 1, scope: policyScope(p), epoch, version: 1, bindings: [], identityVetoes: [], knownTokens: [], local: [], observedAt: 0, complete: false, ambiguousNames: [], localGeneration: 0, identityGeneration:0 };
+    writeJsonAtomic(p.sessions, { ...projection, labelBindingEpoch: epoch }, { durable: true }); // witness first, so any failed next write is detectable
+    return emptyLabelState(policyScope(p), epoch);
 }
 // The bytes writeJsonAtomic writes, which readLabelState bounds.
 const written = (s: LabelState): number => Buffer.byteLength(`${JSON.stringify(s, null, 2)}\n`);
@@ -116,16 +144,16 @@ function save(p: NodePaths, s: LabelState): void {
     bound(s);
     if (!validLabelState(s) || written(s) > MAX_BYTES)
         throw new Error("label-state-bound");
-    writeJsonAtomic(labelsFile(p), s);
+    writeJsonAtomic(labelsFile(p), s, { durable: true });
     loaded.add(p.dir);
 }
-export function recordLocalLabels(p:NodePaths, rows:SessionInfo[], now:number, complete:boolean, stamp:string|null, generation?:number, identity?:LabelIdentityObservation):void {
+export function recordLocalLabels(p:NodePaths, rows:SessionInfo[], now:number, complete:boolean, stamp:string|null, generation?:number, identity?:LabelIdentityObservation, allowInitialize = true):void {
     const established=fs.existsSync(labelsFile(p));
     let base=readLabelState(p);
     const freshPolicy=stamp!==null && policyStamp(p)===stamp;
     const policy=freshPolicy?readPolicy(readConfig(p.config)?.policyFile??p.policy,true):null;
     if(!base) {
-        if(!complete || !policy) return;
+        if(!allowInitialize || !complete || !policy) return;
         base=initialize(p);
     }
     if(!base || now<base.observedAt || rows.length>MAX_ROWS || generation!==undefined && generation<base.localGeneration) return;

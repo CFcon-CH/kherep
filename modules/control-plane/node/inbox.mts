@@ -127,12 +127,66 @@ export function renameReplacing(temp: string, file: string, deps: RenameDeps = {
   }
 }
 
-// Temp file plus rename, so a reader never sees a half-written record. Also
-// used for the other files the daemon and the session tools exchange. The temp
-// is removed only after the last rename attempt.
-export function writeJsonAtomic(file: string, value: unknown, deps: RenameDeps = {}): void {
-  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomUUID()}.tmp`);
-  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+export interface AtomicWriteDeps extends RenameDeps { durable?: true }
+export type FileDurability = "directory-synced" | "windows-directory-sync-unsupported";
+const tempFor = (file: string): string => path.join(path.dirname(file), "." + path.basename(file) + "." + crypto.randomUUID() + ".tmp");
+
+function flushParent(file: string, platform: NodeJS.Platform): FileDurability {
+  try {
+    const fd = fs.openSync(path.dirname(file), "r");
+    try {
+      fs.fsyncSync(fd);
+      return "directory-synced";
+    } catch (error) {
+      if (platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") return "windows-directory-sync-unsupported";
+      throw error;
+    } finally { fs.closeSync(fd); }
+  } catch (cause) { throw new Error("identity-durability-unconfirmed", { cause }); }
+}
+
+function installDurableTemp(file: string, content: string | Buffer, install: (temp: string) => void): void {
+  const temp = tempFor(file);
+  const fd = fs.openSync(temp, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, content, "utf8");
+      fs.fsyncSync(fd);
+    } catch (error) {
+      try { fs.closeSync(fd); } catch { /* preserve the original failure */ }
+      throw error;
+    }
+    // If close failed, the descriptor may have been released. Never close it again.
+    fs.closeSync(fd);
+    install(temp);
+  } finally {
+    try { fs.rmSync(temp, { force: true }); } catch { /* only our temp; cleanup cannot change the result */ }
+  }
+}
+
+export function writeDurableFile(file: string, content: string | Buffer, deps: RenameDeps = {}): FileDurability {
+  installDurableTemp(file, content, temp => renameReplacing(temp, file, deps));
+  return flushParent(file, deps.platform ?? process.platform);
+}
+
+// Prepare all bytes before making an exclusive name visible to another process.
+export function publishPreparedFile(file: string, content: string | Buffer): void {
+  installDurableTemp(file, content, temp => fs.linkSync(temp, file));
+}
+
+export function writeDurableNewFile(file: string, content: string | Buffer): FileDurability {
+  publishPreparedFile(file, content);
+  return flushParent(file, process.platform);
+}
+
+// Temp file plus rename keeps a reader from seeing a half-written record.
+// Only identity publication writers opt in to syncing the temp and parent.
+export function writeJsonAtomic(file: string, value: unknown, deps: RenameDeps & { durable: true }): FileDurability;
+export function writeJsonAtomic(file: string, value: unknown, deps?: RenameDeps): void;
+export function writeJsonAtomic(file: string, value: unknown, deps: AtomicWriteDeps = {}): FileDurability | undefined {
+  const content = JSON.stringify(value, null, 2) + "\n";
+  if (deps.durable) return writeDurableFile(file, content, deps);
+  const temp = tempFor(file);
+  fs.writeFileSync(temp, content, { mode: 0o600, flag: "wx" });
   try {
     renameReplacing(temp, file, deps);
   } catch (error) {

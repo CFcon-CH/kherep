@@ -86,6 +86,8 @@ async function characterize(variant: Scenario): Promise<void> {
   mock.method(defaultServiceOwnerProbe, "current", probe.current);
   mock.method(defaultServiceOwnerProbe, "active", probe.active);
   const { startDaemon } = await import("./daemon.mts");
+  const { publishLiveness } = await import("./session-lifecycle.mts");
+  const { writeLocalSessions } = await import("./exchange-sessions.mts");
   const { enqueueMcpIntent } = await import("./mcp-local.mts");
   const { EXCHANGE_INTERVAL_MS } = await import("./exchange.mts");
   const frames: ReturnType<typeof makeEnvelope>[] = [];
@@ -127,6 +129,8 @@ async function characterize(variant: Scenario): Promise<void> {
   const config: NodeConfig = { version: 1, controlUrl: "https://control.example.invalid",
     nodeId: "00000000-0000-4000-8000-0000000000aa", name: "synthetic-node", publicKey: identity.publicKey,
     privateKeyFile: paths.privateKey, policyFile: paths.policy, enrolledAt: new Date(0).toISOString() };
+  publishLiveness(paths, [], Date.now());
+  writeLocalSessions(paths, [], Date.now());
   const admissionDir = path.join(paths.dir, "service", "admissions");
   const leases = () => fs.readdirSync(admissionDir).sort();
   const acceptedCount = () => frames.filter(f => f.type === "message.status" && isMessageStatusBody(f.body)

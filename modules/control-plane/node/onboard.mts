@@ -3,8 +3,12 @@ import fs from "node:fs";
 import { isNodeId, type NodeFacts, type RuntimeInfo } from "../protocol.mts";
 import { ensureDir, normalizeControlUrl, readConfig, writeConfig, type NodeConfig, type NodePaths } from "./config.mts";
 import { detectFacts, discoverRuntimes } from "./discovery.mts";
-import { generateIdentity, writePrivateKey } from "./identity.mts";
+import { generateIdentity, readPrivateKey } from "./identity.mts";
+import { writeDurableNewFile } from "./inbox.mts";
 import { DEFAULT_POLICY } from "./policy.mts";
+import { prepareEnrollmentLabels } from "./session-labels.mts";
+import { acquireServiceLock } from "./service-records.mts";
+import { withIdentityPublicationWriter } from "./identity-publication-writer.mts";
 
 export interface OnboardOptions {
   controlUrl: string;
@@ -34,35 +38,55 @@ export async function onboard(options: OnboardOptions): Promise<NodeConfig> {
 
   ensureDir(paths.dir);
   const identity = generateIdentity();
-  // Key first, with 0600, so an enrolled node can never lack its key.
-  writePrivateKey(paths.privateKey, identity);
+  // Reserve this exact key before the server can redeem the one-time code.
+  // An exclusive prepared file prevents a competing enrollment from replacing it.
+  try { writeDurableNewFile(paths.privateKey, identity.privateKey.export({ type: "pkcs8", format: "pem" })); }
+  catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "EEXIST") throw new Error("identity-enrollment-key-present", { cause });
+    throw cause;
+  }
+  let definitiveRefusal = false;
   let nodeId: string;
   try {
     const response = await (options.fetch ?? fetch)(new URL("/node/enroll", controlUrl), {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ code: options.code, publicKey: identity.publicKey, name, facts, runtimes }),
     });
+    const originMatches = response.url ? new URL(response.url).origin === controlUrl : !!options.fetch;
+    if (!originMatches) throw new Error("invalid enrollment response origin");
+    definitiveRefusal = response.status >= 400 && response.status < 500;
     const body = await response.json().catch(() => ({})) as { nodeId?: unknown; error?: unknown };
     if (response.status !== 201 || !isNodeId(body.nodeId)) {
-      throw new Error(`enrollment refused (${response.status}${typeof body.error === "string" ? `: ${body.error}` : ""})`);
+      throw new Error("enrollment refused (" + response.status + (typeof body.error === "string" ? ": " + body.error : "") + ")");
     }
     nodeId = body.nodeId;
   } catch (error) {
-    fs.rmSync(paths.privateKey, { force: true });
+    // A lost or ambiguous reply can follow a successful redemption. Preserve its key.
+    if (!definitiveRefusal) throw new Error("identity-enrollment-unconfirmed", { cause: error });
+    try { if (readPrivateKey(paths.privateKey).publicKey === identity.publicKey) fs.rmSync(paths.privateKey); }
+    catch { /* preserve the definitive enrollment refusal */ }
     throw error;
   }
 
-  if (!fs.existsSync(paths.policy)) fs.writeFileSync(paths.policy, `${JSON.stringify(DEFAULT_POLICY, null, 2)}\n`, { mode: 0o600 });
   const config: NodeConfig = {
     version: 1, controlUrl, nodeId, name, publicKey: identity.publicKey,
     privateKeyFile: paths.privateKey, policyFile: paths.policy, enrolledAt: new Date().toISOString(),
   };
-  writeConfig(paths.config, config);
-  // Issue #72. The outbox exists before any session sends: the Codex installer
-  // makes it a sandbox writable root, and a sandboxed `msg send` could not
-  // create it inside the read-only node directory.
-  ensureDir(paths.outbox);
+  // Publish the accepted enrollment under the existing local service transaction guard.
+  // No daemon can read the final config before the key and the new empty label context.
+  const release = acquireServiceLock(paths);
+  try {
+    if (readConfig(paths.config)) throw new Error("already enrolled");
+    if (readPrivateKey(paths.privateKey).publicKey !== identity.publicKey)
+      throw new Error("identity-local-state-invalid");
+    if (!fs.existsSync(paths.policy)) fs.writeFileSync(paths.policy, JSON.stringify(DEFAULT_POLICY, null, 2) + "\n", { mode: 0o600 });
+    withIdentityPublicationWriter(paths, () => {
+      prepareEnrollmentLabels(paths, config);
+      ensureDir(paths.outbox);
+      writeConfig(paths.config, config);
+    });
+  } finally { release(); }
   return config;
 }
 

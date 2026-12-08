@@ -1,3 +1,4 @@
+import { seedLegacyPublication } from "./session-authority-fixture.mts";
 import { MESSAGING_DIAGNOSTICS_CAPABILITY, MESSAGING_DIAGNOSTICS_V2_CAPABILITY, MESSAGING_DIAGNOSTICS_V3_CAPABILITY } from "../protocol-diagnostics.mts";
 import { SELECTED_BINDING_CAPABILITY } from "../protocol-message-binding.mts";
 import { MESSAGING_LOOP_BRAKE_CAPABILITY } from "../protocol-loop-brake.mts";
@@ -42,6 +43,7 @@ async function fixture(t: test.TestContext, options: { initialGate?: Promise<voi
   const paths = nodePaths(root), identity = generateIdentity();
   fs.mkdirSync(paths.dir, { recursive: true });
   writePrivateKey(paths.privateKey, identity);
+  seedLegacyPublication(paths);
   fs.writeFileSync(paths.policy, JSON.stringify({ version: 1, allowedCommands: [], remoteMcp: { enabled: true } }));
   const config: NodeConfig = { version: 1, controlUrl: "https://control.example.invalid",
     nodeId: "00000000-0000-4000-8000-0000000000aa", name: "synthetic-node",
