@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -85,6 +86,64 @@ test("a lock removed before the sweep takes it aside does not prevent other clea
   assert.deepEqual(tombs(paths), []);
 });
 
+test("a different listed lock can disappear before it is read without blocking the current removal", (t) => {
+  const { paths } = setup(t);
+  for (const session of ["one", "two"]) listener(paths, session, `t-${session}`, 1001);
+  let vanished: string | undefined;
+  const result = sweepListeners(paths, { pidAlive: alive, now: T0, beforeTake: (file) => {
+    if (vanished || (file !== lockOf(paths, "one") && file !== lockOf(paths, "two"))) return;
+    vanished = file === lockOf(paths, "one") ? "two" : "one";
+    fs.unlinkSync(lockOf(paths, vanished));
+  } });
+  assert.deepEqual(result, { removed: 1, kept: 1, failed: [] });
+  assert.ok(vanished);
+  const swept = vanished === "one" ? "two" : "one";
+  assert.equal(fs.existsSync(lockOf(paths, vanished)), false);
+  assert.equal(fs.existsSync(lockOf(paths, swept)), false);
+  assert.equal(fs.existsSync(listenerScope(paths, swept)), false);
+  assert.equal(read(listenerScope(paths, vanished)).token, `t-${vanished}`);
+  assert.deepEqual(tombs(paths), []);
+});
+
+test("a rename collision preserves the original lock and the populated tomb directory while another lock is removed", (t) => {
+  const { paths } = setup(t);
+  listener(paths, "blocked", "t-blocked", 1001);
+  listener(paths, "other", "t-other", 1001);
+  const id = crypto.randomUUID();
+  const tomb = path.join(listenerDir(paths), `.blocked.json.${T0}-${id}.tomb`);
+  fs.mkdirSync(tomb);
+  const marker = path.join(tomb, "sentinel");
+  fs.writeFileSync(marker, "keep");
+  // Choose only the tomb name. The host filesystem must refuse the actual rename.
+  t.mock.method(crypto, "randomUUID", () => id);
+
+  const result = sweepListeners(paths, { pidAlive: alive, now: T0 });
+  assert.ok("failed" in result);
+  assert.deepEqual([result.removed, result.kept, result.failed.length], [1, 0, 1]);
+  assert.ok(result.failed[0]);
+  assert.deepEqual(read(lockOf(paths, "blocked")), lock("t-blocked", 1001));
+  assert.equal(read(listenerScope(paths, "blocked")).token, "t-blocked");
+  assert.equal(fs.readFileSync(marker, "utf8"), "keep");
+  assert.equal(fs.existsSync(lockOf(paths, "other")), false);
+  assert.equal(fs.existsSync(listenerScope(paths, "other")), false);
+  assert.deepEqual(tombs(paths), [path.basename(tomb)]);
+});
+
+test("the sweep processes 500 stale locks per pass and leaves the next one for the following pass", (t) => {
+  const { paths } = setup(t);
+  fs.mkdirSync(listenerDir(paths), { recursive: true });
+  const stale = JSON.stringify(lock("stale", 1001));
+  for (let n = 0; n < 501; n++) fs.writeFileSync(lockOf(paths, `batch-${n}`), stale);
+  const deps = { pidAlive: alive, now: T0 };
+  assert.deepEqual(sweepListeners(paths, deps), { removed: 500, kept: 0, failed: [] });
+  const [remaining, ...other] = fs.readdirSync(listenerDir(paths));
+  assert.match(remaining, /^batch-\d+\.json$/);
+  assert.deepEqual(other, []);
+  assert.equal(fs.readFileSync(path.join(listenerDir(paths), remaining), "utf8"), stale);
+  assert.deepEqual(sweepListeners(paths, deps), { removed: 1, kept: 0, failed: [] });
+  assert.deepEqual(fs.readdirSync(listenerDir(paths)), []);
+});
+
 test("a scope written between its scope and lock writes, or during the scope's removal, is never removed", (t) => {
   // The new listener has written its scope, not yet its lock: the dead lock goes, the new scope stays.
   const { paths } = setup(t);
@@ -131,6 +190,24 @@ test("a tomb an interrupted sweep left is put back, unless a newer lock took its
   assert.equal(read(lockOf(paths, "back")).token, "t-back");
   assert.equal(read(lockOf(paths, "replaced")).token, "t-newer");
   assert.deepEqual(tombs(paths), [path.basename(young)], "a sweep may still be checking a young tomb");
+});
+
+test("recovery reports a stale tomb directory and leaves its contents in place", (t) => {
+  const { paths } = setup(t);
+  const tomb = path.join(listenerDir(paths), `.blocked.json.${T0}-${crypto.randomUUID()}.tomb`);
+  fs.mkdirSync(tomb, { recursive: true });
+  const marker = path.join(tomb, "sentinel");
+  fs.writeFileSync(marker, "keep");
+  listener(paths, "other", "t-other", 1001);
+
+  const result = sweepListeners(paths, { pidAlive: alive, now: T0 + TOMB_RECOVER_AFTER_MS + 1 });
+  assert.ok("failed" in result);
+  assert.deepEqual([result.removed, result.kept, result.failed.length], [1, 0, 1]);
+  assert.ok(result.failed[0]);
+  assert.equal(fs.readFileSync(marker, "utf8"), "keep");
+  assert.equal(fs.existsSync(lockOf(paths, "blocked")), false);
+  assert.equal(fs.existsSync(lockOf(paths, "other")), false);
+  assert.deepEqual(tombs(paths), [path.basename(tomb)]);
 });
 
 test("a listener whose lock a sweep holds puts it back and keeps listening; a newer scope or none ends it", async (t) => {

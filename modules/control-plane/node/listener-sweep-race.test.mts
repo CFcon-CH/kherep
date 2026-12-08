@@ -72,6 +72,83 @@ test("two sweeps at once: the other's tomb recovery cannot put an older lock ove
   assert.deepEqual(tombs(paths), []);
 });
 
+test("a newer listener that arms after the occupant is ranked survives being moved aside", (t) => {
+  const { paths } = setup(t);
+  const olderPid = 4243;
+  const held = at("t-held", T0 + 2000);
+  const older = at("t-older", T0 + 1000, olderPid);
+  const latest = at("t-latest", T0 + 3000);
+  arm(paths, at("t-dead", T0, 1001));
+  let replaced = false;
+  const result = sweepListeners(paths, {
+    now: T0 + 5000,
+    beforeTake: file => { if (file === lockFile(paths)) arm(paths, held); },
+    afterTake: once(paths, () => arm(paths, older)),
+    pidAlive: pid => {
+      // rank has read the older occupant by the time it asks whether the PID is alive.
+      if (pid === olderPid && !replaced) {
+        replaced = true;
+        arm(paths, latest);
+      }
+      return alive(pid) || pid === olderPid;
+    },
+  });
+  assert.ok(replaced);
+  assert.deepEqual(result, { removed: 0, kept: 1, failed: [] });
+  assert.deepEqual(read(lockFile(paths)), latest);
+  assert.equal(read(listenerScope(paths, SELF)).token, latest.token);
+  assert.deepEqual(tombs(paths), []);
+});
+
+test("a concurrent recovery takes the newer tomb during restore and a later sweep cleans up the older tomb", (t) => {
+  const { paths } = setup(t);
+  const earlier = at("t-earlier", T0 + 1000);
+  const latest = at("t-latest", T0 + 2000);
+  const now = T0 + TOMB_RECOVER_AFTER_MS + 1;
+  arm(paths, earlier);
+  const stale = path.join(listenerDir(paths), `.${SELF}.json.${T0}-${crypto.randomUUID()}.tomb`);
+  fs.writeFileSync(stale, JSON.stringify(latest));
+  let recovered = false;
+
+  const first = sweepListeners(paths, { pidAlive: alive, now, afterTake: once(paths, () => {
+    // The first sweep has moved the older occupant aside. Its young tomb is ignored by the second sweep.
+    assert.equal(fs.existsSync(lockFile(paths)), false);
+    assert.deepEqual(sweepListeners(paths, { pidAlive: alive, now }), { removed: 0, kept: 1, failed: [] });
+    assert.equal(fs.existsSync(stale), false);
+    assert.deepEqual(read(lockFile(paths)), latest);
+    recovered = true;
+  }) });
+  assert.ok(recovered);
+  assert.deepEqual(first, { removed: 0, kept: 1, failed: [] });
+  assert.deepEqual(read(lockFile(paths)), latest);
+  const [young, ...other] = tombs(paths);
+  assert.ok(young);
+  assert.deepEqual(other, []);
+  assert.deepEqual(read(path.join(listenerDir(paths), young)), earlier);
+
+  assert.deepEqual(sweepListeners(paths, { pidAlive: alive, now: now + TOMB_RECOVER_AFTER_MS + 1 }),
+    { removed: 0, kept: 1, failed: [] });
+  assert.deepEqual(read(lockFile(paths)), latest);
+  assert.deepEqual(tombs(paths), []);
+});
+
+test("the daemon reports an unreadable listener directory on each scheduled pass until stopped", (t) => {
+  const { paths } = setup(t);
+  fs.writeFileSync(listenerDir(paths), "not a directory");
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const lines: string[] = [];
+  const stop = scheduleListenerSweep(paths, line => lines.push(line));
+  t.after(stop);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^kherep-node: listener sweep could not read the listener directory \([^)]+\)$/);
+  t.mock.timers.tick(60 * 60_000);
+  assert.deepEqual(lines, [lines[0], lines[0]]);
+  stop();
+  t.mock.timers.tick(2 * 60 * 60_000);
+  assert.equal(lines.length, 2);
+  assert.equal(fs.readFileSync(listenerDir(paths), "utf8"), "not a directory");
+});
+
 test("the daemon's sweep runs at once, then on an unref'd hourly timer that stop clears", (t) => {
   const { paths } = setup(t);
   arm(paths, at("t-dead", T0, spawnSync(process.execPath, ["-e", ""]).pid as number));
@@ -81,6 +158,12 @@ test("the daemon's sweep runs at once, then on an unref'd hourly timer that stop
   fs.writeFileSync(orphan, "{}");
   const weekOld = (Date.now() - 8 * 24 * 60 * 60_000) / 1000;
   fs.utimesSync(orphan, weekOld, weekOld);
+  // An old state entry may look eligible in the listing but fail when read.
+  const blocked = path.join(listenerDir(paths), "blocked.mode.json");
+  fs.mkdirSync(blocked);
+  const marker = path.join(blocked, "sentinel");
+  fs.writeFileSync(marker, "keep");
+  fs.utimesSync(blocked, weekOld, weekOld);
   const original = { set: globalThis.setInterval, clear: globalThis.clearInterval };
   t.after(() => { globalThis.setInterval = original.set; globalThis.clearInterval = original.clear; });
   const timer = { unrefed: false, unref() { this.unrefed = true; return this; } };
@@ -92,8 +175,9 @@ test("the daemon's sweep runs at once, then on an unref'd hourly timer that stop
   const stop = scheduleListenerSweep(paths, (line) => lines.push(line));
   assert.equal(fs.existsSync(lockFile(paths)), false);
   assert.match(lines.join("\n"), /removed 1 stale listener lock\(s\); 1 failed \(E[A-Z]+\)/);
-  assert.match(lines.join("\n"), /removed 1 orphaned listener file\(s\) of 1 ended session\(s\)$/m);
+  assert.match(lines.join("\n"), /removed 1 orphaned listener file\(s\) of 1 ended session\(s\); 1 failed \([^)]+\)$/m);
   assert.equal(fs.existsSync(orphan), false);
+  assert.equal(fs.readFileSync(marker, "utf8"), "keep");
   assert.deepEqual([every, timer.unrefed, cleared], [60 * 60_000, true, null]);
   stop();
   assert.equal(cleared, timer);
