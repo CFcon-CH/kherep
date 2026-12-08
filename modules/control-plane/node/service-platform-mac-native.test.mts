@@ -152,6 +152,29 @@ test("Mac startup reads the installed runner arguments and preserves adopted cus
     assert.equal(await owner(f.stat.uid + 1).readOwnedRunner({ serviceName: label }, runtime), null);
     assert.equal(await owner(f.stat.uid, "org.kherep.other").readOwnedRunner({ serviceName: label }, runtime), null);
     assert.equal(await owner(f.stat.uid).readOwnedRunner({ serviceName: label }, { ...runtime, pid: pid + 1 }), null);
+    let processCalls = 0;
+    const checkedOwner = (afterOwnership: () => void = () => {}) => {
+      const respond = run(f.stat.uid, label);
+      return new MacServiceAdapter(path.join(f.root, "service"), f.home, f.stat.uid, f.stat.gid, (file, args) => {
+        if (file === "ps") processCalls++;
+        const answer = respond(file, args);
+        if (file === "/usr/bin/osascript") afterOwnership();
+        return answer;
+      });
+    };
+    try {
+      fs.chmodSync(f.file, 0o620);
+      assert.notEqual(fs.statSync(f.file).mode & 0o022, 0, "fixture exposes a group or other write bit");
+      assert.equal(await checkedOwner().readOwnedRunner({ serviceName: label }, runtime), null);
+      assert.equal(processCalls, 0, "unsafe mode is refused before process ownership");
+
+      fs.chmodSync(f.file, 0o400);
+      const writable = checkedOwner(() => fs.chmodSync(f.file, 0o600));
+      assert.equal(await writable.readOwnedRunner({ serviceName: label }, runtime), null);
+      assert.equal(processCalls, 1, "the metadata mismatch is found after process ownership");
+    } finally {
+      fs.chmodSync(f.file, 0o400);
+    }
     assert.equal(fs.existsSync(binding.configRoot), false, "proving the loaded definition must not read or create its root");
   }
 });

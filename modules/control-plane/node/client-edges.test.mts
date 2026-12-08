@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { makeEnvelope, parseEnvelope, type Envelope, type SessionInfo } from "../protocol.mts";
+import { makeEnvelope, parseEnvelope, type Envelope, type RegisterBody, type SessionInfo } from "../protocol.mts";
 import { messageStatusAck } from "../protocol-messages.mts";
 import { NodeClient, type ClientOptions } from "./client.mts";
 import { generateIdentity } from "./identity.mts";
 import { DEFAULT_POLICY, type NodePolicy } from "./policy.mts";
+import { attachIdentitySnapshot } from "./session-identity.mts";
 
 // Fail-soft and refusal branches of the node client, each on a client built
 // from synthetic options only.
@@ -39,6 +40,87 @@ async function authed(policy?: NodePolicy, extra: Partial<ClientOptions> = {}) {
   await ctx.node.onFrame(frame("event", { name: "auth.ok" }));
   return ctx;
 }
+
+const watermarkEvent = (requestId: string, generation: number) =>
+  frame("event", { name: "identity.publication.watermark", version: 1, requestId, generation });
+
+test("invalid identity publication advertisements do not authenticate or register the node", async () => {
+  const { node, log } = client();
+  for (const [nodeId, identityPublication] of [[NODE, 2], [PEER, 1]]) {
+    assert.deepEqual(await node.onFrame(frame("event", { name: "auth.ok", nodeId, identityPublication })), []);
+    assert.equal(node.authenticated, false);
+    assert.equal(node.canPublishSessions(), false);
+  }
+  assert.deepEqual(log, ["kherep-node: identity-watermark-unavailable", "kherep-node: identity-watermark-unavailable"]);
+});
+
+test("only a current, correlated watermark releases a versioned snapshot", async () => {
+  const snapshot: SessionInfo[] = [];
+  attachIdentitySnapshot(snapshot, 42);
+  const { node, log } = client(DEFAULT_POLICY, { sessions: async () => snapshot });
+  const auth = frame("event", { name: "auth.ok", nodeId: NODE, identityPublication: 1 });
+  const replies = decode(await node.onFrame(auth));
+  const registration = replies.find(message => message.type === "register")?.body as RegisterBody;
+  const requestId = registration.identityPublication?.requestId;
+  assert.ok(requestId);
+  assert.equal(replies.some(message => message.type === "sessions.snapshot"), false);
+  assert.deepEqual(await node.onFrame(watermarkEvent(REQUEST, 41)), []);
+  assert.deepEqual(await node.onFrame(watermarkEvent(requestId, 41), false), []);
+  assert.deepEqual(await node.onFrame(watermarkEvent(requestId, 0)), []);
+  assert.deepEqual(await node.onFrame(watermarkEvent(requestId, 0)), []);
+  assert.deepEqual(log, ["kherep-node: identity-watermark-invalid"]);
+  assert.equal(node.identityPublicationWatermark, undefined);
+  assert.equal(node.canPublishSessions(), false);
+
+  const released = decode(await node.onFrame(watermarkEvent(requestId, 41)));
+  assert.equal(node.identityPublicationWatermark, 41);
+  assert.deepEqual(released.map(message => [message.type, message.body]), [
+    ["sessions.snapshot", { sessions: [], identitySnapshot: { version: 1, generation: 42 } }],
+  ]);
+});
+
+test("a deferred watermark admits publication without running session discovery on the frame", async () => {
+  const rows: SessionInfo[] = [];
+  attachIdentitySnapshot(rows, 42);
+  let discoveries = 0;
+  const { node } = client(DEFAULT_POLICY, {
+    deferInitialSessions: true,
+    sessions: async () => { discoveries++; return rows; },
+  });
+  const replies = decode(await node.onFrame(frame("event", { name: "auth.ok", nodeId: NODE, identityPublication: 1 })));
+  const registration = replies.find(message => message.type === "register")?.body as RegisterBody;
+  const requestId = registration.identityPublication?.requestId;
+  assert.ok(requestId);
+  assert.equal(replies.some(message => message.type === "sessions.snapshot"), false);
+  assert.deepEqual(await node.sessionsSnapshot(), []);
+  assert.equal(discoveries, 0);
+
+  assert.deepEqual(await node.onFrame(watermarkEvent(requestId, 41)), []);
+  assert.equal(node.canPublishSessions(), true);
+  assert.equal(node.identityPublicationWatermark, 41);
+  assert.equal(discoveries, 0);
+
+  const published = decode(await node.sessionsSnapshot());
+  assert.equal(discoveries, 1);
+  assert.deepEqual(published.map(message => [message.type, message.body]), [
+    ["sessions.snapshot", { sessions: [], identitySnapshot: { version: 1, generation: 42 } }],
+  ]);
+});
+
+test("an expired watermark cannot release publication and its hold is reported once", async () => {
+  let now = 1_000;
+  const { node, log } = client(DEFAULT_POLICY, { now: () => now });
+  const replies = decode(await node.onFrame(frame("event", { name: "auth.ok", nodeId: NODE, identityPublication: 1 })));
+  const registration = replies.find(message => message.type === "register")?.body as RegisterBody;
+  const requestId = registration.identityPublication?.requestId;
+  assert.ok(requestId);
+  now += 30_000;
+  assert.deepEqual(await node.onFrame(watermarkEvent(requestId, 41)), []);
+  assert.equal(node.canPublishSessions(), false);
+  assert.equal(node.canPublishSessions(), false);
+  assert.equal(node.identityPublicationWatermark, undefined);
+  assert.deepEqual(log, ["kherep-node: identity-watermark-unavailable"]);
+});
 
 test("a throwing storage readiness probe reports a storage fault and keeps the client usable", async () => {
   let faults = 0;

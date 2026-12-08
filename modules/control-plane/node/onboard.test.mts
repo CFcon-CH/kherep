@@ -64,6 +64,23 @@ test("a refused enrollment leaves no key behind", async (t) => {
   assert.equal(fs.existsSync(paths.config), false);
 });
 
+test("failure preparing a non-file key aborts enrollment before redeeming the code", async t => {
+  const paths = tempPaths(t);
+  fs.mkdirSync(paths.privateKey, { recursive: true });
+  const marker = path.join(paths.privateKey, "preserve.txt");
+  fs.writeFileSync(marker, "previous local state");
+  let requests = 0;
+  await assert.rejects(onboard({
+    controlUrl: "https://control.example.invalid", code: "synthetic-unused-code", paths, facts: FACTS, runtimes: [],
+    fetch: async () => { requests++; return Response.json({ nodeId: NODE_ID }, { status: 201 }); },
+  }), { message: "identity-local-state-invalid" });
+  assert.equal(requests, 0);
+  assert.equal(fs.readFileSync(marker, "utf8"), "previous local state");
+  assert.equal(fs.existsSync(paths.config), false);
+  assert.equal(fs.existsSync(paths.sessions), false);
+  assert.equal(fs.existsSync(paths.outbox), false);
+});
+
 test("unenroll removes the local identity and names the node to revoke", async (t) => {
   const paths = tempPaths(t);
   await onboard({ controlUrl: "https://control.example.com", code: "c".repeat(20), paths, facts: FACTS, runtimes: [],

@@ -72,6 +72,67 @@ test("the scoped write rejects an inconsistent path, missing relative root or a 
   assert.deepEqual(fs.readdirSync(paths.sessions), []);
 });
 
+test("a non-directory state root and an invalid archive digest cannot select a target", t => {
+  const { paths } = fixture(t);
+  const file = path.join(paths.dir, "ordinary-file");
+  fs.writeFileSync(file, "preserve");
+  const invalid = { message: "identity-local-state-invalid" };
+  assert.throws(() => pinIdentityStateRoot(file), invalid);
+  assert.throws(() => pinIdentityStateRoot(path.join(paths.dir, "missing")), invalid);
+  assert.throws(() => pinIdentityStateRoot(paths.dir).archive("ledger", "not-a-digest"), invalid);
+  assert.equal(fs.readFileSync(file, "utf8"), "preserve");
+  assert.deepEqual(fs.readdirSync(paths.dir), ["ordinary-file"]);
+});
+
+test("pinning refuses a state directory replaced between its two identity reads", t => {
+  const { scratch, paths } = fixture(t);
+  const initial = fs.realpathSync.native(paths.dir);
+  const prior = path.join(scratch, "prior-state");
+  fs.writeFileSync(path.join(paths.dir, "original.txt"), "original state");
+  const lstat = fs.lstatSync;
+  let replaced = false;
+  const probe = t.mock.method(fs, "lstatSync", ((file: unknown, ...params: unknown[]) => {
+    const result = Reflect.apply(lstat, fs, [file, ...params]);
+    if (file === initial && !replaced) {
+      replaced = true;
+      fs.renameSync(paths.dir, prior);
+      fs.mkdirSync(paths.dir);
+      fs.writeFileSync(path.join(paths.dir, "replacement.txt"), "replacement state");
+    }
+    return result;
+  }) as typeof fs.lstatSync);
+
+  try {
+    assert.throws(() => pinIdentityStateRoot(paths.dir), { message: "identity-local-state-invalid" });
+  } finally {
+    probe.mock.restore();
+  }
+  assert.equal(replaced, true);
+  assert.deepEqual(fs.readdirSync(prior), ["original.txt"]);
+  assert.deepEqual(fs.readdirSync(paths.dir), ["replacement.txt"]);
+  assert.equal(fs.readFileSync(path.join(prior, "original.txt"), "utf8"), "original state");
+  assert.equal(fs.readFileSync(path.join(paths.dir, "replacement.txt"), "utf8"), "replacement state");
+});
+
+test("the scoped file rejects an unrelated descriptor and will bind a temporary descriptor only once", t => {
+  const { paths } = fixture(t);
+  const target = pinIdentityStateRoot(paths.dir).file("projection");
+  const temporary = target.temporary();
+  const file = temporary.current();
+  const fd = fs.openSync(file, "wx");
+  try {
+    const invalid = { message: "identity-local-state-invalid" };
+    assert.throws(() => target.parent(fd), invalid);
+    assert.throws(() => target.bindTemporary(fd), invalid);
+    temporary.bindTemporary(fd);
+    assert.equal(temporary.current(), file);
+    assert.throws(() => temporary.bindTemporary(fd), invalid);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.equal(fs.existsSync(paths.sessions), false);
+});
+
 test("a Windows retry rechecks the original root and cannot remove another directory's files", t => {
   const { scratch, paths } = fixture(t);
   const root = pinIdentityStateRoot(paths.dir);

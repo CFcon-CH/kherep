@@ -78,3 +78,22 @@ for (const scenario of cases) {
     assert.equal(calls, 0);
   });
 }
+
+test("runner refuses missing and relative Windows system roots before reading the token profile", () => {
+  for (const env of [{}, { SystemRoot: "relative-system" }]) {
+    assert.throws(() => windowsRunnerRead({
+      env,
+      home: () => assert.fail("invalid system root reached the profile"),
+      spawn: () => assert.fail("invalid system root reached PowerShell"),
+    }), { message: "Windows system root is unavailable" });
+  }
+});
+
+test("resolver keeps an ordinary reader error and a missing binding private", async () => {
+  const claim = { configDir: "C:\\synthetic state", workspace: "C:\\synthetic workspace", serviceName: "synthetic" };
+  const unavailable = { message: "installed service runner authority unavailable" };
+  await assert.rejects(resolveServiceRunnerBinding(claim, async () => {
+    throw new Error("synthetic private reader detail");
+  }), unavailable);
+  await assert.rejects(resolveServiceRunnerBinding(claim, async () => null), unavailable);
+});
