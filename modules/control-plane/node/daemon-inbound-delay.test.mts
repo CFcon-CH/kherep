@@ -9,7 +9,7 @@ import { makeEnvelope, parseEnvelope, type SessionInfo } from "../protocol.mts";
 import { isMessageStatusBody } from "../protocol-messages.mts";
 import { nodePaths, type NodeConfig } from "./config.mts";
 import { generateIdentity, writePrivateKey } from "./identity.mts";
-import { getMessage } from "./inbox.mts";
+import { getMessage, type AtomicWriteDeps } from "./inbox.mts";
 import type { ServiceOwnerProbe } from "./service-drain.mts";
 
 const scenarios = ["proof-before-discovery", "proof-after-discovery"] as const;
@@ -21,7 +21,7 @@ const deferred = () => {
   return { promise, resolve };
 };
 const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
-// The connected line and the start maintenance's closing line (issue #581) are expected; nothing else is.
+// Keep the independent startup log exceptions; projection advisories are asserted below.
 const unexpected = (line: string): boolean => !line.includes("connected as") && !line.startsWith("kherep-node: start maintenance done in ");
 async function until(predicate: () => boolean, label: string): Promise<void> {
   const timeout = AbortSignal.timeout(5_000);
@@ -85,6 +85,21 @@ async function characterize(variant: Scenario): Promise<void> {
   const { defaultServiceOwnerProbe, withServiceAdmission, retainServiceAdmission, serviceAdmissionsIdle } = await import("./service-drain.mts");
   mock.method(defaultServiceOwnerProbe, "current", probe.current);
   mock.method(defaultServiceOwnerProbe, "active", probe.active);
+  const advisory = "kherep-node: identity file synced; Windows directory sync unavailable";
+  let watchProjection = false, expectedAdvisory = false;
+  const inbox = await import("./inbox.mts");
+  mock.module(new URL("./inbox.mts", import.meta.url).href, { namedExports: { ...inbox,
+    writeJsonAtomic: (file: string, value: unknown, deps?: AtomicWriteDeps) => {
+      if (!deps?.durable) return inbox.writeJsonAtomic(file, value, deps);
+      const result = inbox.writeJsonAtomic(file, value, { ...deps, durable: true });
+      if (watchProjection && file === paths.sessions && process.platform === "win32" && result === "windows-directory-sync-unsupported") {
+        expectedAdvisory = true;
+      }
+      return result;
+    },
+  } });
+  // The exact advisory is expected once only after this daemon's durable projection reports the Windows limit.
+  const assertExpectedLogs = () => assert.deepEqual(logs.filter(unexpected), expectedAdvisory ? [advisory] : []);
   const { startDaemon } = await import("./daemon.mts");
   const { publishLiveness } = await import("./session-lifecycle.mts");
   const { writeLocalSessions } = await import("./exchange-sessions.mts");
@@ -145,6 +160,7 @@ async function characterize(variant: Scenario): Promise<void> {
     assert.equal(events.includes("discovery-finished"), false);
     assert.equal(events.includes("intent-published"), false);
   };
+  watchProjection = true;
   const handle = startDaemon(config, paths, line => logs.push(line), async signal => {
     if (!armed) return [old];
     discoverySignal = signal; entered = true; events.push("discovery-entered");
@@ -177,7 +193,7 @@ async function characterize(variant: Scenario): Promise<void> {
     storedOnce(); unfinished();
     assert.deepEqual(leases(), [retained, ...discoveryLease].sort(), "both exact admissions survive independent intake");
     assert.equal(serviceAdmissionsIdle(paths, probe), false);
-    assert.deepEqual(logs.filter(unexpected), []);
+    assertExpectedLogs();
     if (variant === "proof-before-discovery") {
       proof.resolve();
       await until(() => !fs.existsSync(path.join(admissionDir, retained)), "only retained lease releases");
@@ -204,8 +220,9 @@ async function characterize(variant: Scenario): Promise<void> {
       "discovery-finished", "intent-published", ...(variant === "proof-after-discovery" ? ["retained-released"] : [])];
     assert.deepEqual(events, expected);
     assert.deepEqual(forbidden, [], "no native operation may be swallowed by production error handling");
-    assert.deepEqual(logs.filter(unexpected), []);
-    console.log(`INBOUND_DELAY_PASS ${variant} ${JSON.stringify(events)}`);
+    assertExpectedLogs();
+    const advisories = logs.filter(line => line === advisory).length;
+    console.log(`INBOUND_DELAY_PASS ${variant} ${JSON.stringify(events)} directory-sync-advisories=${advisories}`);
   } finally {
     armed = false; gate.resolve(); proof.resolve();
     handle.stop(); await handle.done; await turn();

@@ -137,7 +137,9 @@ export class NodeClient {
   private snapshotLimitLog: string | null = null;
   authenticated = false;
   private now(): number { return this.options.now?.() ?? Date.now(); }
-  private publicationRegistration?: { requestId: string; expiresAt: number; watermark?: number | null; reported?: true };
+  private publicationRegistration?: {
+    requestId: string; expiresAt: number; watermark?: number | null; reported?: true; reportedSnapshotHold?: true;
+  };
 
   get identityPublicationWatermark(): number | null | undefined { return this.publicationRegistration?.watermark; }
 
@@ -517,7 +519,17 @@ export class NodeClient {
     if (!this.canPublishSessions()) return [];
     this.snapshotGeneration++;
     const identitySnapshot = identitySnapshotOf(sessions);
-    if (this.publicationRegistration && (!identitySnapshot || identitySnapshot.generation <= (this.publicationRegistration.watermark ?? 0))) return [];
+    const publication = this.publicationRegistration;
+    if (publication && (!identitySnapshot || identitySnapshot.generation <= (publication.watermark ?? 0))) {
+      // A bare empty roster can mean that discovery withheld publication.
+      if (!publication.reportedSnapshotHold && (identitySnapshot || sessions.length > 0)) {
+        publication.reportedSnapshotHold = true;
+        try {
+          this.options.log?.(identitySnapshot ? "kherep-node: identity-generation-stale" : "kherep-node: identity-snapshot-missing");
+        } catch { /* Operator diagnostics never decide whether a snapshot is sent. */ }
+      }
+      return [];
+    }
     const extras = identitySnapshot ? { identitySnapshot } : {};
     const rows = this.rowsWithinFrame(sessions, extras);
     if (!rows) {
