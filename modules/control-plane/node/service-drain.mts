@@ -6,6 +6,7 @@ import type { NodePaths } from "./config.mts";
 import { publishPreparedFile } from "./inbox.mts";
 import { classifyExclusiveCreate, CONTENTION_ATTEMPTS, CONTENTION_PAUSE_MS, pauseSync } from "./lock-contention.mts";
 import { defaultServiceOwnerProbe, type ServiceFileOwner, type ServiceOwnerProbe } from "./service-owner-probe.mts";
+import type { IdentityStateFile } from "./identity-state-path.mts";
 
 export { defaultServiceOwnerProbe, type ServiceFileOwner, type ServiceOwnerProbe };
 
@@ -28,13 +29,16 @@ export class ServiceDrainActiveError extends Error {
   constructor() { super("managed service upgrade is draining new session admissions"); }
 }
 
-function readOwner(file: string): { owner: ServiceFileOwner; bytes: string } {
-  const stat = fs.lstatSync(file);
+type OwnerFile = string | IdentityStateFile;
+const ownerPath = (file: OwnerFile): string => typeof file === "string" ? file : file.current();
+
+function readOwner(file: OwnerFile): { owner: ServiceFileOwner; bytes: string } {
+  const stat = fs.lstatSync(ownerPath(file));
   if (!stat.isFile() || stat.isSymbolicLink()
     || (process.platform !== "win32" && (stat.uid !== process.getuid?.() || (stat.mode & 0o022) !== 0))) {
     throw new Error("service controller owner file is unsafe");
   }
-  const bytes = fs.readFileSync(file, "utf8");
+  const bytes = fs.readFileSync(ownerPath(file), "utf8");
   const owner = JSON.parse(bytes) as ServiceFileOwner;
   if (owner.version !== 1 || !Number.isInteger(owner.pid) || owner.pid <= 0 || !Number.isFinite(Date.parse(owner.startedAt))
     || typeof owner.owner !== "string" || owner.owner.length === 0) throw new Error("service controller owner file is invalid");
@@ -49,14 +53,14 @@ export function acquireServiceOwnerFile(file: string, activeMessage: string, pro
   return acquireOwnerFile(file, activeMessage, probe, { left: CONTENTION_ATTEMPTS });
 }
 
-export function acquirePreparedServiceOwnerFile(file: string, activeMessage: string, probe: ServiceOwnerProbe = defaultServiceOwnerProbe): () => void {
-  return acquireOwnerFile(file, activeMessage, probe, { left: CONTENTION_ATTEMPTS }, true);
+export function acquirePreparedServiceOwnerFile(file: IdentityStateFile, activeMessage: string, probe: ServiceOwnerProbe = defaultServiceOwnerProbe): () => void {
+  return acquireOwnerFile(file, activeMessage, probe, { left: CONTENTION_ATTEMPTS });
 }
 
-function installOwner(file: string, activeMessage: string, budget: { left: number }, bytes?: string): number | undefined {
+function installOwner(file: OwnerFile, activeMessage: string, budget: { left: number }, bytes: string): number | undefined {
   for (;;) {
     try {
-      if (bytes === undefined) return fs.openSync(file, "wx", 0o600);
+      if (typeof file === "string") return fs.openSync(file, "wx", 0o600);
       publishPreparedFile(file, bytes);
       return;
     } catch (error) {
@@ -67,15 +71,15 @@ function installOwner(file: string, activeMessage: string, budget: { left: numbe
   }
 }
 
-function acquireOwnerFile(file: string, activeMessage: string, probe: ServiceOwnerProbe, budget: { left: number },
-  prepared = false): () => void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+function acquireOwnerFile(file: OwnerFile, activeMessage: string, probe: ServiceOwnerProbe, budget: { left: number }): () => void {
+  if (typeof file === "string") fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  else file.parent();
   const owner = probe.current();
   const bytes = `${JSON.stringify(owner)}\n`;
   for (let attempt = 0; attempt < 2; attempt++) {
     let handle: number | undefined;
     try {
-      handle = installOwner(file, activeMessage, budget, prepared ? bytes : undefined);
+      handle = installOwner(file, activeMessage, budget, bytes);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       let existing: ReturnType<typeof readOwner>;
@@ -83,7 +87,8 @@ function acquireOwnerFile(file: string, activeMessage: string, probe: ServiceOwn
       const active = probe.active(existing.owner);
       if (active === true) throw new Error(activeMessage);
       if (active === "unknown") throw new Error(`${activeMessage}; its owner cannot be verified`);
-      const releaseReclaim = acquireOwnerFile(`${file}.reclaim`, `${activeMessage}; stale reclaim is already active`, probe, budget, prepared);
+      const reclaim = typeof file === "string" ? `${file}.reclaim` : file.reclaim();
+      const releaseReclaim = acquireOwnerFile(reclaim, `${activeMessage}; stale reclaim is already active`, probe, budget);
       try {
         let claimed: ReturnType<typeof readOwner>;
         try { claimed = readOwner(file); }
@@ -95,7 +100,7 @@ function acquireOwnerFile(file: string, activeMessage: string, probe: ServiceOwn
         const claimedActive = probe.active(claimed.owner);
         if (claimedActive === true) throw new Error(activeMessage);
         if (claimedActive === "unknown") throw new Error(`${activeMessage}; its owner cannot be verified`);
-        fs.rmSync(file);
+        fs.rmSync(ownerPath(file));
       } finally { releaseReclaim(); }
       continue;
     }
@@ -109,12 +114,12 @@ function acquireOwnerFile(file: string, activeMessage: string, probe: ServiceOwn
       } catch (error) {
         // Closed at most once, then the caller's own file is removed; a failed removal leaves it for manual cleanup.
         if (!closing) try { fs.closeSync(handle); } catch { /* the write failed already */ }
-        try { fs.rmSync(file, { force: true }); } catch { /* the original error is rethrown */ }
+        try { fs.rmSync(ownerPath(file), { force: true }); } catch { /* the original error is rethrown */ }
         throw error;
       }
     }
     return () => {
-      try { if (fs.readFileSync(file, "utf8") === bytes) fs.rmSync(file); }
+      try { if (fs.readFileSync(ownerPath(file), "utf8") === bytes) fs.rmSync(ownerPath(file)); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     };
   }

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { currentIdentity, fullSessionId, natural } from "../protocol-session-identity.mts";
 import type { SessionInfo } from "../protocol.mts";
 import { ensureDir, readConfig, type NodeConfig, type NodePaths } from "./config.mts";
+import { pinIdentityStateRoot, type IdentityStateRoot } from "./identity-state-path.mts";
 import { livenessFile } from "./session-lifecycle.mts";
 import { daemonStateFile } from "./daemon-state.mts";
 import { readJson, writeJsonAtomic } from "./inbox.mts";
@@ -88,8 +89,10 @@ function emptyLabelState(scope: string, epoch: string): LabelState {
 }
 
 // Called only after the one-time enrollment has succeeded, before config is visible to a daemon.
-export function prepareEnrollmentLabels(p: NodePaths, config: NodeConfig): void {
-    for (const file of [p.sessions, labelsFile(p), livenessFile(p), daemonStateFile(p)]) {
+export function prepareEnrollmentLabels(p: NodePaths, config: NodeConfig, root = pinIdentityStateRoot(p.dir)): void {
+    const projection = root.file("projection", p.sessions);
+    const labels = root.file("labels");
+    for (const file of [projection.current(), labels.current(), root.file("ledger", livenessFile(p)).current(), daemonStateFile(p)]) {
         if (fs.lstatSync(file, { throwIfNoEntry: false })) return;
     }
     const scope = hash(JSON.stringify([config.nodeId, path.resolve(config.policyFile)]));
@@ -97,10 +100,10 @@ export function prepareEnrollmentLabels(p: NodePaths, config: NodeConfig): void 
     const state = emptyLabelState(scope, epoch);
     const stamp = hash(fs.readFileSync(config.policyFile, "utf8"));
     if (!readPolicy(config.policyFile, true)) return;
-    writeJsonAtomic(p.sessions, { sessions: [], labelBindingEpoch: epoch }, { durable: true });
-    writeJsonAtomic(labelsFile(p), state, { durable: true });
-    const label = readJson<LabelState>(labelsFile(p));
-    const witness = readJson<{ sessions: unknown; labelBindingEpoch: unknown }>(p.sessions);
+    writeJsonAtomic(projection, { sessions: [], labelBindingEpoch: epoch }, { durable: true });
+    writeJsonAtomic(labels, state, { durable: true });
+    const label = readJson<LabelState>(labels.current());
+    const witness = readJson<{ sessions: unknown; labelBindingEpoch: unknown }>(projection.current());
     if (!validLabelState(label) || label.scope !== scope || label.epoch !== epoch || label.version !== 1
         || label.bindings.length || label.identityVetoes.length || !Array.isArray(witness?.sessions) || witness.sessions.length
         || witness.labelBindingEpoch !== epoch || hash(fs.readFileSync(config.policyFile, "utf8")) !== stamp) {
@@ -108,7 +111,7 @@ export function prepareEnrollmentLabels(p: NodePaths, config: NodeConfig): void 
     }
 }
 
-function initialize(p: NodePaths): LabelState | null {
+function initialize(p: NodePaths, root?: IdentityStateRoot): LabelState | null {
     if (fs.existsSync(labelsFile(p)))
         return readLabelState(p);
     if (loaded.has(p.dir))
@@ -120,8 +123,8 @@ function initialize(p: NodePaths): LabelState | null {
     if (fs.existsSync(p.sessions) && !projection)
         return null;
     const epoch = randomUUID();
-    ensureDir(p.dir);
-    writeJsonAtomic(p.sessions, { ...projection, labelBindingEpoch: epoch }, { durable: true }); // witness first, so any failed next write is detectable
+    if (!root) ensureDir(p.dir);
+    writeJsonAtomic(root?.file("projection", p.sessions) ?? p.sessions, { ...projection, labelBindingEpoch: epoch }, { durable: true }); // witness first, so any failed next write is detectable
     return emptyLabelState(policyScope(p), epoch);
 }
 // The bytes writeJsonAtomic writes, which readLabelState bounds.
@@ -139,22 +142,24 @@ function bound(s: LabelState): void {
     if (written(s) > MAX_BYTES)
         s.local = s.local.map(({ previousName: _dropped, ...r }) => r);
 }
-function save(p: NodePaths, s: LabelState): void {
+function save(p: NodePaths, s: LabelState, root?: IdentityStateRoot): void {
     s.version++;
     bound(s);
     if (!validLabelState(s) || written(s) > MAX_BYTES)
         throw new Error("label-state-bound");
-    writeJsonAtomic(labelsFile(p), s, { durable: true });
+    writeJsonAtomic(root?.file("labels") ?? labelsFile(p), s, { durable: true });
     loaded.add(p.dir);
 }
-export function recordLocalLabels(p:NodePaths, rows:SessionInfo[], now:number, complete:boolean, stamp:string|null, generation?:number, identity?:LabelIdentityObservation, allowInitialize = true):void {
+export function recordLocalLabels(p:NodePaths, rows:SessionInfo[], now:number, complete:boolean, stamp:string|null, generation?:number, identity?:LabelIdentityObservation, allowInitialize = true, root?: IdentityStateRoot):void {
+    root?.file("projection", p.sessions).current();
+    root?.file("labels").current();
     const established=fs.existsSync(labelsFile(p));
     let base=readLabelState(p);
     const freshPolicy=stamp!==null && policyStamp(p)===stamp;
     const policy=freshPolicy?readPolicy(readConfig(p.config)?.policyFile??p.policy,true):null;
     if(!base) {
         if(!allowInitialize || !complete || !policy) return;
-        base=initialize(p);
+        base=initialize(p, root);
     }
     if(!base || now<base.observedAt || rows.length>MAX_ROWS || generation!==undefined && generation<base.localGeneration) return;
     const identityState=structuredClone(base);
@@ -168,7 +173,7 @@ export function recordLocalLabels(p:NodePaths, rows:SessionInfo[], now:number, c
         const current=readLabelState(p);
         if(established ? !current || current.version!==base!.version || current.epoch!==base!.epoch : fs.existsSync(labelsFile(p))) return;
         if(policyScope(p)!==base!.scope) return;
-        save(p,next);
+        save(p,next,root);
     };
     const commitIdentity=():void=>{
         if(identityState.complete!==base!.complete || identityState.identityGeneration!==base!.identityGeneration

@@ -2,6 +2,7 @@ import path from "node:path";
 import { authorityAllows, type AdmissionAuthority } from "./session-authority.mts";
 import fs from "node:fs";
 import type { NodePaths } from "./config.mts";
+import type { IdentityStateRoot } from "./identity-state-path.mts";
 import { readJson, writeJsonAtomic } from "./inbox.mts";
 import { autonomousEligibility, DISPLAY_TTL_MS, judgeSession, observationReason, targetKey, validIdentity,
   type AutonomousRoute, type LifecycleEvent, type LivenessState, type SessionEvidence, type SessionTarget, type SessionVerdict } from "./session-liveness.mts";
@@ -36,10 +37,12 @@ export function readLivenessSnapshot(paths: NodePaths): LivenessSnapshot | null 
   } catch { return null; }
 }
 export function publishLiveness(paths: NodePaths, evidence: SessionEvidence[], now: number, current: SessionTarget[] = evidence,
-  publication?: { generation: number; blankLedger?: Buffer }): LivenessSnapshot {
+  publication?: { generation: number; blankLedger?: Buffer }, root?: IdentityStateRoot): LivenessSnapshot {
+  const ledger = root?.file("ledger");
+  const file = ledger?.current() ?? livenessFile(paths);
   const previous = readLivenessSnapshot(paths);
-  if (!previous && fs.existsSync(livenessFile(paths))
-    && (!publication?.blankLedger || !fs.readFileSync(livenessFile(paths)).equals(publication.blankLedger))) throw new Error("invalid liveness cache");
+  if (!previous && fs.existsSync(file)
+    && (!publication?.blankLedger || !fs.readFileSync(ledger?.current() ?? file).equals(publication.blankLedger))) throw new Error("invalid liveness cache");
   if (publication && (!generation(publication.generation) || publication.generation <= (previous?.generation ?? 0)))
     throw new Error("identity-local-state-invalid");
   let capped = false;
@@ -97,8 +100,8 @@ export function publishLiveness(paths: NodePaths, evidence: SessionEvidence[], n
     ? { ...s, state: "unknown" as const, reasonCode: "capped" as const } : s);
   const snapshot: LivenessSnapshot = { version: 1, generation: publication?.generation ?? (previous?.generation ?? 0) + 1,
     sessions: bounded, tombstones: [...tombstones.values()], ...(capped || tombstones.size === LIMIT ? { capped: true } : {}) };
-  fs.mkdirSync(paths.dir, { recursive: true });
-  writeJsonAtomic(livenessFile(paths), snapshot, { durable: true });
+  if (!ledger) fs.mkdirSync(paths.dir, { recursive: true });
+  writeJsonAtomic(ledger ?? file, snapshot, { durable: true });
   return snapshot;
 }
 function verdictFrom(snapshot: LivenessSnapshot | null, target: SessionTarget, now: number): SessionVerdict {
