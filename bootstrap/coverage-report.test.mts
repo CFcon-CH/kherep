@@ -249,32 +249,36 @@ test("coverage rejects inconsistent function and branch totals", () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("scanner verification rejects identity mismatch and absent or empty reports", async t => {
+function scannerFixture(root: string) {
+  const input = artifacts(root); const output = join(root, "coverage");
+  mkdirSync(join(output, "node"), { recursive: true }); mkdirSync(join(output, "worker"));
+  writeFileSync(join(output, "manifest.json"), JSON.stringify({ runId: "123", attempt: "2", checkoutSha: sha, producers: producers.map(p => JSON.parse(readFileSync(join(input, `coverage-${p}-123-2`, "manifest.json"), "utf8"))) }));
+  writeFileSync(join(output, "node/lcov.info"), "SF:src/typed.mts\nDA:3,1\nend_of_record\n");
+  writeFileSync(join(output, "worker/lcov.info"), normalizeLcovPaths(readFileSync(join(input, "coverage-worker-123-2/lcov.info"), "utf8"), root, join(root, "modules/control-plane/worker")));
+  return { output, nodeLcov: join(output, "node/lcov.info"), workerLcov: join(output, "worker/lcov.info") };
+}
+
+for (const family of ["Node", "Worker"] as const) {
+  test("refuses a valid report from the wrong source family in the " + family + " output", () => {
+    const root = fixture();
+    try {
+      const { output, nodeLcov, workerLcov } = scannerFixture(root);
+      const [file, other] = family === "Node" ? [nodeLcov, workerLcov] : [workerLcov, nodeLcov];
+      writeFileSync(file, readFileSync(other));
+      const result = run(["verify", "--output", output, "--root", root, ...identity()]);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stderr.replace(TYPE_WARNING, "").trim(), "coverage: LCOV source ownership mismatch");
+      assert.doesNotMatch(result.stdout, /coverage: verified checkout/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+test("scanner verification rejects identity mismatch and absent or empty reports", () => {
   const root = fixture();
   try {
-    const input = artifacts(root); const output = join(root, "coverage");
-    mkdirSync(join(output, "node"), { recursive: true }); mkdirSync(join(output, "worker"));
-    writeFileSync(join(output, "manifest.json"), JSON.stringify({ runId: "123", attempt: "2", checkoutSha: sha, producers: producers.map(p => JSON.parse(readFileSync(join(input, `coverage-${p}-123-2`, "manifest.json"), "utf8"))) }));
-    writeFileSync(join(output, "node/lcov.info"), "SF:src/typed.mts\nDA:3,1\nend_of_record\n");
-    writeFileSync(join(output, "worker/lcov.info"), normalizeLcovPaths(readFileSync(join(input, "coverage-worker-123-2/lcov.info"), "utf8"), root, join(root, "modules/control-plane/worker")));
+    const { output, workerLcov } = scannerFixture(root);
     const later = run(["verify", "--output", output, "--root", root, ...identity(), "--consumer-attempt", "10", "--artifact-name", "sonar-coverage-123-2"]);
     assert.equal(later.status, 0, later.stderr);
-    const nodeLcov = join(output, "node/lcov.info"), workerLcov = join(output, "worker/lcov.info");
-    const nodeReport = readFileSync(nodeLcov), workerReport = readFileSync(workerLcov);
-    for (const [family, file, original, other] of [
-      ["Node", nodeLcov, nodeReport, workerReport],
-      ["Worker", workerLcov, workerReport, nodeReport],
-    ] as const) {
-      await t.test("refuses a valid report from the wrong source family in the " + family + " output", () => {
-        writeFileSync(file, other);
-        try {
-          const result = run(["verify", "--output", output, "--root", root, ...identity()]);
-          assert.equal(result.status, 1, result.stderr);
-          assert.equal(result.stderr.replace(TYPE_WARNING, "").trim(), "coverage: LCOV source ownership mismatch");
-          assert.doesNotMatch(result.stdout, /coverage: verified checkout/);
-        } finally { writeFileSync(file, original); }
-      });
-    }
     for (const extra of [["--consumer-attempt", "1"], ["--consumer-attempt", "02"], ["--artifact-name", "sonar-coverage-123-3"]]) assert.notEqual(run(["verify", "--output", output, "--root", root, ...identity(), ...extra]).status, 0);
     for (const [key, value] of [["--checkout-sha", "b".repeat(40)], ["--attempt", "3"], ["--run-id", "999"]]) {
       const args = identity(); args[args.indexOf(key) + 1] = value;
