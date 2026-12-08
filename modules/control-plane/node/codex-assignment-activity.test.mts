@@ -10,7 +10,8 @@ import { digestMcpArguments, isCodexActivityRegistration, type CodexActivityStam
 import { nativeMcpAssignment } from "./mcp-assignment.mts";
 import { processMcpIntentHook } from "./mcp-intent-hook.mts";
 import { NodeClient } from "./client.mts";
-import { nodePaths } from "./config.mts";
+import { nodePaths, writeConfig } from "./config.mts";
+import { prepareEnrollmentLabels } from "./session-labels.mts";
 import { CodexActivity, recordingSessions } from "./exchange-sessions.mts";
 import { attachLiveness } from "./liveness-pass.mts";
 import { generateIdentity, writePrivateKey } from "./identity.mts";
@@ -397,6 +398,8 @@ test("real isolated hook process and production daemon wiring stage exact UNKNOW
     globalThis.setInterval = ((cb: () => void, ms: number) => { if (!timers.has(ms))
         timers.set(ms, cb); return { interval: ms }; }) as unknown as typeof setInterval;
     globalThis.clearInterval = (() => { }) as typeof clearInterval;
+    prepareEnrollmentLabels(paths, config);
+    writeConfig(paths.config, config);
     const handle = startDaemon(config, paths, () => { }, async () => [row(), row(B)], async () => ({ ok: true }));
     let child: ReturnType<typeof spawn> | undefined;
     t.after(async () => {
@@ -712,6 +715,8 @@ async function ackDaemon(t: test.TestContext, phase: "digest" | "native" | "raw"
   let ordinaryRuntime:"codex"|"claude-code"="codex",includeNew=false;
   const rows=()=>[row(),row(B),{sessionId:D,runtime:"codex",kind:"codex",state:"unknown",title:"Synthetic cached ordinary"},...(includeNew?[{sessionId:C,runtime:ordinaryRuntime,kind:ordinaryRuntime==="codex"?"codex":"interactive",state:"unknown",title:"Synthetic new ordinary"}]:[])];
   const config={version:1 as const,controlUrl:"https://control.example.invalid",nodeId:"00000000-0000-4000-8000-0000000000aa",name:"synthetic",publicKey:identity.publicKey,privateKeyFile:paths.privateKey,policyFile:paths.policy,enrolledAt:new Date(0).toISOString()};
+  prepareEnrollmentLabels(paths, config);
+  writeConfig(paths.config, config);
   const handle=startDaemon(config,paths,()=>{},async()=>rows(),async()=>({ok:true}),undefined,{}, {fallbackMs:2000000},{observe:()=>{
     const at=Date.now();return{status:"value",observedAt:at,complete:true,source:"native-app",reasonCode:"observed",value:[
       ...([{sessionId:D,runtime:"codex"},{sessionId:C,runtime:"codex"},{sessionId:C,runtime:"claude-code"}]).map(({sessionId,runtime})=>({sessionId,runtime,holder:{status:"value" as const,value:{present:true,creationIdentity:"synthetic-holder"},source:"native-holder" as const,observedAt:at,complete:true,reasonCode:"observed" as const},turn:{status:"value" as const,value:"running" as const,source:"native-turn" as const,observedAt:at,complete:true,reasonCode:"observed" as const}})),

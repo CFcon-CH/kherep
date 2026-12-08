@@ -16,7 +16,7 @@ import { attachIdentitySnapshot } from "./session-identity.mts";
 const NODE_ID = "00000000-0000-4000-8000-0000000000aa";
 const FACTS = { hostname: "node-a.example.com", os: "linux", arch: "x64", cpus: 2, memoryBytes: 1024 };
 
-function setup(policy: NodePolicy = DEFAULT_POLICY, storeDirectory?: (body: import("../protocol-messages.mts").DirectoryBody) => void) {
+function setup(policy: NodePolicy = DEFAULT_POLICY, storeDirectory?: (body: import("../protocol-messages.mts").DirectoryBody) => void, log?: (line: string) => void) {
   const identity = generateIdentity();
   const calls: string[] = [];
   const taskControl: unknown[] = [];
@@ -26,7 +26,7 @@ function setup(policy: NodePolicy = DEFAULT_POLICY, storeDirectory?: (body: impo
     "session.list": async () => { calls.push("session.list"); return []; },
   };
   const client = new NodeClient({
-    nodeId: NODE_ID, identity, policy, handlers, storeDirectory, facts: () => FACTS, runtimes: async () => [], sessions: async () => [],
+    nodeId: NODE_ID, identity, policy, handlers, storeDirectory, log, facts: () => FACTS, runtimes: async () => [], sessions: async () => [],
     storeMessage: () => { throw new Error("messaging is not enabled in these tests"); },
     taskControlExecute: async (body) => { taskControl.push(body); },
     taskControlRegistrationReceipt: (body) => { taskControl.push(body); },
@@ -534,4 +534,44 @@ test("negotiated identity snapshots wait for this connection's accepted registra
   assert.notEqual(newer.requestId, requested.requestId);
   await client.onFrame(answer(requested.requestId, null));
   assert.deepEqual(client.sessionFrames(rows), []);
+});
+
+test("negotiated snapshot holds report only the first unexpected cause per registration", async () => {
+  const logs: string[] = [];
+  let sinkFails = false;
+  const { client } = setup(DEFAULT_POLICY, undefined, (line) => {
+    logs.push(line);
+    if (sinkFails) throw new Error("synthetic diagnostic sink failure");
+  });
+  const event = (body: object) => JSON.stringify(makeEnvelope("event", body, 0, 0));
+  const current: SessionInfo = { sessionId: "synthetic-local-session", runtime: "codex", state: "running" };
+  for (const reason of ["identity-snapshot-missing", "identity-generation-stale"] as const) {
+    const registration = decode(await client.onFrame(event({ name: "auth.ok", nodeId: NODE_ID, identityPublication: 1 })));
+    const { requestId } = (registration[0].body as { identityPublication: { requestId: string } }).identityPublication;
+    const bare = [current];
+    const stale = [current];
+    attachIdentitySnapshot(stale, 41);
+    assert.deepEqual(client.sessionFrames(bare), [], "waiting for watermark is silent");
+    assert.deepEqual(await client.onFrame(event({ name: "identity.publication.watermark", version: 1, requestId, generation: 41 })), []);
+    assert.deepEqual(client.sessionFrames([]), [], "withheld bare empty roster remains silent");
+    assert.deepEqual(logs, []);
+
+    const held = reason === "identity-snapshot-missing" ? bare : stale;
+    sinkFails = reason === "identity-generation-stale";
+    assert.deepEqual(client.sessionFrames(held), []);
+    assert.deepEqual(client.sessionFrames(held), []);
+    assert.deepEqual(client.sessionFrames(reason === "identity-snapshot-missing" ? stale : bare), []);
+    assert.deepEqual(logs, ["kherep-node: " + reason]);
+
+    const empty: SessionInfo[] = [];
+    attachIdentitySnapshot(empty, 42);
+    assert.deepEqual(decode(client.sessionFrames(empty))[0].body, { sessions: [], identitySnapshot: { version: 1, generation: 42 } });
+    assert.deepEqual(client.sessionFrames(empty), [], "valid unchanged roster remains silent");
+    assert.deepEqual(logs, ["kherep-node: " + reason]);
+    client.connectionClosed();
+    logs.length = 0;
+  }
+  await client.onFrame(event({ name: "auth.ok" }));
+  assert.deepEqual(decode(client.sessionFrames([current]))[0].body, { sessions: [current] });
+  assert.deepEqual(logs, [], "legacy v0 still accepts bare rows without the advisory");
 });

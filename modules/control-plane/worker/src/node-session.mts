@@ -580,6 +580,9 @@ export class NodeSession extends DurableObject<Env> {
     if (command === "session.list" && isSessionList(sessions)) {
       const token = (ws.deserializeAttachment() as Attachment).connectionToken;
       if (token) await this.enqueueSessionWrite(ws, token, async () => {
+        const current = ws.deserializeAttachment() as Attachment;
+        // Only registered legacy nodes project command results into the registry.
+        if (current.registrationAccepted !== true || current.identityPublication !== undefined) return;
         await registryStub(this.env).replaceSessions(nodeId, sessions, undefined, token);
       });
     }
