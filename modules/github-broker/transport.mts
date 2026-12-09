@@ -1,4 +1,5 @@
-import { fail, nodeId, object, UUID } from './contract.mts';
+import { BrokerError, fail, nodeId, object, UUID } from './contract.mts';
+import type { Detail, TransportDetail } from './contract.mts';
 /** The one answer of a GET that was asked to treat 404 as absent. Compare by identity. */
 export const ABSENT: Record<string, unknown> = Object.freeze({});
 /** `list` reads a top-level JSON array as `{items}` (GET only, and only there with a query); any other answer must be an object. */
@@ -53,6 +54,16 @@ function readyGraphql(body:Record<string,unknown>|undefined):boolean {
   return body.query === READY_MUTATION && Object.hasOwn(variables,'clientMutationId')
     && typeof variables.clientMutationId === 'string' && UUID.test(variables.clientMutationId);
 }
+const STATUS: Record<number, TransportDetail> = {401:'http-401',403:'http-403',404:'http-404',409:'http-409',422:'http-422',429:'http-429'};
+/** The fixed class of a refused HTTP status; the provider's answer text never leaves transport. */
+export function statusClass(status:number):TransportDetail {
+  const known = STATUS[status];
+  if (known) return known;
+  if (status >= 400 && status < 500) return 'http-4xx';
+  if (status >= 500 && status < 600) return 'http-5xx';
+  return 'other';
+}
+const broken = (detail:Detail):never => fail('transport-failed', undefined, detail);
 /** `limit` requests per invocation; an operation raises it only through its handler's `requests`. */
 export function transport(fetcher: typeof fetch = fetch, limit = 10): Http {
   let count = 0;
@@ -63,20 +74,29 @@ export function transport(fetcher: typeof fetch = fetch, limit = 10): Http {
       : list ? method === 'GET' && (PATH.test(endpoint) || QUERY.test(endpoint)) : PATH.test(endpoint) && (method !== 'DELETE' || BRANCH_REF.test(endpoint));
     if (++count > limit || !shaped || endpoint.includes('..')) fail('transport-failed');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
     try {
       const response = await fetcher(`https://api.github.com${endpoint}`, {method, redirect:'error', signal:controller.signal, headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token}`,'X-GitHub-Api-Version':'2026-03-10','User-Agent':'kherep-github-broker','Content-Type':'application/json'}, ...(body ? {body:JSON.stringify(body)} : {})});
       if (absent && method === 'GET' && response.status === 404 && !response.redirected) { await response.body?.cancel(); return ABSENT; }
-      if (!response.ok || response.redirected || Number(response.headers.get('content-length')) > 1048576) fail('transport-failed');
-      if (!response.body) return !list && EMPTY_OK.includes(response.status) ? {} : fail('transport-failed');
+      if (!response.ok) broken(statusClass(response.status));
+      if (response.redirected) broken('redirect');
+      if (Number(response.headers.get('content-length')) > 1048576) broken('oversized');
+      if (!response.body) return !list && EMPTY_OK.includes(response.status) ? {} : broken('bad-json');
       const chunks: Uint8Array[] = []; let bytes = 0;
-      for await (const chunk of response.body) { bytes += chunk.byteLength; if (bytes > 1048576) { controller.abort(); fail('transport-failed'); } chunks.push(chunk); }
+      for await (const chunk of response.body) { bytes += chunk.byteLength; if (bytes > 1048576) { controller.abort(); broken('oversized'); } chunks.push(chunk); }
       if (bytes === 0 && !list && EMPTY_OK.includes(response.status)) return {};
       const answer: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      if (list) return Array.isArray(answer) ? {items:answer} : fail('transport-failed');
+      if (list) return Array.isArray(answer) ? {items:answer} : broken('bad-json');
       const item = object(answer);
       if (readyRuns) return {...item,hasNext:/;\s*rel="next"/i.test(response.headers.get('link') ?? '')};
       return item;
-    } catch { return fail('transport-failed'); } finally { clearTimeout(timer); }
+    } catch (error) {
+      // Every failure stays transport-failed. object() is the only fixed failure here
+      // without a detail: an answer that is JSON but not an object.
+      if (error instanceof BrokerError) return broken(error.detail ?? 'bad-json');
+      if (error instanceof SyntaxError) return broken('bad-json');
+      return broken(timedOut ? 'timeout' : 'network');
+    } finally { clearTimeout(timer); }
   };
 }

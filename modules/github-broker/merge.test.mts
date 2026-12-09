@@ -52,9 +52,9 @@ test('a repository without a merge entry, or with an unknown method, refuses bef
     assert.equal(result.error,'policy-invalid');assert.equal(s.api.calls.length,0);assert.deepEqual(s.receipts(),[]);
   }
 });
-for (const status of [405,409]) test(`a PUT refused with ${status} is outcome-unknown; verify and a retry report verification-failed`,async t=>{
+for (const [status,cause] of [[405,'http-4xx'],[409,'http-409']] as const) test(`a PUT refused with ${status} is outcome-unknown with cause ${cause}; verify and a retry report verification-failed`,async t=>{
   const s=setup(t), operationId=randomUUID();s.api.control.mergeAnswer=status;
-  assert.equal((await s.merge(operationId)).error,'outcome-unknown');
+  const failed=await s.merge(operationId);assert.equal(failed.error,'outcome-unknown');assert.equal(failed.cause,cause);
   assert.equal((await s.verify(operationId)).error,'verification-failed');
   assert.equal((await s.merge(operationId)).error,'verification-failed');
   assert.equal(s.puts().length,1);assert.equal(s.api.pulls.get(80).merged,false);
@@ -64,6 +64,15 @@ test('a lost PUT answer is outcome-unknown; verify and a retry settle it without
   const lost=await s.merge(operationId);assert.equal(lost.error,'outcome-unknown');assert.equal(lost.prNumber,80);
   const verified=await s.verify(operationId);assert.equal(verified.ok,true,JSON.stringify(verified));assert.equal(verified.mergeSha,undefined);
   assert.equal((await s.merge(operationId)).ok,true);assert.equal(s.puts().length,1);
+});
+// The receipt writes of a merge: 1 pending, 2 known before the PUT, 3 the PUT answer.
+for (const [failing,puts,settled] of [[2,0,false],[3,1,true]] as const) test(`a receipt write ${failing} that fails is outcome-unknown with cause receipt-write`,async t=>{
+  const s=setup(t), operationId=randomUUID(), write=ReceiptStore.prototype.write;let count=0;
+  const mocked=t.mock.method(ReceiptStore.prototype,'write',function(this:ReceiptStore,receipt:Parameters<typeof write>[0]){if(++count===failing)throw new Error('secret-canary');return write.call(this,receipt);});
+  const failed=await s.merge(operationId);assert.equal(failed.error,'outcome-unknown');assert.equal(failed.cause,'receipt-write');assert.equal(JSON.stringify(failed).includes('secret-canary'),false);
+  assert.equal(s.puts().length,puts);mocked.mock.restore();
+  // A confirmed PUT whose answer was not saved is settled by verify, as before.
+  const verified=await s.verify(operationId);assert.equal(verified.ok,settled,JSON.stringify(verified));assert.equal('cause' in verified,false);assert.equal(s.puts().length,puts);
 });
 test('a merged pull without merge_commit_sha verifies and keeps the PUT answer as mergeSha',async t=>{
   const s=setup(t);s.api.control.omitMergeCommitSha=true;

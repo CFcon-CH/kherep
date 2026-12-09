@@ -1,5 +1,5 @@
 import { fail, nodeId, pickIds, positive, refName, SHA, slug } from './contract.mts';
-import type { RefusalReason } from './contract.mts';
+import type { Detail, RefusalReason } from './contract.mts';
 import type { Context, Handler } from './operations.mts';
 import { pull } from './pulls.mts';
 import { readyTargets } from './receipt.mts';
@@ -24,6 +24,13 @@ function graphTarget(c:Context, item:Data, target:ReadyTarget, draft:boolean):bo
     && item.state === 'OPEN' && item.merged === false && item.isDraft === draft
     && data(item.repository).id === c.target.node_id && data(item.headRepository).id === c.target.node_id
     && item.headRefName === target.branch && item.baseRefName === target.base && item.headRefOid === target.sha;
+}
+
+const GRAPHQL_ERRORS:Record<string,Detail> = {FORBIDDEN:'graphql-forbidden',NOT_FOUND:'graphql-not-found',UNPROCESSABLE:'graphql-unprocessable'};
+/** Only the fixed type of the first GraphQL error names the cause; its message never leaves the broker. */
+function graphqlError(errors:unknown):Detail {
+  const type = Array.isArray(errors) ? data(errors[0]).type : undefined;
+  return typeof type === 'string' && Object.hasOwn(GRAPHQL_ERRORS,type) ? GRAPHQL_ERRORS[type] : 'graphql-other';
 }
 
 async function latestRun(c:Context, workflowId:number, target:ReadyTarget):Promise<Data> {
@@ -135,8 +142,9 @@ export const readyHandler:Handler = {
     const payload = data(data(response.data).markPullRequestReadyForReview);
     // The provider offers no expected-head input. Verify the head returned by
     // the mutation before treating the acknowledgment as evidence of Ready.
-    if (Object.hasOwn(response,'errors') || payload.clientMutationId !== clientMutationId
-      || !nodeId(c.target.node_id) || !graphTarget(c,data(payload.pullRequest),receipt,false)) fail('outcome-unknown');
+    if (Object.hasOwn(response,'errors')) fail('outcome-unknown',undefined,graphqlError(response.errors));
+    if (payload.clientMutationId !== clientMutationId || !nodeId(c.target.node_id)
+      || !graphTarget(c,data(payload.pullRequest),receipt,false)) fail('outcome-unknown',undefined,'ready-unconfirmed');
     return {readyConfirmed:true};
   },
   known:receipt => readyTargets(receipt) && receipt.readyConfirmed === true,
