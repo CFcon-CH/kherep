@@ -74,6 +74,7 @@ test("a failed queue binding publication preserves the previous binding and remo
   const mockedLink = t.mock.method(fs, "linkSync", (from: fs.PathLike, to: fs.PathLike) => {
     if (to !== failedFile) return link(from, to);
     assert.ok(fs.statSync(from).isFile());
+    assert.deepEqual(JSON.parse(fs.readFileSync(from, "utf8")), binding(2));
     injections++;
     throw failure;
   });

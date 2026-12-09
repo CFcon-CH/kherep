@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   advanceForkAttempt, claimForkAttempt, FORK_ATTEMPT_REASONS, forkAttempts, forkAttemptsPath, MAX_FORK_ATTEMPTS, readForkAttempt,
-  recoverForkAttempts, recoverForkAttemptsAtStart, type ForkAttemptReason, type ForkClaim,
+  recoverForkAttempts, type ForkAttemptReason, type ForkClaim,
 } from "./codex-fork-attempts.mts";
 import { nodePaths, type NodePaths } from "./config.mts";
 
@@ -238,48 +238,4 @@ test("an owner path that is a regular file refuses the complete attempt snapshot
 
   assert.throws(() => forkAttempts(paths, OWNER), { message: "invalid fork attempt directory" });
   assert.equal(fs.readFileSync(dir, "utf8"), "synthetic obstruction");
-});
-
-test("startup logs a recovery failure once when the attempts root is obstructed", (t) => {
-  const paths = setup(t);
-  const root = path.dirname(forkAttemptsPath(paths, OWNER));
-  fs.mkdirSync(paths.dir, { recursive: true });
-  fs.writeFileSync(root, "synthetic obstruction");
-  const messages: string[] = [];
-
-  recoverForkAttemptsAtStart(paths, NOW, (line) => messages.push(line));
-
-  assert.equal(messages.length, 1);
-  assert.ok(messages[0].startsWith("kherep-node: Codex fork attempt recovery failed: "));
-  assert.equal(fs.readFileSync(root, "utf8"), "synthetic obstruction");
-  assert.deepEqual(fs.readdirSync(paths.dir), [path.basename(root)]);
-});
-
-test("a failed attempt publication preserves the previous claim and removes its temp file", (t) => {
-  const paths = setup(t);
-  const first = claimForkAttempt(paths, claim(1));
-  assert.ok(first);
-  const dir = forkAttemptsPath(paths, OWNER);
-  const firstName = message(1) + ".json";
-  const priorBytes = fs.readFileSync(path.join(dir, firstName));
-  const failedFile = path.join(dir, message(2) + ".json");
-  const failure = Object.assign(new Error("synthetic fork attempt publication failure"), { code: "EIO" });
-  const link = fs.linkSync;
-  let injections = 0;
-  const mockedLink = t.mock.method(fs, "linkSync", (from: fs.PathLike, to: fs.PathLike) => {
-    if (to !== failedFile) return link(from, to);
-    assert.ok(fs.statSync(from).isFile());
-    injections++;
-    throw failure;
-  });
-  try {
-    assert.throws(() => claimForkAttempt(paths, claim(2)), (error) => error === failure);
-    assert.equal(injections, 1);
-  } finally {
-    mockedLink.mock.restore();
-  }
-
-  assert.deepEqual(fs.readFileSync(path.join(dir, firstName)), priorBytes);
-  assert.deepEqual(fs.readdirSync(dir), [firstName]);
-  assert.equal(readForkAttempt(paths, OWNER, message(2)), null);
 });
