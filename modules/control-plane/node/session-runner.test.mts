@@ -242,6 +242,103 @@ test("stop and continue only a task this node started", async (t) => {
   assert.equal(node.reports()[0].state, "started");
 });
 
+function pendingReports(directory: string) {
+  return fs.readdirSync(directory).sort().map(name => ({ name, bytes: fs.readFileSync(path.join(directory, name)) }));
+}
+
+async function stoppedClaudeTask(t: test.TestContext) {
+  const node = taskNode(t, { maxConcurrent: 1 }), deps = node.deps();
+  await startTask(startArgs(), deps);
+  node.reports();
+  await stopTask({ taskId: TASK }, deps);
+  const record = readTask(node.paths, TASK);
+  assert.ok(record?.sessionId);
+  assert.equal(record.state, "stopped");
+  return { node, deps, record };
+}
+
+test("a stopped Claude task refuses an unknown full session ID until the mapping is restored", async t => {
+  const { node, deps, record } = await stoppedClaudeTask(t);
+  writeTask(node.paths, { ...record, sessionId: undefined });
+  const unmapped = readTask(node.paths, TASK);
+  assert.ok(unmapped);
+  assert.equal(unmapped.sessionId, undefined);
+  const reports = pendingReports(node.paths.taskReports);
+  const calls = node.calls.length;
+  const request = { taskId: TASK, prompt: "synthetic follow-up" };
+
+  await assert.rejects(continueTask(request, deps), { message: "the task's session id is not known yet" });
+  assert.deepEqual(readTask(node.paths, TASK), unmapped);
+  assert.deepEqual(pendingReports(node.paths.taskReports), reports);
+  assert.equal(node.calls.length, calls);
+
+  writeTask(node.paths, record);
+  assert.deepEqual(await continueTask(request, deps), { taskId: TASK, state: "started" });
+  assert.deepEqual(node.calls[calls]?.args.slice(0, 2), ["--resume", record.sessionId]);
+});
+
+test("resuming a stopped Claude task checks policy, capacity and readiness before launching", async t => {
+  const { node, deps, record } = await stoppedClaudeTask(t);
+  const sessions = deps.policy.sessions;
+  assert.ok(sessions);
+  const reports = pendingReports(node.paths.taskReports);
+  const calls = node.calls.length;
+  const request = { taskId: TASK, prompt: "synthetic follow-up" };
+  const readinessChecks: string[] = [];
+  let ready = false;
+  const readiness: Readiness = {
+    check: async runtime => {
+      readinessChecks.push(runtime);
+      return ready ? { ready: true, at: 1 } : { ready: false, at: 1, cause: "sign-in" };
+    },
+    peek: () => null, revalidate: () => {}, invalidate: () => {}, ready: () => [], stop: async () => {},
+  };
+  const guarded = { ...deps, readiness };
+
+  const refusesWithoutLaunch = async (current: typeof guarded, message: string) => {
+    await assert.rejects(continueTask(request, current), { message });
+    assert.deepEqual(readTask(node.paths, TASK), record);
+    assert.deepEqual(pendingReports(node.paths.taskReports), reports);
+    assert.equal(node.calls.length, calls);
+  };
+
+  await refusesWithoutLaunch({ ...guarded, policy: { ...deps.policy, sessions: { ...sessions, enabled: false } } },
+    "sessions are not enabled on this node");
+  const active = writeTask(node.paths, { ...record, taskId: taskId(9), state: "started", shortId: undefined, sessionId: undefined });
+  await refusesWithoutLaunch(guarded, "this node runs at most 1 task sessions at a time");
+  assert.deepEqual(readinessChecks, []);
+  writeTask(node.paths, { ...active, state: "stopped" });
+  await refusesWithoutLaunch(guarded, "target runtime claude not ready (sign-in required)");
+
+  ready = true;
+  assert.deepEqual(await continueTask(request, guarded), { taskId: TASK, state: "started" });
+  assert.deepEqual(readinessChecks, ["claude", "claude"]);
+  assert.deepEqual(node.calls[calls]?.args.slice(0, 2), ["--resume", record.sessionId]);
+});
+
+test("stop refuses a task with no short ID before touching state, reports or the runner", async t => {
+  const node = taskNode(t), deps = node.deps();
+  await startTask(startArgs(), deps);
+  const record = readTask(node.paths, TASK);
+  assert.ok(record?.shortId);
+  writeTask(node.paths, { ...record, shortId: undefined });
+  const unmapped = readTask(node.paths, TASK);
+  assert.ok(unmapped);
+  assert.equal(unmapped.shortId, undefined);
+  const reports = pendingReports(node.paths.taskReports);
+  const calls = node.calls.length;
+
+  await assert.rejects(stopTask({ taskId: TASK }, deps), { message: "the task's session id is not known yet" });
+  assert.deepEqual(readTask(node.paths, TASK), unmapped);
+  assert.deepEqual(pendingReports(node.paths.taskReports), reports);
+  assert.equal(node.calls.length, calls);
+
+  writeTask(node.paths, record);
+  assert.deepEqual(await stopTask({ taskId: TASK }, deps), { taskId: TASK, state: "stopped" });
+  assert.deepEqual(node.calls.slice(calls).map(call => call.args), [["stop", record.shortId]]);
+  assert.ok(node.reports().some(report => report.state === "stopped"));
+});
+
 // Issue #109: the record exists while claude starts the session, marked as
 // waiting for its mapping, so a wake listener armed meanwhile waits for it.
 test("the task record is written before the run with a pending mapping, cleared once the id is listed", async (t) => {

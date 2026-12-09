@@ -8,7 +8,10 @@ import test from "node:test";
 
 import { takeTurn, TURN_SPACING_MS } from "./autonomy.mts";
 import { codexQueueIdle, pollCodexQueue } from "./codex-queue.mts";
+import { nativeAttemptsPath, nativeQueueInput } from "./codex-native-attempts.mts";
+import { queueProducerIdentity } from "./codex-queue-context.mts";
 import { nativeQueueIdle, scheduleNativeQueue } from "./codex-queue-producer.mts";
+import { queueArgs } from "./codex-queue-run.mts";
 import { nativeQueueNode as fixture, NATIVE_OWNER as OWNER } from "./codex-queue-producer-fixture.mts";
 import { getMessage, getMessageProgress, markOffered, storeMessage } from "./inbox.mts";
 import { serviceAdmissionsIdle } from "./service-drain.mts";
@@ -244,3 +247,49 @@ test("a message offered during claim cancels the whole native batch before submi
   assert.equal(getMessage(node.paths.inbox, ids[0]!)?.state, "offered");
   assert.equal(getMessage(node.paths.inbox, ids[1]!)?.state, "accepted");
 });
+
+for (const error of ["EEXIST", "ENOENT"] as const) {
+  test(`native claim handles ${error} from its exclusive attempt write without submitting`, async (t) => {
+    const node = fixture(t);
+    const id = node.add();
+    const deps = node.deps();
+    const dir = nativeAttemptsPath(node.paths, OWNER);
+    const file = path.join(dir, `${id}.json`);
+    const reservation = path.join(node.paths.dir, "codex-native-pending", `${OWNER}.json`);
+    const prior = error === "EEXIST" ? JSON.stringify({
+      version: 1, owner: OWNER, messageId: id, attemptedAt: T0 - 1,
+      state: "cancelled-before-submit", producer: queueProducerIdentity(node.fake.file, queueArgs(OWNER, 1), deps),
+      groupMessageIds: [id], expectedInput: nativeQueueInput(OWNER, 1),
+    }) : undefined;
+    const logs: string[] = [];
+    let changed = false;
+
+    assert.equal(fs.existsSync(dir), false);
+    pollCodexQueue({ ...deps, now: () => {
+      // The producer takes its timestamp after filtering out existing attempts.
+      if (!changed && fs.existsSync(dir)) {
+        assert.deepEqual(fs.readdirSync(dir), []);
+        assert.equal(fs.existsSync(reservation), false);
+        if (prior !== undefined) fs.writeFileSync(file, prior, { flag: "wx" });
+        else fs.rmdirSync(dir);
+        changed = true;
+      }
+      return T0;
+    } }, (line) => logs.push(line));
+    await codexQueueIdle();
+
+    assert.equal(changed, true);
+    assert.deepEqual(node.fake.runs(), []);
+    assert.equal(getMessage(node.paths.inbox, id)?.state, "accepted");
+    assert.deepEqual(JSON.parse(fs.readFileSync(reservation, "utf8")), { version: 1, owner: OWNER, messageIds: [id] });
+    const failures = logs.filter(line => line === "kherep-node: native Codex Queue outcome unavailable; original intake remains pending");
+    if (prior !== undefined) {
+      assert.equal(fs.readFileSync(file, "utf8"), prior);
+      assert.deepEqual(fs.readdirSync(dir), [`${id}.json`]);
+      assert.equal(failures.length, 0);
+    } else {
+      assert.equal(fs.existsSync(dir), false);
+      assert.equal(failures.length, 1);
+    }
+  });
+}

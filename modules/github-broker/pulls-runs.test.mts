@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { BOTS, TOKEN, brokerRoot, fakeGithub, stubWindowsAcl } from './flow.fixture.mts';
 import { permissionsFor } from './operations.mts';
+import { ReceiptStore } from './receipt.mts';
 import { run as claude } from './github-claude.mts';
 import { run as codex } from './github-codex.mts';
 stubWindowsAcl();
@@ -64,6 +65,94 @@ test('pr.update and pr.comment act on an existing PR of the repository only',asy
   assert.equal(s.api.mutations().length,before);
   assert.ok(tokenScope(s.api).every(p=>JSON.stringify(p)==='{"pull_requests":"write"}'));
 });
+test('a labeled PR with an incomplete create response retains the pending receipt and never sends a second write', async t => {
+  for (const omitted of ['number', 'id'] as const) await t.test(omitted, async t => {
+    const s = setup(t), operationId = randomUUID();
+    const request = { operationId, repository, operation: 'pr.create', head: 'feat/x', base: 'main', title: 'Synthetic', labels: ['test'] };
+    const text = JSON.stringify(request);
+    const receiptFile = new ReceiptStore(s.root, 'claude', 11, repository, operationId).file;
+    let beforeResponse: Buffer | undefined;
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const response = await s.api.fetch(url, init);
+      if (init?.method !== 'POST' || new URL(String(url)).pathname !== '/repos/example/project/pulls') return response;
+      beforeResponse = fs.readFileSync(receiptFile);
+      const created = await response.json() as { number?: number; id?: number };
+      delete created[omitted];
+      return Response.json(created, { status: response.status });
+    };
+    const deps = { root: s.root, fetch };
+
+    const result = await s.run(text, deps);
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'outcome-unknown');
+    assert.deepEqual([...s.api.pulls.keys()], [70]);
+    assert.deepEqual(s.api.pulls.get(70).labels, []);
+    assert.ok(beforeResponse);
+    const pending = JSON.parse(beforeResponse.toString('utf8'));
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.operation, 'pr.create');
+    assert.equal(pending.prNumber, undefined);
+    assert.equal(pending.targetId, undefined);
+    assert.deepEqual(fs.readFileSync(receiptFile), beforeResponse);
+
+    assert.equal((await s.run(text, deps)).error, 'outcome-unknown');
+    assert.equal((await s.run(JSON.stringify({ operationId, repository, operation: 'verify' }), deps)).error, 'outcome-unknown');
+    assert.deepEqual(fs.readFileSync(receiptFile), beforeResponse);
+    assert.deepEqual(s.api.mutations().map(({ method, url }) => [method, url]), [['POST', '/repos/example/project/pulls']]);
+  });
+});
+
+test('a PR comment with mismatched readback keeps its known IDs and verifies without writing it again', async t => {
+  for (const mismatch of [
+    { name: 'stale body', fields: { body: 'Stale synthetic comment' } },
+    { name: 'wrong associated PR', fields: { issue_url: 'https://api.github.com/repos/example/project/issues/71' } },
+  ]) await t.test(mismatch.name, async t => {
+    const s = setup(t), operationId = randomUUID();
+    assert.equal((await s.call({ operation: 'pr.create', head: 'feat/x', base: 'main', title: 'Synthetic' })).ok, true);
+    const text = JSON.stringify({ operationId, repository, operation: 'pr.comment', prNumber: 70, body: 'Synthetic comment' });
+    const receiptFile = new ReceiptStore(s.root, 'claude', 11, repository, operationId).file;
+    let stale = true;
+    let altered = 0;
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const response = await s.api.fetch(url, init);
+      if (!stale || (init?.method ?? 'GET') !== 'GET'
+        || new URL(String(url)).pathname !== '/repos/example/project/issues/comments/8100') return response;
+      altered += 1;
+      const comment = await response.json() as Record<string, unknown>;
+      return Response.json({ ...comment, ...mismatch.fields }, { status: response.status });
+    };
+    const deps = { root: s.root, fetch };
+
+    const failed = await s.run(text, deps);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.error, 'verification-failed');
+    assert.equal(failed.prNumber, 70);
+    assert.equal(failed.targetId, 8100);
+    const known = fs.readFileSync(receiptFile);
+    const receipt = JSON.parse(known.toString('utf8'));
+    assert.equal(receipt.status, 'known');
+    assert.equal(receipt.operation, 'pr.comment');
+    assert.equal(receipt.prNumber, 70);
+    assert.equal(receipt.targetId, 8100);
+    assert.equal(altered, 1);
+    assert.equal(s.api.comments.get(8100).body, 'Synthetic comment');
+    assert.equal((await s.run(text, deps)).error, 'verification-failed');
+    assert.equal(altered, 2);
+
+    stale = false;
+    const checked = await s.run(JSON.stringify({ operationId, repository, operation: 'verify' }), deps);
+    assert.equal(checked.ok, true);
+    assert.equal(checked.status, 'verified');
+    assert.equal(checked.prNumber, 70);
+    assert.equal(checked.targetId, 8100);
+    assert.deepEqual(fs.readFileSync(receiptFile), known);
+    assert.deepEqual(s.api.mutations().map(({ method, url }) => [method, url]), [
+      ['POST', '/repos/example/project/pulls'],
+      ['POST', '/repos/example/project/issues/70/comments'],
+    ]);
+  });
+});
+
 test('run.rerun and run.cancel use actions scope, check state first and verify the effect',async t=>{
   const s=setup(t);
   const rerun=await s.call({operation:'run.rerun',runId:9001,failedOnly:true});

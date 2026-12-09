@@ -132,6 +132,35 @@ test("a concurrent recovery takes the newer tomb during restore and a later swee
   assert.deepEqual(tombs(paths), []);
 });
 
+test("a tomb read failure preserves both copies and the sweep still removes another stale lock", (t) => {
+  const { paths } = setup(t);
+  const occupant = at("t-occupant", T0 + 1000);
+  arm(paths, occupant);
+  const dir = listenerDir(paths);
+  const tomb = path.join(dir, `.${SELF}.json.${T0}-${crypto.randomUUID()}.tomb`);
+  const contents = JSON.stringify(at("t-recover", T0 + 2000));
+  fs.writeFileSync(tomb, contents);
+  const stale = path.join(dir, "other.json");
+  fs.writeFileSync(stale, JSON.stringify(at("t-stale", T0, 1001)));
+
+  const readFile = fs.readFileSync;
+  const mocked = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof readFile>) => {
+    if (args[0] === tomb) throw Object.assign(new Error("synthetic tomb read failure"), { code: "EIO" });
+    return Reflect.apply(readFile, fs, args);
+  });
+  let result: ReturnType<typeof sweepListeners>;
+  try {
+    result = sweepListeners(paths, { pidAlive: alive, now: T0 + TOMB_RECOVER_AFTER_MS + 1 });
+  } finally {
+    mocked.mock.restore();
+  }
+
+  assert.deepEqual(result, { removed: 1, kept: 1, failed: ["EIO"] });
+  assert.deepEqual(read(lockFile(paths)), occupant);
+  assert.equal(fs.readFileSync(tomb, "utf8"), contents);
+  assert.equal(fs.existsSync(stale), false);
+});
+
 test("the daemon reports an unreadable listener directory on each scheduled pass until stopped", (t) => {
   const { paths } = setup(t);
   fs.writeFileSync(listenerDir(paths), "not a directory");

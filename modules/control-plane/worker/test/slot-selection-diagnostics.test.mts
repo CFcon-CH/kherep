@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { expect, it, vi } from "vitest";
 
-import { makeEnvelope, type ClaudeSlotResult, type ClaudeSlotSelection } from "../../protocol.mts";
+import { makeEnvelope, parseEnvelope, type ClaudeSlotResult, type ClaudeSlotSelection } from "../../protocol.mts";
 import { CONTROL_PLANE_SESSION, MESSAGING_CAPABILITY } from "../../protocol-messages.mts";
 import { replaceIntercomSlot } from "../src/intercom-slots.mts";
 import { staleSlotObservationAge } from "../src/slot-selection-diagnostics.mts";
@@ -24,12 +24,12 @@ const body = (request: ClaudeSlotSelection, outcome: ClaudeSlotResult["outcome"]
   kind: "slot-selection", requestId: request.requestId, slot: request.slot, outcome, revision,
 });
 
-async function connected(runtime: string | null = "claude") {
+async function connected(runtime: string | null = "claude", additionalRuntimes: string[] = []) {
   const key = await newKey(), nodeId = await enroll(key, `synthetic-slot-diagnostics-${crypto.randomUUID()}`);
   const socket = await authenticate(nodeId, key);
   if (runtime) {
     socket.send(makeEnvelope("register", { facts: { ...FACTS, os: "win32" },
-      runtimes: [{ name: runtime, kind: "cli" }], capabilities: [MESSAGING_CAPABILITY] }, 1, 0));
+      runtimes: [runtime, ...additionalRuntimes].map(name => ({ name, kind: "cli" })), capabilities: [MESSAGING_CAPABILITY] }, 1, 0));
     socket.send(makeEnvelope("directory.get", {}, 2, 0));
     await until(socket, "directory", {});
   }
@@ -77,6 +77,65 @@ it.each([
     expect(lines).toEqual([[{ event, reason, ...detail }]]);
   } finally {
     socket.ws.close();
+  }
+});
+
+it.each([
+  { runtime: null, reason: "finish_actor_missing" },
+  { runtime: "codex", reason: "finish_actor_runtime_ineligible" },
+])("denies once without changing the held slot for $reason", async ({ runtime, reason }) => {
+  // This runtime slot exercises the same finish checks without publishing lead notices.
+  const holder = { ...selection(), slot: "claude-windows" as const };
+  const request = { ...selection(), slot: holder.slot };
+  const slot = async () => (await registry().listIntercomSlots()).find(row => row.slot === holder.slot)!;
+  const initial = await slot();
+  const { nodeId, socket } = await connected("claude", ["codex"]);
+  try {
+    let held = initial;
+    const lines = await observe(nodeId, async (send, server) => {
+      await send(3, { sessions: [actor(holder), actor(request)], identitySnapshot: snapshot(1), slotSelection: holder });
+      expect((await registry().listSessions()).filter(row => row.nodeId === nodeId)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sessionId: request.sessionId, runtime: "claude-code" }),
+      ]));
+      held = await slot();
+      expect(held).toMatchObject({ revision: initial.revision + 1, occupant: { nodeId, sessionId: holder.sessionId } });
+
+      const sent = vi.spyOn(server, "send");
+      try {
+        const sessions = [actor(holder)];
+        if (runtime !== null) sessions.push({ ...actor(request), runtime, kind: "codex" });
+        await send(4, { sessions, identitySnapshot: snapshot(2), slotSelection: request });
+        const decisions = sent.mock.calls.flatMap(([value]) => {
+          if (typeof value !== "string") return [];
+          const frame = parseEnvelope(value);
+          if (!frame.ok || frame.envelope.type !== "event") return [];
+          const decision = frame.envelope.body as { kind?: string };
+          return decision.kind === "slot-selection" ? [decision] : [];
+        });
+        expect(decisions).toEqual([body(request, "denied", null)]);
+      } finally {
+        sent.mockRestore();
+      }
+    });
+    expect((await until(socket, "event", { requestId: request.requestId })).at(-1)!.body)
+      .toEqual(body(request, "denied", null));
+    expect(lines).toEqual([[{ event, reason }]]);
+    expect(await slot()).toEqual(held);
+    const updated = (await registry().listSessions()).find(row => row.nodeId === nodeId && row.sessionId === request.sessionId);
+    if (runtime === null) expect(updated).toBeUndefined();
+    else expect(updated).toMatchObject({ runtime, kind: "codex", state: "running" });
+  } finally {
+    try {
+      const current = await slot();
+      if (current.occupant?.nodeId === nodeId) {
+        const restored = await runInDurableObject(registry(), (_instance, state) =>
+          replaceIntercomSlot(state.storage.sql, holder.slot, current.revision, initial.occupant));
+        expect(restored).toBe(current.revision + 1);
+      }
+      expect((await slot()).occupant).toEqual(initial.occupant);
+    } finally {
+      socket.ws.close();
+    }
   }
 });
 

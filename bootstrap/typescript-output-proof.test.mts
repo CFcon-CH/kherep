@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { COMPILED_MODULES } from "./typescript-convention.mts";
 import { withCompilerEmission } from "./typescript-output-compiler.mts";
@@ -138,4 +139,72 @@ test("a configured outFile cannot escape the temporary output boundary", (t) => 
   );
   assert.equal(fs.existsSync(escapedOutput), false);
   assert.equal(fs.readFileSync(source, "utf8"), sourceBefore);
+});
+
+function forbidCompilerStart(t: TestContext) {
+  return t.mock.method(childProcess, "spawnSync", () => assert.fail("compiler launch should not be attempted"));
+}
+
+function unreadablePath(): NodeJS.ErrnoException {
+  return Object.assign(new Error("synthetic filesystem denial"), { code: "EACCES" });
+}
+
+test("an unreadable output root fails before starting the compiler", (t) => {
+  const fixture = outputFixture(t);
+  const start = forbidCompilerStart(t);
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, "lstatSync", (...args: unknown[]) => {
+    if (args[0] === fixture.dist) throw unreadablePath();
+    return Reflect.apply(lstat, fs, args);
+  });
+
+  assert.throws(() => verify(fixture.root), { message: "Compiled output proof: output root is unreadable" });
+  assert.equal(start.mock.callCount(), 0);
+});
+
+test("an unreadable nested output directory reports only its relative path", (t) => {
+  const fixture = outputFixture(t);
+  fixture.writeOutput("nested/blocked/sample.js", "synthetic output\n");
+  const blocked = path.join(fixture.dist, "nested", "blocked");
+  const start = forbidCompilerStart(t);
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, "readdirSync", (...args: unknown[]) => {
+    if (args[0] === blocked) throw unreadablePath();
+    return Reflect.apply(readdir, fs, args);
+  });
+
+  assert.throws(() => verify(fixture.root), { message: "Compiled output proof: output directory is unreadable: nested/blocked" });
+  assert.equal(start.mock.callCount(), 0);
+});
+
+test("an output file that disappears after enumeration fails with its relative path", (t) => {
+  const fixture = outputFixture(t);
+  fixture.writeOutput("src/vanishing.js", "synthetic output\n");
+  const directory = path.join(fixture.dist, "src");
+  const vanishing = path.join(directory, "vanishing.js");
+  const start = forbidCompilerStart(t);
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, "readdirSync", (...args: unknown[]) => {
+    const entries = Reflect.apply(readdir, fs, args);
+    if (args[0] === directory) fs.unlinkSync(vanishing);
+    return entries;
+  });
+
+  assert.throws(() => verify(fixture.root), { message: "Compiled output proof: output descendant is unreadable: src/vanishing.js" });
+  assert.equal(fs.existsSync(vanishing), false);
+  assert.equal(fs.readFileSync(path.join(directory, "value.js"), "utf8"), fixture.files["src/value.js"]);
+  assert.equal(start.mock.callCount(), 0);
+});
+
+test("valid compiler metadata cannot authorize a missing or nonregular local tsc", (t) => {
+  const fixture = outputFixture(t);
+  const compiler = path.join(fixture.moduleRoot, "node_modules", "typescript", "bin", "tsc");
+  const start = forbidCompilerStart(t);
+  const unavailable = { message: "Compiled output proof: installed TypeScript compiler is unavailable" };
+  fs.unlinkSync(compiler);
+  assert.throws(() => verify(fixture.root), unavailable);
+
+  fs.mkdirSync(compiler);
+  assert.throws(() => verify(fixture.root), unavailable);
+  assert.equal(start.mock.callCount(), 0);
 });

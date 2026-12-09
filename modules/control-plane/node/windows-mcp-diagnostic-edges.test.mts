@@ -89,3 +89,47 @@ test("the entry point reports invalid arguments with exit code 1", () => {
   }
   assert.ok(fs.existsSync(ENTRY));
 });
+
+
+const CLI_ENV: NodeJS.ProcessEnv = {
+  SystemRoot: "relative\\Windows",
+  WINDIR: "relative\\Windows",
+  NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE,
+};
+
+test("the entry point accepts valid flags and reports an invalid diagnostic environment", () => {
+  const result = spawnSync(process.execPath, [ENTRY, "--probe=minimal", "--environment=system-plus"], {
+    encoding: "utf8", timeout: 60_000, env: CLI_ENV,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, "");
+  const { durationMs, ...report } = JSON.parse(result.stdout) as Record<string, unknown>;
+  assert.equal(typeof durationMs, "number");
+  assert.deepEqual(report, {
+    diagnosticVersion: 1, probe: "minimal", environment: "system-plus", nodeVersion: process.version,
+    code: "diagnostic_environment_invalid", exitStatus: "none",
+    signalPresent: false, stdoutPresent: false, stderrPresent: false,
+  });
+});
+
+test("the entry point keeps a composite fixture setup failure private", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-diagnostic-blocked-temp-"));
+  const blocked = path.join(root, "file");
+  t.after(() => {
+    fs.rmSync(blocked, { force: true });
+    fs.rmdirSync(root);
+  });
+  fs.writeFileSync(blocked, "synthetic");
+  const result = spawnSync(process.execPath, [ENTRY, "--probe=composite", "--environment=current"], {
+    encoding: "utf8", timeout: 60_000, env: { ...CLI_ENV, TEMP: blocked, TMP: blocked, TMPDIR: blocked },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(JSON.parse(result.stdout), {
+    diagnosticVersion: 1, nodeVersion: process.version, code: "diagnostic_internal_failed",
+    durationMs: 0, exitStatus: "none", signalPresent: false, stdoutPresent: false, stderrPresent: false,
+  });
+  assert.deepEqual(fs.readdirSync(root), ["file"]);
+});

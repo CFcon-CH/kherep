@@ -5,7 +5,7 @@ import { isMessageStatusBody as archivedStatus } from "../../test/fixtures/diagn
 import { authenticate, enroll, FACTS, newKey, registry, session, until } from "./helpers.mts";
 import { makeEnvelope } from "../../protocol.mts";
 import { MessageStore } from "../src/message-store.mts";
-import { MESSAGING_CAPABILITY } from "../../protocol-messages.mts";
+import { MESSAGING_CAPABILITY, OPERATOR_NODE_ID } from "../../protocol-messages.mts";
 const progress = { phase: "waiting" as const, code: "retry-pending" as const, observedAt: "2026-11-05T00:00:00.000Z" };
 async function pair() {
   const key = await newKey(), source = await enroll(key), target = await enroll(await newKey());
@@ -84,4 +84,51 @@ it("a newer accepted progress version clears prior detail and its receipt settle
   const duplicate = await registry().reportMessageStatus(p.target, { messageId: p.messageId, state: "accepted", progress: next });
   expect(duplicate.effects.statuses).toEqual([]);
   expect(duplicate.receipt).toEqual(cleared.receipt);
+});
+
+async function acceptedOperatorMessage() {
+  const target = await enroll(await newKey());
+  await registry().updateRegistration(target, FACTS, [], [MESSAGING_CAPABILITY]);
+  const messageId = crypto.randomUUID();
+  const sent = await registry().sendMessage({
+    messageId, from: { nodeId: OPERATOR_NODE_ID, session: "synthetic-operator" },
+    to: { nodeId: target, session: "target" }, text: "synthetic",
+  }, "synthetic-operator");
+  expect(sent).toMatchObject({ ok: true, status: { state: "queued" } });
+  const accepted = await registry().reportMessageStatus(target, { messageId, state: "accepted", progress });
+  expect(accepted.receipt).toMatchObject({ messageId, storedState: "accepted", storedProgressAt: progress.observedAt });
+  return { target, messageId };
+}
+
+const newerOperatorProgress = { ...progress, observedAt: "2026-11-05T00:00:01.000Z" };
+
+it("stores and receipts newer progress for operator messages without routing a status", async () => {
+  const { target, messageId } = await acceptedOperatorMessage();
+  const status = { messageId, state: "accepted" as const, progress: newerOperatorProgress };
+  const updated = await registry().reportMessageStatus(target, status);
+  expect(updated.receipt).toEqual({
+    name: "message.receipt", messageId, requestedState: "accepted", storedState: "accepted",
+    storedProgressAt: newerOperatorProgress.observedAt,
+  });
+  expect(updated.effects.statuses).toEqual([]);
+  expect((await registry().listMessages(OPERATOR_NODE_ID, 10)).find(row => row.messageId === messageId))
+    .toMatchObject({ state: "accepted", progress: newerOperatorProgress });
+  const duplicate = await registry().reportMessageStatus(target, status);
+  expect(duplicate.receipt).toEqual(updated.receipt);
+  expect(duplicate.effects.statuses).toEqual([]);
+});
+
+it("keeps operator message progress unchanged when another enrolled node reports it", async () => {
+  const { target, messageId } = await acceptedOperatorMessage();
+  const other = await enroll(await newKey());
+  await registry().updateRegistration(other, FACTS, [], [MESSAGING_CAPABILITY]);
+  const status = { messageId, state: "accepted" as const, progress: newerOperatorProgress };
+  const denied = await registry().reportMessageStatus(other, status);
+  expect(denied.receipt).toBeNull();
+  expect(denied.effects.statuses).toEqual([]);
+  expect((await registry().listMessages(OPERATOR_NODE_ID, 10)).find(row => row.messageId === messageId))
+    .toMatchObject({ state: "accepted", progress });
+  const updated = await registry().reportMessageStatus(target, status);
+  expect(updated.receipt).toMatchObject({ messageId, storedProgressAt: newerOperatorProgress.observedAt });
+  expect(updated.effects.statuses).toEqual([]);
 });

@@ -82,6 +82,38 @@ test('receipt reader requires matching version, operation, target and state', t 
   }
 });
 
+test('a failed receipt replacement preserves the stored bytes and removes the temporary file before retry', t => {
+  const store = new ReceiptStore(boundaryBrokerRoot(t), 'codex', 1, repository, requestId);
+  store.write(ready);
+  const old = fs.readFileSync(store.file);
+  const replacement: Receipt = { ...ready, status: 'known' };
+  const rename = fs.renameSync;
+  let staged: { file: string; bytes: Buffer } | undefined;
+  const fault = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to !== store.file || typeof from !== 'string' || !from.startsWith(store.file + '.') || !from.endsWith('.tmp')) {
+      return rename(from, to);
+    }
+    staged = { file: from, bytes: fs.readFileSync(from) };
+    throw Object.assign(new Error('synthetic receipt replacement failure'), { code: 'EIO' });
+  });
+  try {
+    assert.throws(() => store.write(replacement), { code: 'receipt-invalid' });
+    assert.equal(fault.mock.callCount(), 1);
+  } finally {
+    fault.mock.restore();
+  }
+  assert.ok(staged);
+  assert.deepEqual(staged.bytes, Buffer.from(JSON.stringify(replacement)));
+  assert.equal(fs.existsSync(staged.file), false);
+  assert.deepEqual(fs.readdirSync(store.directory), [path.basename(store.file)]);
+  assert.deepEqual(fs.readFileSync(store.file), old);
+  assert.deepEqual(store.read(), ready);
+
+  store.write(replacement);
+  assert.deepEqual(store.read(), replacement);
+  assert.deepEqual(fs.readdirSync(store.directory), [path.basename(store.file)]);
+});
+
 test('receipt hashes ignore request field and label order while remaining bound to values', t => {
   const store = new ReceiptStore(boundaryBrokerRoot(t), 'codex', 1, repository, requestId);
   const common = { operation: 'pr.create', operationId: requestId, repository } as const;
