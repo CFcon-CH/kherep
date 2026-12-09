@@ -99,7 +99,7 @@ async function privateWindowsCacheFixture(after: (cleanup: () => void) => void):
   return directory;
 }
 
-function provisionPrivateWindowsCacheFixture(after: (cleanup: () => void) => void): string {
+export function provisionPrivateWindowsCacheFixture(after: (cleanup: () => void) => void): string {
   // Hosted checkout and temp directories can inherit broad write access.
   const parent = path.resolve(os.homedir());
   const directory = path.join(parent, "kherep-test-cache-" + randomUUID());

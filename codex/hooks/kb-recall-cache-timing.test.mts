@@ -169,7 +169,7 @@ test("unavailable or implausible clock samples cannot yield a diagnosis", async 
 });
 
 test("cold fixture admission checks raw once and reports the separate trace result", async t => {
-  const { attestWindowsCacheFixture: attest, verifyWindowsCacheFixtureComparison } =
+  const { attestWindowsCacheFixture: attest, provisionPrivateWindowsCacheFixture, verifyWindowsCacheFixtureComparison } =
     await import("./kb-recall-cache-directory.fixture.mts");
   const calls: string[] = [];
   const raw = (admitted: boolean) => async () => { calls.push("raw"); return admitted; };
@@ -208,5 +208,16 @@ test("cold fixture admission checks raw once and reports the separate trace resu
   await assert.rejects(attest(async () => { throw primaryError; }, brokenTrace), error => error === primaryError);
   assert.deepEqual(calls, ["Windows ACL cold fixture: raw=unavailable, traced=unavailable, reason=raw-error"]);
 
-  if (process.platform === "win32") await verifyWindowsCacheFixtureComparison(t);
+  if (process.platform === "win32") {
+    try {
+      await verifyWindowsCacheFixtureComparison(t);
+    } finally {
+      try {
+        const { diagnoseWindowsSlotComparison } = await import("./kb-recall-cache-hosted-slot.fixture.mts");
+        await diagnoseWindowsSlotComparison(t, provisionPrivateWindowsCacheFixture);
+      } catch {
+        t.diagnostic("Windows ACL slot comparison: redacted=unavailable");
+      }
+    }
+  }
 });
