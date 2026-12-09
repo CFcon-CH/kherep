@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 // Shared fixture of the hook-runtime suites (issue #507, part 2). Every case
 // gets its own mkdtemp "Claude home" with a hooks/ directory and a copy of this
 // checkout's kherep/hook-runtime beside it, laid out as an installation: the
@@ -60,6 +61,104 @@ export function child(home: Home, scenario: string, data: object = {}): { status
 }
 export function childAsync(home: Home, scenario: string, data: object = {}): ReturnType<typeof spawn> {
   return spawn(process.execPath, [CHILD, scenario, dataFile(home, data)], { windowsHide: true });
+}
+
+// The initialization handshake owns these exact children until close drains their streams.
+export function initializationMarkers(home: Home) {
+  return {
+    opened: path.join(home.root, "contender-opened"),
+    locked: path.join(home.root, "owner-locked"),
+    busy: path.join(home.root, "contender-busy"),
+    release: path.join(home.root, "owner-release"),
+    retry: path.join(home.root, "contender-retry"),
+    cancelled: path.join(home.root, "initialization-cancelled"),
+  };
+}
+
+export type InitializationMarkers = ReturnType<typeof initializationMarkers>;
+interface ClosedInitializer {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+type OwnedInitializer = {
+  proc: Pick<ReturnType<typeof childAsync>, "exitCode" | "signalCode">;
+  cancellationMarker: string;
+  done: Promise<ClosedInitializer>;
+  releaseHandlesAfterDeadline: () => void;
+};
+
+export function startInitializer(home: Home, scenario: "init-hold" | "init-retry", init: InitializationMarkers): OwnedInitializer {
+  const proc = childAsync(home, scenario, { init });
+  let stdout = "", stderr = "";
+  let error: Error | undefined;
+  let closed = false;
+  proc.stdout!.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+  proc.stderr!.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  proc.on("error", failure => { error ??= failure; });
+  const done = new Promise<ClosedInitializer>(resolve => {
+    proc.once("close", (status, signal) => {
+      closed = true;
+      resolve({ status, signal, stdout, stderr, error });
+    });
+  });
+  return { proc, done, cancellationMarker: init.cancelled, releaseHandlesAfterDeadline() {
+    if (closed) return;
+    proc.stdin?.destroy();
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    proc.unref();
+  } };
+}
+
+export async function awaitInitializationMarker(file: string, child: OwnedInitializer, signal: AbortSignal): Promise<void> {
+  await until(() => signal.aborted || child.proc.exitCode !== null || child.proc.signalCode !== null || fs.existsSync(file));
+  signal.throwIfAborted();
+  assert.ok(fs.existsSync(file), "initializer did not reach its handshake");
+}
+
+export async function awaitInitializerClose(child: OwnedInitializer, signal: AbortSignal): Promise<ClosedInitializer> {
+  signal.throwIfAborted();
+  let onAbort: () => void = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error("initializer wait was aborted", { cause: signal.reason }));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    const result = await Promise.race([child.done, aborted]);
+    if (result.error) throw new Error("initializer child failed", { cause: result.error });
+    return result;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+export async function stopInitializers(children: readonly OwnedInitializer[], timeoutMs = 5_000): Promise<ClosedInitializer[]> {
+  let cancellationError: unknown;
+  const markers = new Set(children.filter(({ proc }) => proc.exitCode === null && proc.signalCode === null)
+    .map(({ cancellationMarker }) => cancellationMarker));
+  for (const marker of markers) {
+    try { fs.writeFileSync(marker, ""); } catch (error) { cancellationError ??= error; }
+  }
+  const deadline = new AbortController();
+  const watchdog = setTimeout(() => deadline.abort(), timeoutMs);
+  try {
+    const results = await Promise.allSettled(children.map(child => awaitInitializerClose(child, deadline.signal)));
+    if (deadline.signal.aborted) {
+      for (const child of children) child.releaseHandlesAfterDeadline();
+      throw new Error("initializer children did not close before the cleanup deadline");
+    }
+    if (cancellationError) throw new Error("initializer cleanup could not write its cancellation marker", { cause: cancellationError });
+    return results.map(result => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+  } finally {
+    clearTimeout(watchdog);
+  }
 }
 
 export function cleanup(): void {
