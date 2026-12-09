@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { beforeEach, type MockTracker, type TestContext } from "node:test";
 import { diagnosticCommand, diagnosticStderr, type MarkerObserver } from "./kb-recall-cache-timing.fixture.mts";
+import { observeWindowsCacheParent } from "./kb-recall-cache-timing-parent.fixture.mts";
 import type { RankingHint, rankingCache } from "./kb-recall-cache.mts";
 
 export async function verifyWindowsCacheFrame(t: TestContext, directory: string,
@@ -134,6 +135,7 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
   let writeObserved = false;
   let readObserved = false;
   let writeDone: Promise<void> | undefined;
+  let parent: ReturnType<typeof observeWindowsCacheParent>;
   let reportIncomplete: (() => void) | undefined;
   function report(mode: string, started: ClockSample, trace: ReturnType<typeof diagnosticStderr>, outcome: string,
     calibration: ReturnType<typeof calibrateAclLaunch>, closed: boolean) {
@@ -163,7 +165,9 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
     const trace = diagnosticStderr(bytes => {
       other = true;
       calibration.forwarded();
-      emit("data", bytes);
+      const deliver = () => emit("data", bytes);
+      if (parent) parent.forwardStderr(deliver);
+      else deliver();
     }, calibration.marker);
     raw.emit = (event: string | symbol, ...values: unknown[]) => {
       if (event === "data" && Buffer.isBuffer(values[0])) {
@@ -190,6 +194,7 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
       else if (includeSuccess) diagnose("child-completed", true);
       resolve();
     }));
+    if (includeSuccess) parent = observeWindowsCacheParent(child, tracker);
     return child;
   });
   const read = tracker.method(childProcess, "spawnSync",
@@ -228,10 +233,12 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
       })]);
     } finally {
       clearTimeout(timer);
+      parent?.restore();
       write.mock.restore();
       read.mock.restore();
       syncBuiltinESMExports();
     }
+    if (includeSuccess && writeObserved) reportLine("Windows ACL write parent-first: " + (parent?.reason() ?? "unavailable"));
     if (includeSuccess && !writeObserved) reportLine("Windows ACL write: child-not-started");
     if (includeSuccess && !readObserved) reportLine("Windows ACL read: child-not-started");
   };
