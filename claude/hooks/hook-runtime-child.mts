@@ -9,6 +9,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
+import { initializedDatabaseIdentity } from "./hook-runtime-child-db-identity.mts";
+
 interface Data {
   runtime: string; hooks: string; rel?: string; text?: string; prefix?: string; go?: string; bound?: string; swap?: string;
   args?: Record<string, string>; target?: string; guard?: string;
@@ -43,10 +45,7 @@ function waitForInitializationMarker(file: string, cancelled: string): void {
 function reportInitialized(conn: DatabaseSync): void {
   const schema = db.schemaState(conn);
   const file = conn.prepare("SELECT file FROM pragma_database_list WHERE name = 'main'").get()?.file;
-  if (typeof file !== "string" || !path.isAbsolute(file)) throw new Error("initializer connection has no file-backed main database");
-  const primary = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
-  if (!primary?.isFile()) throw new Error("initializer connection main database is not a file");
-  const { dev, ino } = primary;
+  const { dev, ino } = initializedDatabaseIdentity(file);
   process.stdout.write(JSON.stringify({ schema, dev: dev.toString(), ino: ino.toString() }));
 }
 
