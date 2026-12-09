@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 interface Data {
   runtime: string; hooks: string; rel?: string; text?: string; prefix?: string; go?: string; bound?: string; swap?: string;
   args?: Record<string, string>; target?: string; guard?: string;
-  init?: { opened: string; locked: string; busy: string; release: string; retry: string };
+  init?: { opened: string; locked: string; busy: string; release: string; retry: string; cancelled: string };
 }
 
 const [scenario, dataFile] = process.argv.slice(2);
@@ -28,18 +28,25 @@ const it = await runtime("coordinator-intent.mts");
 const writeExact = (await runtime("recovery/restore-write.mts")).writeExact;
 
 // afterCreate is synchronous. Bound the fixture's wait while SQLite holds the lock.
-function waitForInitializationMarker(file: string): void {
+function waitForInitializationMarker(file: string, cancelled: string): void {
   const deadline = Date.now() + 10_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  while (!fs.existsSync(file)) {
+  while (!fs.existsSync(cancelled)) {
+    if (fs.existsSync(file)) return;
     if (Date.now() >= deadline) throw new Error("initialization handshake timed out");
     Atomics.wait(pause, 0, 0, 20);
   }
+  process.stderr.write("initializer handshake cancelled\n");
+  throw new Error("initializer handshake cancelled");
 }
 
 function reportInitialized(conn: DatabaseSync): void {
   const schema = db.schemaState(conn);
-  const { dev, ino } = fs.statSync(path.join(data.hooks, ".kherep-integrity", "run.sqlite"), { bigint: true });
+  const file = conn.prepare("SELECT file FROM pragma_database_list WHERE name = 'main'").get()?.file;
+  if (typeof file !== "string" || !path.isAbsolute(file)) throw new Error("initializer connection has no file-backed main database");
+  const primary = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!primary?.isFile()) throw new Error("initializer connection main database is not a file");
+  const { dev, ino } = primary;
   process.stdout.write(JSON.stringify({ schema, dev: dev.toString(), ino: ino.toString() }));
 }
 
@@ -53,7 +60,7 @@ async function retryInitialization(): Promise<void> {
         if (i === 0) {
           if (db.schemaState(opened.conn) !== "empty") throw new Error("contender expected an empty database");
           fs.writeFileSync(init.opened, "");
-          waitForInitializationMarker(init.locked);
+          waitForInitializationMarker(init.locked, init.cancelled);
           contenderIsReady = true;
         }
         db.initialize(opened.conn, { afterCreate: () => { throw new Error("contender must see the owner's schema"); } });
@@ -66,7 +73,7 @@ async function retryInitialization(): Promise<void> {
       if (!contenderIsReady || (error as { kherepKind?: string }).kherepKind !== "busy") throw error;
       if (i === 0) {
         fs.writeFileSync(init.busy, "");
-        waitForInitializationMarker(init.retry);
+        waitForInitializationMarker(init.retry, init.cancelled);
       }
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -126,7 +133,7 @@ switch (step) {
     try {
       db.initialize(conn, { afterCreate() {
         fs.writeFileSync(init.locked, "");
-        waitForInitializationMarker(init.release);
+        waitForInitializationMarker(init.release, init.cancelled);
       } });
       reportInitialized(conn);
     } finally {
