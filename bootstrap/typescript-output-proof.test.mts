@@ -162,6 +162,44 @@ test("an unreadable output root fails before starting the compiler", (t) => {
   assert.equal(start.mock.callCount(), 0);
 });
 
+test("an unreadable output root directory reports only dot before starting the compiler", (t) => {
+  const fixture = outputFixture(t);
+  assert.ok(fs.lstatSync(fixture.dist).isDirectory());
+  const start = forbidCompilerStart(t);
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, "readdirSync", (...args: unknown[]) => {
+    if (args[0] === fixture.dist) throw Object.assign(new Error("synthetic read failure"), { code: "EIO" });
+    return Reflect.apply(readdir, fs, args);
+  });
+
+  assert.throws(() => verify(fixture.root), { message: "Compiled output proof: output directory is unreadable: ." });
+  assert.equal(start.mock.callCount(), 0);
+});
+
+test("a zero compiler timeout is rejected before launch", (t) => {
+  const fixture = outputFixture(t);
+  const start = forbidCompilerStart(t);
+  assert.throws(() => verify(fixture.root, { timeoutMs: 0 }), { message: "Compiled output proof: timeout must be a positive integer" });
+  assert.equal(start.mock.callCount(), 0);
+});
+
+test("a compiler spawn failure keeps its error private and removes temporary output", (t) => {
+  const fixture = outputFixture(t);
+  let temporaryRoot = "";
+  const start = t.mock.method(childProcess, "spawnSync", (_file: string, args: string[]) => {
+    temporaryRoot = path.dirname(args[args.indexOf("--outDir") + 1]!);
+    assert.ok(fs.lstatSync(temporaryRoot).isDirectory());
+    return { error: unreadablePath(), status: null, signal: null };
+  });
+
+  assert.throws(
+    () => withCompilerEmission(fixture.moduleRoot, {}, () => assert.fail("compiler output should not be inspected")),
+    { message: "Compiled output proof: compiler could not start" },
+  );
+  assert.equal(start.mock.callCount(), 1);
+  assert.equal(fs.existsSync(temporaryRoot), false);
+});
+
 test("an unreadable nested output directory reports only its relative path", (t) => {
   const fixture = outputFixture(t);
   fixture.writeOutput("nested/blocked/sample.js", "synthetic output\n");
