@@ -15,7 +15,7 @@ import { initialize, openDatabase, type Opened } from "../kherep/hook-runtime/co
 
 export const RUNTIME = path.resolve(import.meta.dirname, "..", "kherep", "hook-runtime");
 export const ENTRY = path.join(RUNTIME, "entry.mts");
-const roots: string[] = [];
+const roots = new Set<string>();
 
 export interface Home { root: string; hooks: string; db: string; runtime: string }
 
@@ -28,7 +28,7 @@ export function copyRuntime(dir: string): void {
 // declare: false for a case that alters its runtime copy afterwards; that copy then earns no coverage credit.
 export function runtimeHome(prefix = "hook-runtime-", { declare = true } = {}): Home {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  roots.push(root);
+  roots.add(root);
   const hooks = path.join(root, "hooks");
   fs.mkdirSync(path.join(hooks, "lib"), { recursive: true });
   const runtime = path.join(root, "kherep", "hook-runtime");
@@ -85,11 +85,14 @@ interface ClosedInitializer {
 }
 
 type OwnedInitializer = {
-  proc: Pick<ReturnType<typeof childAsync>, "exitCode" | "signalCode">;
+  proc: Pick<ReturnType<typeof childAsync>, "exitCode" | "signalCode" | "kill">;
   cancellationMarker: string;
   done: Promise<ClosedInitializer>;
-  releaseHandlesAfterDeadline: () => void;
+  releaseHandlesAfterDeadline: () => string | undefined;
 };
+
+const initializerExited = ({ exitCode, signalCode }: OwnedInitializer["proc"]): boolean =>
+  exitCode !== null || signalCode !== null;
 
 export function startInitializer(home: Home, scenario: "init-hold" | "init-retry", init: InitializationMarkers): OwnedInitializer {
   const proc = childAsync(home, scenario, { init });
@@ -107,15 +110,19 @@ export function startInitializer(home: Home, scenario: "init-hold" | "init-retry
   });
   return { proc, done, cancellationMarker: init.cancelled, releaseHandlesAfterDeadline() {
     if (closed) return;
+    // Cleanup must not remove a database that the child could still have open.
+    const retain = !initializerExited(proc);
+    if (retain) roots.delete(home.root);
     proc.stdin?.destroy();
     proc.stdout?.destroy();
     proc.stderr?.destroy();
     proc.unref();
+    return retain ? home.root : undefined;
   } };
 }
 
 export async function awaitInitializationMarker(file: string, child: OwnedInitializer, signal: AbortSignal): Promise<void> {
-  await until(() => signal.aborted || child.proc.exitCode !== null || child.proc.signalCode !== null || fs.existsSync(file));
+  await until(() => signal.aborted || initializerExited(child.proc) || fs.existsSync(file));
   signal.throwIfAborted();
   assert.ok(fs.existsSync(file), "initializer did not reach its handshake");
 }
@@ -136,33 +143,53 @@ export async function awaitInitializerClose(child: OwnedInitializer, signal: Abo
   }
 }
 
-export async function stopInitializers(children: readonly OwnedInitializer[], timeoutMs = 5_000): Promise<ClosedInitializer[]> {
-  let cancellationError: unknown;
-  const markers = new Set(children.filter(({ proc }) => proc.exitCode === null && proc.signalCode === null)
-    .map(({ cancellationMarker }) => cancellationMarker));
-  for (const marker of markers) {
-    try { fs.writeFileSync(marker, ""); } catch (error) { cancellationError ??= error; }
-  }
+async function closeInitializersWithin(children: readonly OwnedInitializer[], timeoutMs: number) {
   const deadline = new AbortController();
   const watchdog = setTimeout(() => deadline.abort(), timeoutMs);
   try {
     const results = await Promise.allSettled(children.map(child => awaitInitializerClose(child, deadline.signal)));
-    if (deadline.signal.aborted) {
-      for (const child of children) child.releaseHandlesAfterDeadline();
-      throw new Error("initializer children did not close before the cleanup deadline");
-    }
-    if (cancellationError) throw new Error("initializer cleanup could not write its cancellation marker", { cause: cancellationError });
-    return results.map(result => {
-      if (result.status === "rejected") throw result.reason;
-      return result.value;
-    });
+    return deadline.signal.aborted ? null : results;
   } finally {
     clearTimeout(watchdog);
   }
 }
 
+const INITIALIZER_CLEANUP_MS = 5_000;
+
+export async function stopInitializers(
+  children: readonly OwnedInitializer[], timeoutMs = INITIALIZER_CLEANUP_MS, forceTimeoutMs = INITIALIZER_CLEANUP_MS,
+): Promise<ClosedInitializer[]> {
+  let cancellationError: unknown;
+  const markers = new Set(children.filter(({ proc }) => !initializerExited(proc))
+    .map(({ cancellationMarker }) => cancellationMarker));
+  for (const marker of markers) {
+    try { fs.writeFileSync(marker, ""); } catch (error) { cancellationError ??= error; }
+  }
+  const results = await closeInitializersWithin(children, timeoutMs);
+  if (!results) {
+    let forceError: unknown;
+    for (const proc of new Set(children.map(({ proc }) => proc))) {
+      if (initializerExited(proc)) continue;
+      try { proc.kill("SIGKILL"); } catch (error) { forceError ??= error; }
+    }
+    // Wait on the original close promises so the output streams can drain.
+    const forced = await closeInitializersWithin(children, forceTimeoutMs);
+    const retained = forced ? [] : children.map(child => child.releaseHandlesAfterDeadline()).filter(root => root !== undefined);
+    const detail = retained.length ? `; process exit unconfirmed, kept temporary home(s): ${retained.join(", ")}` : "";
+    const closeError = forced?.find(result => result.status === "rejected")?.reason;
+    throw new Error(`initializer children did not close before the cleanup deadline${detail}`,
+      { cause: forceError ?? cancellationError ?? closeError });
+  }
+  if (cancellationError) throw new Error("initializer cleanup could not write its cancellation marker", { cause: cancellationError });
+  return results.map(result => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
+}
+
 export function cleanup(): void {
-  for (const root of roots.splice(0)) {
+  for (const root of roots) {
+    roots.delete(root);
     try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ }
   }
 }

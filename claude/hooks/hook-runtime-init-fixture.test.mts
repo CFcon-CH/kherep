@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 import { initialize, openDatabase, schemaState } from "../kherep/hook-runtime/coordinator-db.mts";
+import { initializedDatabaseIdentity } from "./hook-runtime-child-db-identity.mts";
 import { awaitInitializationMarker, awaitInitializerClose, cleanup, database, initializationMarkers, runtimeHome,
   startInitializer, stopInitializers, type Home } from "./hook-runtime-fixture.mts";
 
@@ -21,6 +24,25 @@ async function verifyRolledBack(home: Home): Promise<void> {
   const after = statSync(home.db, { bigint: true });
   assert.deepEqual([after.dev, after.ino], [dev, ino]);
 }
+
+test("initializer reporting requires a file-backed main database", () => {
+  const memory = new DatabaseSync(":memory:");
+  try {
+    const file = memory.prepare("SELECT file FROM pragma_database_list WHERE name = 'main'").get()?.file;
+    const error = { message: "initializer connection has no file-backed main database" };
+    assert.throws(() => initializedDatabaseIdentity(file), error);
+    assert.throws(() => initializedDatabaseIdentity(undefined), error);
+  } finally {
+    memory.close();
+  }
+});
+
+test("initializer reporting requires the main database path to be an existing file", () => {
+  const home = runtimeHome();
+  const error = { message: "initializer connection main database is not a file" };
+  assert.throws(() => initializedDatabaseIdentity(home.root), error);
+  assert.throws(() => initializedDatabaseIdentity(home.db), error);
+});
 
 test("initialization contender refuses a ready database before the handshake", { timeout: 20_000 }, async t => {
   const home = runtimeHome();
@@ -82,18 +104,49 @@ test("an aborted initializer wait cancels and drains its owned process", { timeo
   }
 });
 
+test("initializer cleanup force-stops a locked owner when cooperative cancellation misses", { timeout: 20_000 }, async t => {
+  const home = runtimeHome();
+  const init = initializationMarkers(home);
+  const owner = startInitializer(home, "init-hold", init);
+  const diverted = { ...owner, cancellationMarker: path.join(home.root, "unused-cancellation-marker") };
+  let closed = false;
+  void owner.done.then(() => { closed = true; });
+
+  try {
+    await awaitInitializationMarker(init.locked, owner, t.signal);
+    const before = statSync(home.db, { bigint: true });
+
+    await assert.rejects(stopInitializers([diverted], 50), /initializer children did not close before the cleanup deadline/);
+    assert.ok(closed, "cleanup waited for the owned process to close");
+    const result = await awaitInitializerClose(owner, t.signal);
+    assert.equal(result.signal, "SIGKILL");
+    assert.equal(result.stdout, "");
+    assert.ok(existsSync(diverted.cancellationMarker), "cleanup attempted cooperative cancellation first");
+    assert.equal(existsSync(init.cancelled), false, "the child never received the cancellation marker");
+    assert.equal(existsSync(init.release), false, "the child never received the release marker");
+
+    await verifyRolledBack(home);
+    const after = statSync(home.db, { bigint: true });
+    assert.deepEqual([after.dev, after.ino], [before.dev, before.ino]);
+  } finally {
+    await stopInitializers([owner]);
+  }
+});
+
 test("initializer cleanup reports a missing close after process exit and releases its handles", async () => {
   const { promise: closed, resolve } = Promise.withResolvers<Awaited<ReturnType<typeof awaitInitializerClose>>>();
+  let kills = 0;
   let releases = 0;
   const init = initializationMarkers(runtimeHome());
   const child = {
-    proc: { exitCode: 0, signalCode: null },
+    proc: { exitCode: 0, signalCode: null, kill: () => { kills++; return true; } },
     cancellationMarker: init.cancelled,
     done: closed,
-    releaseHandlesAfterDeadline: () => { releases++; },
+    releaseHandlesAfterDeadline: () => { releases++; return undefined; },
   };
 
-  await assert.rejects(stopInitializers([child], 10), /initializer children did not close before the cleanup deadline/);
+  await assert.rejects(stopInitializers([child], 10, 10), /initializer children did not close before the cleanup deadline/);
+  assert.equal(kills, 0, "an exited child receives no signal");
   assert.equal(releases, 1);
   assert.equal(existsSync(init.cancelled), false, "an exited child receives no cancellation");
   const terminal = { status: 0, signal: null, stdout: "drained", stderr: "" };
