@@ -14,7 +14,7 @@ export async function execute(runtime:Runtime, text:string, deps:Dependencies={}
   let release:(()=>void)|undefined, receipt:Receipt|undefined;
   let publicIds:Record<string,unknown>={};
   // Set only when the mutation step fails; it names why the outcome is unknown.
-  let cause:Cause|undefined;
+  let cause:Cause|undefined, failure:unknown;
   try {
     const request=parseRequest(text), isVerify=request.operation==='verify', root=deps.root??canonicalRoot();
     const identity=await loadPolicy(root,runtime,request), repo=identity.repositories.find(r=>r.slug===request.repository)!;
@@ -57,6 +57,7 @@ export async function execute(runtime:Runtime, text:string, deps:Dependencies={}
     if(!isVerify) {receipt.status='verified';store.write(receipt);}
     // Only the run that wrote records it: a replay, a known-receipt retry and verify never do.
     return {...done(),...(mutated && handler.recorded ? {attributionRecorded:handler.recorded(context,receipt)} : {})};
-  } catch(e) {return {ok:false,error:e instanceof BrokerError?e.code:'receipt-invalid',...(e instanceof BrokerError&&e.reason?{reason:e.reason}:{}),...(cause?{cause}:{}),...publicIds};}
+  } catch(e) {failure=e;}
   finally {try{release?.();}catch{/* Retained lock remains fail closed. */}}
+  return {ok:false,error:failure instanceof BrokerError?failure.code:'receipt-invalid',...(failure instanceof BrokerError&&failure.reason?{reason:failure.reason}:{}),...(cause?{cause}:{}),...publicIds};
 }

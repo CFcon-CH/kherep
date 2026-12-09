@@ -74,7 +74,7 @@ export function transport(fetcher: typeof fetch = fetch, limit = 10): Http {
       : list ? method === 'GET' && (PATH.test(endpoint) || QUERY.test(endpoint)) : PATH.test(endpoint) && (method !== 'DELETE' || BRANCH_REF.test(endpoint));
     if (++count > limit || !shaped || endpoint.includes('..')) fail('transport-failed');
     const controller = new AbortController();
-    let timedOut = false;
+    let timedOut = false, failure: unknown;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
     try {
       const response = await fetcher(`https://api.github.com${endpoint}`, {method, redirect:'error', signal:controller.signal, headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token}`,'X-GitHub-Api-Version':'2026-03-10','User-Agent':'kherep-github-broker','Content-Type':'application/json'}, ...(body ? {body:JSON.stringify(body)} : {})});
@@ -92,11 +92,12 @@ export function transport(fetcher: typeof fetch = fetch, limit = 10): Http {
       if (readyRuns) return {...item,hasNext:/;\s*rel="next"/i.test(response.headers.get('link') ?? '')};
       return item;
     } catch (error) {
-      // Every failure stays transport-failed. object() is the only fixed failure here
-      // without a detail: an answer that is JSON but not an object.
-      if (error instanceof BrokerError) return broken(error.detail ?? 'bad-json');
-      if (error instanceof SyntaxError) return broken('bad-json');
-      return broken(timedOut ? 'timeout' : 'network');
+      failure = error;
     } finally { clearTimeout(timer); }
+    // Every failure stays transport-failed. object() is the only fixed failure here
+    // without a detail: an answer that is JSON but not an object.
+    if (failure instanceof BrokerError) return broken(failure.detail ?? 'bad-json');
+    if (failure instanceof SyntaxError) return broken('bad-json');
+    return broken(timedOut ? 'timeout' : 'network');
   };
 }
