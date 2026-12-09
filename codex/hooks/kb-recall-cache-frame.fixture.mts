@@ -143,6 +143,7 @@ export function installWindowsCacheDiagnostic(tracker: MockTracker, reportLine: 
     reportLine("Windows ACL " + mode + ": " + outcome + ", after " + Math.round(end.mono - started.mono) +
       "ms, phases=" + (trace.phases.join(",") || "none") + (trace.refusal ? ", refusal=" + trace.refusal : "") +
       (trace.timingCount ? ", timing=" + trace.timingCount + ":" + trace.timing.join("|") : "") +
+      (trace.slotTest.length ? ", slot-test=" + trace.slotTest.join("|") : "") +
       ", binary-return-count=" + trace.binaryReturnCount + ", calibration=" + calibration.summary(end, closed));
   }
 

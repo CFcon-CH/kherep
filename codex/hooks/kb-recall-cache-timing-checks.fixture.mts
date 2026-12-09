@@ -44,9 +44,15 @@ test("leaf ancestor marks bracket binary serialization before descriptor decodin
 
   const leafCheck = lines.findIndex(line => line.endsWith("; CheckPath $leaf $leaf"));
   const leafReturn = lines.findIndex(line => line.includes("Write-KherepDiagTick 'leaf-check-return'"));
-  const slotCheck = lines.findIndex(line => line.includes("if (-not $create -or (Test-Path -LiteralPath $file))"));
+  const slotCheck = lines.findIndex(line => line.includes("$kherepDiagSlotPresent = (Test-Path -LiteralPath $file)"));
+  const slotPredicate = lines.findIndex(line => line.includes("if (-not $create -or $kherepDiagSlotPresent)"));
   const reply = lines.findIndex(line => line.includes("Write-KherepDiagTick 'reply'"));
-  assert.ok(leafCheck >= 0 && slotCheck > leafCheck && reply > slotCheck);
+  assert.ok(leafCheck >= 0 && leafReturn < slotCheck && slotCheck < slotPredicate && slotPredicate < reply);
+  assert.equal(lines.filter(line => line.includes("Test-Path -LiteralPath $file")).length, 1);
+  assert.equal(lines[slotCheck - 2]?.trim(), "if ($create) {", "read does not call Test-Path");
+  assert.match(lines[slotCheck - 1], /slot-test:.*'before'/);
+  assert.match(lines[slotCheck + 1], /if \(\$kherepDiagSlotPresent\) \{ 'present' \} else \{ 'absent' \}/);
+  assert.match(lines[slotCheck + 2], /slot-test:.*\$kherepDiagSlotState/);
   assert.equal(leafReturn, leafCheck + 1, "the reserved marker follows the outer leaf check before slot work");
   assert.match(lines[leafReturn], /kherepDiagRole = 'leaf'.+kherepDiagDepth = 'outside'/);
   assert.match(lines[leafReturn + 1], /\$file = \[IO.Path\]::Combine/);
@@ -86,6 +92,38 @@ function priorAttempts(filler = 0): string {
   });
   return lead.concat(leaves).join("");
 }
+
+test("write slot observations keep both results bounded beside the reserved reply", () => {
+  const slot = (stage: string, ms: number) => prefix + "slot-test:" + stage + "/" + ms + "\n";
+  for (const state of ["present", "absent"]) {
+    const forwarded: Buffer[] = [];
+    const trace = diagnosticStderr(chunk => forwarded.push(chunk));
+    const early = slot("before", 1);
+    const unpaired = slot(state, 40);
+    const before = slot("before", 40);
+    const backward = slot(state, 39);
+    const oversized = slot(state, 60_001);
+    const after = slot(state, 41);
+    const duplicate = slot(state, 42);
+    const late = slot("before", 43);
+    trace.write(Buffer.from(early + priorAttempts(23) + timed("leaf-check-return", "leaf", "outside", 39, 39)));
+    trace.write(Buffer.from(unpaired + before + backward + oversized + after + duplicate));
+    trace.write(Buffer.from(prefix + "ready-to-reply\n" + timed("reply", "setup", "outside", 40, 42) + late));
+    trace.end();
+
+    assert.deepEqual(trace.slotTest, ["before@40", state + "@41"]);
+    assert.equal(trace.timingCount, 40);
+    assert.equal(trace.timing.length, 8);
+    assert.deepEqual(trace.timing.slice(-2), ["39:leaf-check-return/leaf/outside@39", "40:reply/setup/outside@42"]);
+    assert.deepEqual(trace.phases, ["ready-to-reply"]);
+    assert.equal(Buffer.concat(forwarded).toString(), early + unpaired + backward + oversized + duplicate + late);
+  }
+
+  const incomplete = diagnosticStderr(() => assert.fail("valid before marker was forwarded"));
+  incomplete.write(Buffer.from(timed("leaf-check-return", "leaf", "outside", 1, 1) + slot("before", 2)));
+  incomplete.end();
+  assert.deepEqual(incomplete.slotTest, ["before@2"]);
+});
 
 test("selected leaf ancestor retains before-only and paired state after owned child close", async t => {
   for (const paired of [false, true]) {

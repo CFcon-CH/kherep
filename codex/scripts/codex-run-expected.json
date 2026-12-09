@@ -29,6 +29,7 @@
       { "name": "full install retires the previous Codex transport and keeps operator-edited files", "reason": "no predecessor history" }
     ],
     "linux": [
+      { "name": "the Windows traced calibration reports the first stock parent decision", "reason": null },
       { "name": "a stalled Windows optional ACL write cannot hold a validated cold-cache hit", "reason": null },
       { "name": "a Windows writer delayed during ACL verification cannot replace a newer slot", "reason": null },
       { "name": "a Windows cache slot can refresh after the previous writer dies", "reason": null },

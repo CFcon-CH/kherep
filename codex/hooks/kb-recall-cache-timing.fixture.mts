@@ -31,6 +31,9 @@ const DECODE_RETURN = "descriptor-decode-return";
 const POLICY_ENTER = "descriptor-policy-enter";
 const POLICY_RETURN = "descriptor-policy-return";
 const LEAF_CHECK_RETURN = "leaf-check-return";
+const SLOT_CHECK = "if (-not $create -or (Test-Path -LiteralPath $file))";
+const SLOT_LINE = SLOT_CHECK + " { CheckPath $file $leaf }";
+const slotLine = new RegExp("^" + TRACE_PREFIX + "slot-test:(before|present|absent)/(0|[1-9][0-9]{0,4})\\r?\\n$");
 const LAST_DECODE_WITH_POLICY_PAIR = MAX_REGULAR_TIMED - 2;
 const PAIRED_ANCESTOR_DEPTH = 5;
 const RETRIEVAL_END = "    }\n    " + RAW_DESCRIPTOR;
@@ -44,7 +47,7 @@ const SITES: ReadonlyArray<{ anchor: string; site: string; role?: typeof TRACE_R
   { anchor: "[void][IO.Directory]::CreateDirectory($parent)", site: "directory-create", role: "parent", timed: true },
   { anchor: "$rules = [Security.AccessControl.DirectorySecurity]::new()", site: "directory-policy", role: "leaf" },
   { anchor: "[void][IO.Directory]::CreateDirectory($leaf, $rules)", site: "directory-create", role: "leaf", timed: true },
-  { anchor: "if (-not $create -or (Test-Path -LiteralPath $file))", site: "slot-exists", role: "slot" },
+  { anchor: SLOT_CHECK, site: "slot-exists", role: "slot" },
   { anchor: REPLY, site: "reply", role: "setup", timed: true },
 ];
 const timedSites = [...new Set(SITES.filter(marker => marker.timed).map(marker => marker.site)),
@@ -94,7 +97,7 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
     !source.includes("throw 'unsafe cache input'")) return { kind: "unrelated" };
   const unavailable = { kind: "instrumentation-unavailable" } as const;
   if (source.includes(PARENT_WALL) || source.split(RETRIEVAL_END).length !== 2 ||
-    source.split(RAW_DESCRIPTOR).length !== 2) return unavailable;
+    source.split(RAW_DESCRIPTOR).length !== 2 || source.split(SLOT_LINE).length !== 2) return unavailable;
   const returned = "    if ($script:kherepDiagRole -eq 'leaf' -and $script:kherepDiagDepth -eq 'ancestor') { " +
     "Write-KherepDiagTick '" + RETRIEVAL_RETURN + "' }";
   const binaryReturned = "    if ($script:kherepDiagRole -eq 'leaf' -and $script:kherepDiagDepth -eq 'ancestor') { " +
@@ -134,7 +137,19 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
   if (!insert("$owners = $trusted", policyEnter) || !insert("if ($isRoot) { return }",
     "if ($kherepDiagPolicyPair) { Write-KherepDiagTick '" + POLICY_RETURN + "' }")) return unavailable;
   if (!insert("CheckPath $leaf $leaf", roleDepth("leaf") + "; Write-KherepDiagTick '" + LEAF_CHECK_RETURN + "'", true)) return unavailable;
-  let script = lines.join("\n");
+  // These two write-only observations have their own reservation, so neither can consume a timed slot.
+  const slotMark = (stage: string) => "[Console]::Error.WriteLine('" + TRACE_PREFIX + "slot-test:' + " + stage +
+    " + '/' + [Math]::Min(" + MAX_TIMING_MS + "L, $script:kherepDiagClock.ElapsedMilliseconds)); [Console]::Error.Flush()";
+  let script = lines.join("\n").replace(SLOT_LINE, () => [
+    "$kherepDiagSlotPresent = $false",
+    "  if ($create) {",
+    "    " + slotMark("'before'"),
+    "    $kherepDiagSlotPresent = (Test-Path -LiteralPath $file)",
+    "    $kherepDiagSlotState = if ($kherepDiagSlotPresent) { 'present' } else { 'absent' }",
+    "    " + slotMark("$kherepDiagSlotState"),
+    "  }",
+    "  if (-not $create -or $kherepDiagSlotPresent) { CheckPath $file $leaf }",
+  ].join("\n"));
   for (const [target, role] of [["baseDir", "base"], ["parent", "parent"], ["leaf", "leaf"], ["file", "slot"]]) {
     const invocation = "CheckPath $" + target + " $leaf";
     if (script.split(invocation).length !== 2) return unavailable;
@@ -157,6 +172,7 @@ export type MarkerObserver = (kind: "entry" | "timed" | "phase", ms?: number) =>
 export function diagnosticStderr(forward: (data: Buffer) => void, observe?: MarkerObserver) {
   const phases: string[] = [];
   const timing: string[] = [];
+  const slotTest: string[] = [];
   let timingCount = 0;
   let binaryReturnCount = 0;
   let leafCheckReturned = false;
@@ -173,6 +189,17 @@ export function diagnosticStderr(forward: (data: Buffer) => void, observe?: Mark
     if (ms !== undefined && ms > MAX_TIMING_MS) return false;
     entrySeen = true;
     observe?.("entry", ms);
+    return true;
+  }
+  function takeSlotTest(line: string): boolean {
+    const match = slotLine.exec(line);
+    if (!match || !leafCheckReturned || refusal || phases.includes("ready-to-reply")) return false;
+    const [, stage, milliseconds] = match;
+    const ms = Number(milliseconds);
+    if (slotTest.length !== (stage === "before" ? 0 : 1) || ms < lastMs || ms > MAX_TIMING_MS) return false;
+    slotTest.push(stage + "@" + milliseconds);
+    lastMs = ms;
+    observe?.("timed", ms);
     return true;
   }
   function takeTiming(line: string): boolean {
@@ -212,6 +239,7 @@ export function diagnosticStderr(forward: (data: Buffer) => void, observe?: Mark
   return {
     phases,
     timing,
+    slotTest,
     get refusal() { return refusal; },
     get timingCount() { return timingCount; },
     get binaryReturnCount() { return binaryReturnCount; },
@@ -238,7 +266,7 @@ export function diagnosticStderr(forward: (data: Buffer) => void, observe?: Mark
             (TRACE_PREFIX.startsWith(candidate) || candidate.startsWith(TRACE_PREFIX))) {
             pending = candidate;
             return;
-          } else if (!takeClock(candidate) && !takeTiming(candidate)) pass(candidate);
+          } else if (!takeClock(candidate) && !takeTiming(candidate) && !takeSlotTest(candidate)) pass(candidate);
         }
         atLineStart = newline >= 0;
         offset = next;
