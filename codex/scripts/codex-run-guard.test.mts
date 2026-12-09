@@ -288,6 +288,7 @@ test("the Linux MCP transport run has no retired PowerShell broker-shell skip", 
     ["an older Windows completion starting late leaves the newer same-key rank slot intact", null],
     ["Windows cache helper accepts a literal UTF-8 frame and rejects malformed requests", null],
     ["Windows ACL timeouts still leave the broker and optional write inside the recall deadline", null],
+    ["the Windows traced calibration reports the first stock parent decision", null],
     ["a later hook fixture sees the original default and named child-process exports", null],
     ["native cmd passes the packaged marketplace path as one benign argument", null],
     ["codex execpolicy loads the Windows launcher rule and allows only msg subcommands", "codex is not on PATH"],
@@ -310,11 +311,11 @@ test("the Linux MCP transport run has no retired PowerShell broker-shell skip", 
   for (const [index, [name, reason]] of observed.entries())
     lines.push(`ok ${803 + index} - ${name} # SKIP${reason ? ` ${reason}` : ""}\n  ---\n  type: 'test'\n  ...`);
   const tap = path.join(tempRepo(t, "node --test"), "hosted-linux.tap");
-  fs.writeFileSync(tap, ["TAP version 13", ...lines, "1..825", "# tests 825", "# suites 0", "# pass 802",
-    "# fail 0", "# cancelled 0", "# skipped 23", "# todo 0", "# duration_ms 1", ""].join("\n"));
+  fs.writeFileSync(tap, ["TAP version 13", ...lines, "1..826", "# tests 826", "# suites 0", "# pass 802",
+    "# fail 0", "# cancelled 0", "# skipped 24", "# todo 0", "# duration_ms 1", ""].join("\n"));
   const result = cli(["check", tap, "--platform", "linux"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stdout, "codex-run-guard: linux tests=825 skipped=23 todo=0 ok\n");
+  assert.equal(result.stdout, "codex-run-guard: linux tests=826 skipped=24 todo=0 ok\n");
 });
 
 test("a summary that contradicts its records is red at C8, with no observed block and no hint (issue #578)", () => {
