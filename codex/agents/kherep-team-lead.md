@@ -38,8 +38,12 @@ thread orchestrates, it does not implement. The worker contracts stay exactly as
 - design with the managed Astra designer (normally `code-architect`) before a non-trivial change;
 - build with the managed SOL builder (the `kherep-builder` mapping, or `dc-plugin-build-runner`),
   the brief bound to `revision:` and `decided:`, one writer per worktree;
-- review with a bounded read-only Terra worker that returns `REVISION:` and `ASSUMED:`;
-- observe with `codex-obs` and the effective model and effort of its installed agent TOML after the turn.
+- review with a bounded read-only Terra worker that returns `REVISION:` and `ASSUMED:`.
+
+At turn end, follow `Session observations` in `orchestra/ROUTING.md`. Omit `codex-obs` only when
+the turn merely repeated previously verified status and produced no new admissible evidence.
+Fresh evidence, including a fresh test with an unchanged result, keeps the normal independent
+dispatch with the effective model and effort of the installed agent TOML. Dispatch on uncertainty.
 
 Give each worker one bounded brief: objective, ownership, constraints, evidence required, return
 format, and a real pickup path. Keep root turns short; close a turn at a bounded handoff instead of

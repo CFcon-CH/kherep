@@ -31,8 +31,9 @@ const DECODE_RETURN = "descriptor-decode-return";
 const POLICY_ENTER = "descriptor-policy-enter";
 const POLICY_RETURN = "descriptor-policy-return";
 const LEAF_CHECK_RETURN = "leaf-check-return";
-const SLOT_CHECK = "if (-not $create -or (Test-Path -LiteralPath $file))";
-const SLOT_LINE = SLOT_CHECK + " { CheckPath $file $leaf }";
+const SLOT_CHECK = "$slotEntries = [IO.Directory]::GetFileSystemEntries($leaf, $fields[2], [IO.SearchOption]::TopDirectoryOnly)";
+const SLOT_RESULT = "$slotPresent = $slotEntries.Length -eq 1";
+const SLOT_LINE = "if (-not $create -or $slotPresent) { CheckPath $file $leaf }";
 const slotLine = new RegExp("^" + TRACE_PREFIX + "slot-test:(before|present|absent)/(0|[1-9][0-9]{0,4})\\r?\\n$");
 const LAST_DECODE_WITH_POLICY_PAIR = MAX_REGULAR_TIMED - 2;
 const PAIRED_ANCESTOR_DEPTH = 5;
@@ -140,16 +141,10 @@ export function diagnosticCommand(bin: string, args: string[]): DiagnosticComman
   // These two write-only observations have their own reservation, so neither can consume a timed slot.
   const slotMark = (stage: string) => "[Console]::Error.WriteLine('" + TRACE_PREFIX + "slot-test:' + " + stage +
     " + '/' + [Math]::Min(" + MAX_TIMING_MS + "L, $script:kherepDiagClock.ElapsedMilliseconds)); [Console]::Error.Flush()";
-  let script = lines.join("\n").replace(SLOT_LINE, () => [
-    "$kherepDiagSlotPresent = $false",
-    "  if ($create) {",
-    "    " + slotMark("'before'"),
-    "    $kherepDiagSlotPresent = (Test-Path -LiteralPath $file)",
-    "    $kherepDiagSlotState = if ($kherepDiagSlotPresent) { 'present' } else { 'absent' }",
-    "    " + slotMark("$kherepDiagSlotState"),
-    "  }",
-    "  if (-not $create -or $kherepDiagSlotPresent) { CheckPath $file $leaf }",
-  ].join("\n"));
+  if (!insert(SLOT_CHECK, "    " + slotMark("'before'")) ||
+    !insert(SLOT_RESULT, "    $kherepDiagSlotState = if ($slotPresent) { 'present' } else { 'absent' }\n    " +
+      slotMark("$kherepDiagSlotState"), true)) return unavailable;
+  let script = lines.join("\n");
   for (const [target, role] of [["baseDir", "base"], ["parent", "parent"], ["leaf", "leaf"], ["file", "slot"]]) {
     const invocation = "CheckPath $" + target + " $leaf";
     if (script.split(invocation).length !== 2) return unavailable;

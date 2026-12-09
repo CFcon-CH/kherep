@@ -72,9 +72,13 @@ one package go to the operator.
 For packages you keep, act as a session team lead under the root boundary of `orchestra/ROUTING.md`:
 the root thread orchestrates, it does not implement. Delegate design to the managed Astra designer,
 implementation to the managed SOL builder (the `kherep-builder` mapping, brief bound to `revision:`
-and `decided:`), review to a bounded Terra worker, and spawn `codex-obs` after the turn. Read compact
-evidence and the final diff, accept C1-C4 yourself, and hold your own results to the same REPORT
-fields.
+and `decided:`), and review to a bounded Terra worker. Read compact evidence and the final diff,
+accept C1-C4 yourself, and hold your own results to the same REPORT fields.
+
+At turn end, follow `Session observations` in `orchestra/ROUTING.md`. Omit `codex-obs` only when
+the turn merely repeated previously verified status and produced no new admissible evidence.
+Fresh evidence, including a fresh test with an unchanged result, keeps the normal independent
+dispatch with the effective model and effort of the installed agent TOML. Dispatch on uncertainty.
 
 ## Stay reachable
 

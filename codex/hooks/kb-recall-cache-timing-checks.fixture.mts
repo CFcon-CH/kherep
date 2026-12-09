@@ -44,15 +44,18 @@ test("leaf ancestor marks bracket binary serialization before descriptor decodin
 
   const leafCheck = lines.findIndex(line => line.endsWith("; CheckPath $leaf $leaf"));
   const leafReturn = lines.findIndex(line => line.includes("Write-KherepDiagTick 'leaf-check-return'"));
-  const slotCheck = lines.findIndex(line => line.includes("$kherepDiagSlotPresent = (Test-Path -LiteralPath $file)"));
-  const slotPredicate = lines.findIndex(line => line.includes("if (-not $create -or $kherepDiagSlotPresent)"));
+  const slotCheck = lines.findIndex(line => line.includes("$slotEntries = [IO.Directory]::GetFileSystemEntries"));
+  const create = lines.findIndex(line => line.trim() === "if ($create) {");
+  const slotResult = lines.findIndex(line => line.includes("$slotPresent = $slotEntries.Length -eq 1"));
+  const slotPredicate = lines.findIndex(line => line.includes("if (-not $create -or $slotPresent)"));
   const reply = lines.findIndex(line => line.includes("Write-KherepDiagTick 'reply'"));
-  assert.ok(leafCheck >= 0 && leafReturn < slotCheck && slotCheck < slotPredicate && slotPredicate < reply);
-  assert.equal(lines.filter(line => line.includes("Test-Path -LiteralPath $file")).length, 1);
-  assert.equal(lines[slotCheck - 2]?.trim(), "if ($create) {", "read does not call Test-Path");
+  assert.ok(leafCheck >= 0 && leafReturn < create && create < slotCheck && slotCheck < slotResult
+    && slotResult < slotPredicate && slotPredicate < reply);
+  assert.equal(lines.filter(line => line.includes("[IO.Directory]::GetFileSystemEntries")).length, 1);
   assert.match(lines[slotCheck - 1], /slot-test:.*'before'/);
-  assert.match(lines[slotCheck + 1], /if \(\$kherepDiagSlotPresent\) \{ 'present' \} else \{ 'absent' \}/);
-  assert.match(lines[slotCheck + 2], /slot-test:.*\$kherepDiagSlotState/);
+  assert.match(lines[slotResult + 1], /if \(\$slotPresent\) \{ 'present' \} else \{ 'absent' \}/);
+  assert.match(lines[slotResult + 2], /slot-test:.*\$kherepDiagSlotState/);
+  assert.equal(lines[slotResult + 3]?.trim(), "}", "only writes probe for slot existence");
   assert.equal(leafReturn, leafCheck + 1, "the reserved marker follows the outer leaf check before slot work");
   assert.match(lines[leafReturn], /kherepDiagRole = 'leaf'.+kherepDiagDepth = 'outside'/);
   assert.match(lines[leafReturn + 1], /\$file = \[IO.Path\]::Combine/);

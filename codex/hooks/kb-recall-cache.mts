@@ -98,8 +98,15 @@ try {
   }
   CheckPath $leaf $leaf
   $file = [IO.Path]::Combine($leaf, $fields[2])
-  # Test-Path also recognizes dangling links, which GetAttributes must reject.
-  if (-not $create -or (Test-Path -LiteralPath $file)) { CheckPath $file $leaf }
+  # Enumerate the exact leaf name, including reparse entries which CheckPath rejects.
+  $slotPresent = $false
+  if ($create) {
+    $slotEntries = [IO.Directory]::GetFileSystemEntries($leaf, $fields[2], [IO.SearchOption]::TopDirectoryOnly)
+    if ($null -eq $slotEntries -or $slotEntries.Length -gt 1 -or
+      ($slotEntries.Length -eq 1 -and -not [string]::Equals($slotEntries[0], $file, [StringComparison]::OrdinalIgnoreCase))) { throw 'unsafe cache path' }
+    $slotPresent = $slotEntries.Length -eq 1
+  }
+  if (-not $create -or $slotPresent) { CheckPath $file $leaf }
   [Console]::Out.Write('ok')
 } catch { exit 1 }
 `;
