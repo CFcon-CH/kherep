@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { BrokerError, fail, parseRequest } from './contract.mts';
-import type { Operation, Runtime } from './contract.mts';
+import { BrokerError, causeOf, fail, parseRequest } from './contract.mts';
+import type { Cause, Operation, Runtime } from './contract.mts';
 import { canonicalRoot, loadPolicy } from './config.mts';
 import { readProtected } from './key-access.mts';
 import { authenticateRepository } from './auth.mts';
@@ -13,6 +13,8 @@ export type { Dependencies } from './operations.mts';
 export async function execute(runtime:Runtime, text:string, deps:Dependencies={}):Promise<Record<string,unknown>> {
   let release:(()=>void)|undefined, receipt:Receipt|undefined;
   let publicIds:Record<string,unknown>={};
+  // Set only when the mutation step fails; it names why the outcome is unknown.
+  let cause:Cause|undefined;
   try {
     const request=parseRequest(text), isVerify=request.operation==='verify', root=deps.root??canonicalRoot();
     const identity=await loadPolicy(root,runtime,request), repo=identity.repositories.find(r=>r.slug===request.repository)!;
@@ -44,8 +46,10 @@ export async function execute(runtime:Runtime, text:string, deps:Dependencies={}
       const admitted=await handler.preflight(context);
       receipt={version:handler.kind==='issue'?1:2,...(handler.kind!=='issue'?{kind:handler.kind}:{}),digest:store.digest(request),operation,status:'pending',fieldHashes:store.hashFields(handler.fields(request)),...admitted} as Receipt;
       store.write(receipt);
-      const save=(known:Partial<Receipt>)=>{receipt={...receipt!,...known};if(handler.known(receipt))receipt.status='known';store.write(receipt);};
-      try {save(await handler.mutate(context,receipt,save));} catch {publicIds=safe();fail('outcome-unknown');}
+      // `written` tells a failed receipt write apart from a failed provider call.
+      let written=true;
+      const save=(known:Partial<Receipt>)=>{receipt={...receipt!,...known};if(handler.known(receipt))receipt.status='known';written=false;store.write(receipt);written=true;};
+      try {save(await handler.mutate(context,receipt,save));} catch(e) {publicIds=safe();cause=written?causeOf(e):'receipt-write';fail('outcome-unknown');}
     }
     if(!isVerify) publicIds=safe();
     if (!receipt || receipt.status==='pending') fail('outcome-unknown');
@@ -53,6 +57,6 @@ export async function execute(runtime:Runtime, text:string, deps:Dependencies={}
     if(!isVerify) {receipt.status='verified';store.write(receipt);}
     // Only the run that wrote records it: a replay, a known-receipt retry and verify never do.
     return {...done(),...(mutated && handler.recorded ? {attributionRecorded:handler.recorded(context,receipt)} : {})};
-  } catch(e) {return {ok:false,error:e instanceof BrokerError?e.code:'receipt-invalid',...(e instanceof BrokerError&&e.reason?{reason:e.reason}:{}),...publicIds};}
+  } catch(e) {return {ok:false,error:e instanceof BrokerError?e.code:'receipt-invalid',...(e instanceof BrokerError&&e.reason?{reason:e.reason}:{}),...(cause?{cause}:{}),...publicIds};}
   finally {try{release?.();}catch{/* Retained lock remains fail closed. */}}
 }

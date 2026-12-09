@@ -27,7 +27,7 @@ const keys = [1,2].map(() => generateKeyPairSync('rsa',{modulusLength:2048}));
 export const SHA = 'a'.repeat(40), OTHER = 'b'.repeat(40);
 export const REPO = {id:42,full_name:'demo/ready',private:false,node_id:'R_demo',default_branch:'main'};
 export const HEAD = 'feature/ready';
-export const PERMS = {pull_requests:'write',actions:'read',checks:'read',statuses:'read'};
+export const PERMS = {pull_requests:'write',contents:'write',actions:'read',checks:'read',statuses:'read'};
 const identity = (n:number) => ({appId:n,clientId:`app-${n}`,botId:n+10,botLogin:`ready-${n}[bot]`,installationId:n+20,keyRef:`key-${n}.pem`,
   operations:['pr.ready','pr.update'],repositories:[{slug:REPO.full_name,id:REPO.id,ready:{workflowId:12}}]});
 export const policy = () => ({version:2,enabled:true,runtimes:{codex:identity(1),claude:identity(2)}});
@@ -138,7 +138,9 @@ export function fixture(t:TestContext, runtime:Exclude<Runtime,'qwen'>='codex', 
       assert.deepEqual(body.variables,{pullRequestId:'PR_demo',clientMutationId:request.operationId});
       state.writes++;
       state.draft = false;
-      return json(state.reply(body.variables.clientMutationId));
+      const answer = state.reply(body.variables.clientMutationId);
+      // A reply may be a whole provider response, such as an HTTP refusal.
+      return answer instanceof Response ? answer : json(answer);
     }
     assert.fail(`Unexpected provider request: ${init?.method} ${endpoint}`);
   };
