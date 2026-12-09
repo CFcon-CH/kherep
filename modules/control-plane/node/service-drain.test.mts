@@ -103,6 +103,92 @@ test("a crashed controller drain and transaction lock are recovered only after o
   release();
 });
 
+function staleDrainFixture(t: test.TestContext) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-service-drain-recheck-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = nodePaths(root);
+  const drain = serviceDrainFile(paths);
+  const stale = { version: 1 as const, pid: 41, startedAt: "2026-10-14T10:00:00.000Z", owner: "synthetic" };
+  const current = { ...stale, pid: 42, startedAt: "2026-10-14T11:00:00.000Z" };
+  fs.mkdirSync(path.dirname(drain), { recursive: true });
+  fs.writeFileSync(drain, JSON.stringify(stale), { mode: 0o600 });
+  return { paths, drain, stale, current };
+}
+
+test("a second claimant releasing the stale drain lets the first acquire", t => {
+  const { paths, drain, stale, current } = staleDrainFixture(t);
+  const competitor = { ...current, pid: 43 };
+  let reclaims = 0;
+  const release = beginServiceDrain(paths, {
+    current: () => current,
+    active(owner) {
+      assert.deepEqual(owner, stale);
+      reclaims++;
+      assert.equal(reclaims, 1);
+      const releaseCompetitor = beginServiceDrain(paths, {
+        current: () => competitor, active: () => false,
+      });
+      try {
+        assert.deepEqual(JSON.parse(fs.readFileSync(drain, "utf8")), competitor);
+      } finally {
+        releaseCompetitor();
+      }
+      assert.equal(fs.existsSync(drain), false);
+      return false;
+    },
+  });
+  try {
+    assert.equal(reclaims, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(drain, "utf8")), current);
+    assert.deepEqual(fs.readdirSync(path.dirname(drain)), [path.basename(drain)]);
+  } finally {
+    release();
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(drain)), []);
+});
+
+test("reclaim refuses a non-file drain replacement and preserves it", t => {
+  const { paths, drain, stale, current } = staleDrainFixture(t);
+  const sentinel = path.join(drain, "fixture-sentinel");
+  let probes = 0;
+  assert.throws(() => beginServiceDrain(paths, {
+    current: () => current,
+    active(owner) {
+      assert.deepEqual(owner, stale);
+      probes++;
+      fs.unlinkSync(drain);
+      fs.mkdirSync(drain);
+      fs.writeFileSync(sentinel, "untouched replacement");
+      return false;
+    },
+  }), { message: "another managed service drain is already active; its owner cannot be verified" });
+  assert.equal(probes, 1);
+  assert.equal(fs.readFileSync(sentinel, "utf8"), "untouched replacement");
+  assert.deepEqual(fs.readdirSync(path.dirname(drain)), [path.basename(drain)]);
+});
+
+test("a non-file admission lease cannot be reported idle", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-service-admission-file-kind-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = nodePaths(root);
+  const current = { version: 1 as const, pid: 42, startedAt: "2026-10-14T11:00:00.000Z", owner: "synthetic" };
+  const lease = path.join(paths.dir, "service", "admissions", "synthetic-lease");
+  fs.mkdirSync(lease, { recursive: true });
+  let activeProbes = 0;
+  let blockers = 0;
+  const probe: ServiceOwnerProbe = {
+    current: () => current, active: () => { activeProbes++; return false; },
+  };
+  assert.throws(() => serviceAdmissionsIdle(paths, probe, () => { blockers++; }),
+    { message: "service admission lease owner cannot be verified" });
+  assert.equal(fs.statSync(lease).isDirectory(), true);
+  assert.equal(activeProbes, 0);
+  assert.equal(blockers, 0);
+
+  fs.rmdirSync(lease);
+  assert.equal(serviceAdmissionsIdle(paths, probe), true);
+});
+
 test("an unreadable controller owner is UNKNOWN and is never removed as stale", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-service-unknown-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -4,7 +4,7 @@ import test from "node:test";
 
 import {
   CLAUDE_MCP_CAPABILITY, REMOTE_MCP_CAPABILITY, digestMcpArguments, isMcpInboxRequestBody, isMcpInboxResponseBody, isMcpIntentClaim,
-  isMcpIntentRegistration, type McpIntentRegistration,
+  isMcpCredentialRotateBody, isMcpIntentRegistration, type McpIntentRegistration,
   isCodexActivityStamp, isCodexActivityRegistration,
   isMcpLeadConfirmRequest, isMcpLeadConfirmResponse,
 } from "./protocol-mcp.mts";
@@ -134,4 +134,34 @@ test("Codex activity has strict disjoint local and enrolled full-population form
     for (const changed of [{ ...local, intent: enriched }, { ...local, observedAt: NaN }, { ...local, native: enriched.assignment.native },
         { ...local, intent: { ...intent, assignment: { ...intent.assignment, native: undefined } } }])
         assert.equal(isCodexActivityStamp(changed), false);
+});
+
+
+test("MCP credential rotation requires a UUID request ID", () => {
+  assert.equal(isMcpCredentialRotateBody({ requestId: base.requestId }), true);
+  for (const invalid of [null, {}, { requestId: 1 }, { requestId: "not-a-uuid" }]) {
+    assert.equal(isMcpCredentialRotateBody(invalid), false);
+  }
+});
+
+test("MCP inbox success responses require a valid request header", () => {
+  const response = { requestId: base.requestId, ok: true, items: [] };
+  assert.equal(isMcpInboxResponseBody(response), true);
+  for (const invalid of [{ requestId: 1 }, { requestId: "not-a-uuid" }, { ok: "true" }]) {
+    assert.equal(isMcpInboxResponseBody({ ...response, ...invalid }), false);
+  }
+});
+
+test("MCP inbox replies require a UUID for the parent message", () => {
+  const item = {
+    messageId: "30000000-0000-4000-8000-000000000002",
+    from: { nodeId: "30000000-0000-4000-8000-000000000003", session: "synthetic-node" },
+    createdAt: "2026-12-01T12:00:00Z", text: "synthetic reply", depth: 1,
+    inReplyTo: base.requestId,
+  };
+  const response = { requestId: base.requestId, ok: true, items: [item] };
+  assert.equal(isMcpInboxResponseBody(response), true);
+  for (const inReplyTo of [1, "not-a-uuid"]) {
+    assert.equal(isMcpInboxResponseBody({ ...response, items: [{ ...item, inReplyTo }] }), false);
+  }
 });

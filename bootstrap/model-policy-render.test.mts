@@ -98,3 +98,45 @@ test("the environment never reaches the rendered frontmatter", () => {
   assert.match(result.stderr, /NOTE deprecated/);
   assert.doesNotMatch(result.stderr, /FATAL/);
 });
+
+test("the single-agent CLI renders a user override into the requested comparison file", () => {
+  const input = path.join(TMP, "kherep-builder.md");
+  const out = path.join(TMP, "comparison", "expected.md");
+  const text = "---\nname: kherep-builder\nmodel: __KHEREP_MODEL__\neffort: __KHEREP_EFFORT__\n---\nAgent instructions.\n";
+  fs.writeFileSync(input, text);
+  const user = userFile({ agents: { "kherep-builder": { model: "sonnet", effort: "high" } } });
+
+  const result = spawnSync(process.execPath, [CLI, "agent", input, out, SHIPPED, user], { encoding: "utf8" });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(out, "utf8"),
+    "---\nname: kherep-builder\nmodel: sonnet\neffort: high\n---\nAgent instructions.\n");
+  assert.equal(fs.readFileSync(input, "utf8"), text);
+});
+
+test("the portable CLI rewrites Markdown agents in place and leaves neighbouring files alone", () => {
+  const dir = path.join(TMP, "captured-agents");
+  fs.mkdirSync(dir);
+  const agent = path.join(dir, "kherep-builder.md");
+  const note = path.join(dir, "notes.txt");
+  fs.writeFileSync(agent, "---\r\nname: kherep-builder\r\nmodel: sonnet\r\neffort: high\r\n---\r\nAgent instructions.\r\n");
+  fs.writeFileSync(note, "Capture notes.\n");
+
+  const result = spawnSync(process.execPath, [CLI, "portable", dir], { encoding: "utf8" });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(agent, "utf8"),
+    "---\r\nname: kherep-builder\r\nmodel: __KHEREP_MODEL__\r\neffort: __KHEREP_EFFORT__\r\n---\r\nAgent instructions.\r\n");
+  assert.equal(fs.readFileSync(note, "utf8"), "Capture notes.\n");
+});
+
+test("the single-agent CLI rejects missing arguments before writing the output", () => {
+  const out = path.join(TMP, "incomplete", "expected.md");
+  const input = path.join(AGENTS, "kherep-builder.md");
+
+  const result = spawnSync(process.execPath, [CLI, "agent", input, out, SHIPPED], { encoding: "utf8" });
+
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /^usage: model-policy-render\.mts /m);
+  assert.ok(!fs.existsSync(path.dirname(out)));
+});

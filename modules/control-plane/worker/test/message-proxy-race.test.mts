@@ -91,15 +91,17 @@ it("a delivery effect held while the owner replied is dropped at the remote push
   }
 });
 
-it("a node reporting a refused proxy accepted or delivered is audited as a late delivery", async () => {
+it.each(["accepted", "delivered"] as const)("a node reporting a refused proxy %s is audited as a late delivery", async (reported) => {
   const { peer, owner, send, original, proxy } = await nodes();
   const id = await original();
   const queued = (await proxy(id)).messageId;
   await send(owner, "s-owner", peer, "s-peer", { inReplyTo: id });
-  expect(await row(queued)).toMatchObject({ state: "refused" });
-  await registry().reportMessageStatus(peer, { messageId: queued, state: "accepted" });
-  expect(await row(queued)).toMatchObject({ state: "refused" });
-  expect((await audits("message.proxy.late-delivery")).filter((d) => d.messageId === queued)).toHaveLength(1);
+  expect(await row(queued)).toMatchObject({ state: "refused", reason: "superseded by the owner's reply" });
+  await registry().reportMessageStatus(peer, { messageId: queued, state: reported });
+  expect(await row(queued)).toMatchObject({ state: "refused", reason: "superseded by the owner's reply" });
+  expect((await audits("message.proxy.late-delivery")).filter((d) => d.messageId === queued)).toEqual([
+    { messageId: queued, reported },
+  ]);
   const plain = await original();
   await registry().reportMessageStatus(owner, { messageId: plain, state: "refused", reason: "synthetic" });
   await registry().reportMessageStatus(owner, { messageId: plain, state: "accepted" });

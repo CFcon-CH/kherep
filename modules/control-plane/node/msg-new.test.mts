@@ -54,6 +54,22 @@ test("msg send --new parses its options", () => {
   assert.deepEqual({ ...parsed.values }, { new: "codex", directive: ANSWER, cwd: "/w/repo" });
 });
 
+test("msg send --new requires a target node and its cached directory before queuing", async t => {
+  const node = taskNode(t, { delegate: { request: true } });
+  const noDirectory = await send(node, ["send", "sekhmet", "--new", "codex", ...D, "--", "hello"]);
+  assert.deepEqual([noDirectory.code, noDirectory.out], [1, []]);
+  assert.equal(noDirectory.err.length, 1);
+  assert.match(noDirectory.err[0], /^kherep-node msg: no session directory yet .*A refresh was requested\.$/);
+  assert.deepEqual(requestIds(node.paths), []);
+
+  writeDirectory(node.paths, DIRECTORY);
+  const noNode = await send(node, ["send", "--new", "codex", ...D]);
+  assert.deepEqual([noNode.code, noNode.out], [1, []]);
+  assert.equal(noNode.err.length, 1);
+  assert.match(noNode.err[0], /^kherep-node msg: no target node\nusage:/);
+  assert.deepEqual(requestIds(node.paths), []);
+});
+
 test("msg send --new writes a labelled task request for exactly that node and prints the task id", async (t) => {
   const node = taskNode(t, { delegate: { request: true } });
   writeDirectory(node.paths, DIRECTORY);

@@ -233,3 +233,17 @@ test("mergeHooks faltet nur die Endung, nie zwei verschiedene Hooks (OP-1136)", 
   assert.deepEqual(merged.PreToolUse.map((entry) => (entry.hooks || []).map((hook) => hook.command)),
     [["node ~/.claude/hooks/commit-guard.mts", "node ~/.claude/hooks/deploy-guard.js"]]);
 });
+
+test("a missing local-inference profile leaves the installed configuration and preflight untouched", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-inference-missing-profile-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "source.json");
+  const installed = path.join(dir, "installed.json");
+  const pending = path.join(dir, "preflight.json");
+  const previous = '{"schemaVersion":2,"installedProfile":"win","backends":{"local":{"transport":"stdio"}},"profiles":{"win":{"backends":{"local":{}}}}}\n';
+  fs.writeFileSync(source, JSON.stringify({ schemaVersion: 2, backends: {}, profiles: { mac: { backends: {} } } }));
+  fs.writeFileSync(installed, previous);
+  assert.throws(() => renderLocalInference(["win", source, installed, pending]), { message: "Local-inference config has no 'win' profile" });
+  assert.equal(fs.readFileSync(installed, "utf8"), previous);
+  assert.equal(fs.existsSync(pending), false);
+});

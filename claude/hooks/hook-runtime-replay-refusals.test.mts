@@ -207,3 +207,84 @@ test("a replay waits out a reader's transaction, then lands the recorded bytes",
   } finally { clearTimeout(release); try { reader.conn.close(); } catch { /* closed by the timer */ } }
   assert.deepEqual(fs.readFileSync(s.file), GOOD);
 });
+
+
+async function pendingRow(home: Home) {
+  const opened = await openDatabase(home.hooks, { existing: true });
+  try {
+    const row = opened.conn.prepare("SELECT * FROM pending WHERE id = 1").get();
+    assert.ok(row, "the pending row still exists");
+    return row;
+  } finally { opened.conn.close(); }
+}
+
+test("a different nested parent after rebind preserves the file and pending intent", async () => {
+  const s = await pendingHome("nested/parent/guard.mts");
+  const before = await pendingRow(s.home);
+  const parent = path.dirname(s.file);
+  const retained = path.join(path.dirname(parent), "retained");
+  let writerCalls = 0;
+  const out = await replay(confirmed(s), {
+    afterRebindCommit() {
+      fs.renameSync(parent, retained);
+      fs.mkdirSync(parent);
+      fs.writeFileSync(s.file, "", { flag: "wx" });
+    },
+    writer() { writerCalls++; return ""; },
+  });
+  assert.deepEqual(out, { ok: false, code: "replay-refused", lines: ["reason=parent-moved"] });
+  assert.equal(writerCalls, 0);
+  assert.notEqual(fs.statSync(parent, { bigint: true }).ino, fs.statSync(retained, { bigint: true }).ino);
+  assert.equal(fs.readFileSync(s.file, "utf8"), "");
+  assert.equal(fs.readFileSync(path.join(retained, path.basename(s.file)), "utf8"), "");
+  assert.deepEqual(await pendingRow(s.home), before);
+});
+
+test("a target lstat I/O error after rebind preserves the file and pending intent", async (t) => {
+  const s = await pendingHome();
+  const before = await pendingRow(s.home);
+  const lstat = fs.lstatSync;
+  let rebound = false;
+  let failures = 0;
+  let writerCalls = 0;
+  const mock = t.mock.method(fs, "lstatSync", (...args: Parameters<typeof lstat>) => {
+    if (rebound && args[0] === s.file) {
+      failures++;
+      throw Object.assign(new Error("synthetic target lstat failure"), { code: "EIO" });
+    }
+    return Reflect.apply(lstat, fs, args);
+  });
+  try {
+    assert.deepEqual(await replay(confirmed(s), {
+      afterRebindCommit() { rebound = true; },
+      writer() { writerCalls++; return ""; },
+    }), { ok: false, code: "pending-invalid", lines: [] });
+  } finally { mock.mock.restore(); }
+  assert.equal(failures, 1);
+  assert.equal(writerCalls, 0);
+  assert.equal(fs.readFileSync(s.file, "utf8"), "");
+  assert.deepEqual(await pendingRow(s.home), before);
+});
+
+test("a byte-identical replacement after a successful writer keeps the intent pending", async () => {
+  const s = await pendingHome();
+  const before = await pendingRow(s.home);
+  const retained = path.join(path.dirname(s.file), "retained.mts");
+  let writerCalls = 0;
+  const out = await replay(confirmed(s), {
+    writer(file, bytes) {
+      writerCalls++;
+      assert.equal(file, s.file);
+      fs.writeFileSync(file, bytes);
+      fs.renameSync(file, retained);
+      fs.writeFileSync(file, bytes, { flag: "wx" });
+      return "";
+    },
+  });
+  assert.deepEqual(out, { ok: false, code: "replay-refused", lines: ["reason=target-changed"] });
+  assert.equal(writerCalls, 1);
+  assert.notEqual(fs.statSync(s.file, { bigint: true }).ino, fs.statSync(retained, { bigint: true }).ino);
+  assert.deepEqual(fs.readFileSync(s.file), GOOD);
+  assert.deepEqual(fs.readFileSync(retained), GOOD);
+  assert.deepEqual(await pendingRow(s.home), before);
+});

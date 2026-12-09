@@ -106,6 +106,65 @@ test("stale hook and rejected restore never resurrect a retained terminal; valid
   });
 });
 
+test("a malformed liveness ledger cannot authorize a queue route or be overwritten by publication", async t => {
+  const { paths, authority, record } = fixture(t);
+  const evidence = { ...lifecycle("restored", 4),
+    holder: obs({ present: true, creationIdentity: "fixture-live-holder" }, "native-holder"),
+    turn: obs("running" as const, "native-turn") };
+  await record(evidence, now);
+  const ledgerFile = livenessFile(paths);
+  const ledgerBytes = fs.readFileSync(ledgerFile);
+  const projectionBytes = fs.readFileSync(paths.sessions);
+  const snapshot = readLivenessSnapshot(paths);
+  assert.ok(snapshot);
+  assert.equal(livenessAdmission(paths, target, "queue", now, snapshot.generation, authority), snapshot.generation);
+
+  const malformed = [
+    { ...snapshot, sessions: [{ ...snapshot.sessions[0], extra: true }] },
+    { ...snapshot, tombstones: [{ ...snapshot.tombstones[0], extra: true }] },
+    { ...snapshot, tombstones: [snapshot.tombstones[0], snapshot.tombstones[0]] },
+  ];
+  for (const value of malformed) {
+    const invalidBytes = Buffer.from(JSON.stringify(value));
+    fs.writeFileSync(ledgerFile, invalidBytes);
+    assert.equal(readLivenessSnapshot(paths), null);
+    assert.equal(livenessAdmission(paths, target, "queue", now, snapshot.generation, authority), null);
+    assert.throws(() => publishLiveness(paths, [evidence], now), { message: "invalid liveness cache" });
+    assert.deepEqual(fs.readFileSync(ledgerFile), invalidBytes);
+    assert.deepEqual(fs.readFileSync(paths.sessions), projectionBytes);
+  }
+
+  fs.writeFileSync(ledgerFile, ledgerBytes);
+  assert.equal(livenessAdmission(paths, target, "queue", now, snapshot.generation, authority), snapshot.generation);
+});
+
+test("admission requires the committed ledger generation and target state to agree with the projection", async t => {
+  const { paths, authority, record } = fixture(t);
+  await record({ ...target,
+    holder: obs({ present: true, creationIdentity: "fixture-live-holder" }, "native-holder"),
+    turn: obs("running" as const, "native-turn") }, now);
+  const ledgerBytes = fs.readFileSync(livenessFile(paths));
+  const projectionBytes = fs.readFileSync(paths.sessions);
+  const projection = JSON.parse(projectionBytes.toString("utf8")) as { generation: number; sessions: SessionInfo[] };
+  const generation = projection.generation;
+  assert.equal(livenessAdmission(paths, target, "queue", now, generation, authority), generation);
+
+  const mismatches = [
+    { ...projection, generation: generation + 1 },
+    { ...projection, sessions: [{ ...projection.sessions[0], state: "unknown" }] },
+  ];
+  for (const mismatch of mismatches) {
+    const bytes = Buffer.from(JSON.stringify(mismatch));
+    fs.writeFileSync(paths.sessions, bytes);
+    assert.equal(livenessAdmission(paths, target, "queue", now, generation, authority), null);
+    assert.deepEqual(fs.readFileSync(paths.sessions), bytes);
+    assert.deepEqual(fs.readFileSync(livenessFile(paths)), ledgerBytes);
+  }
+
+  fs.writeFileSync(paths.sessions, projectionBytes);
+  assert.equal(livenessAdmission(paths, target, "queue", now, generation, authority), generation);
+});
+
 // Issue #706, carry bound. The disk ledger holds at most LIMIT rows (readLivenessSnapshot refuses more), so the overflow
 // arrives as evidence: a full ledger already flagged capped, plus carried rows that no longer fit.
 const LIMIT = 512;

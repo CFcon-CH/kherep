@@ -14,7 +14,7 @@ import { FAST } from "./codex-fork-run-fixture.mts";
 import { resetMcpCache } from "./codex-mcp.mts";
 import { DIRECTORY_INTERVAL_MS, getOutbox, getSent, recordSent } from "./exchange.mts";
 import { getMessage, markAnswered, markOffered, writeJsonAtomic } from "./inbox.mts";
-import { getProxied } from "./inbox-proxied.mts";
+import { claimProxied, getProxied, proxiedFileOf } from "./inbox-proxied.mts";
 import { unnoticedNotices } from "./sent-notices.mts";
 
 // Issue #408, PR 4 (design r3 sections 2 and 6): the relay of a completed
@@ -165,6 +165,70 @@ test("an unreadable attempt snapshot defers the relay without spending a turn", 
   assert.equal(getMessage(n.paths.inbox, id)?.state, "accepted");
   assert.equal(getProxied(n.paths.inbox, id), null);
   assert.deepEqual([n.outbox(), n.app.runs, n.turns()], [[], [], []]);
+});
+
+test("a completed attempt leaves another claim's sidecar and the original answer intact", async (t) => {
+  const n = relayNode(t);
+  const id = n.add();
+  const original = getMessage(n.paths.inbox, id);
+  const completed = n.seed(id);
+  const other = claimProxied(n.paths.inbox, id, {
+    relayMessageId: "40840000-0000-4000-8000-00000000c0f1",
+    forkId: "40840000-0000-4000-8000-00000000c0f2",
+    attemptId: "40840000-0000-4000-8000-00000000c0f3",
+    at: new Date(n.deps().now!()).toISOString(),
+  });
+  assert.equal(other.created, true);
+
+  n.sweep();
+
+  assert.equal(held(n, "sidecar-mismatch").length, 1);
+  assert.deepEqual(getProxied(n.paths.inbox, id), other.record);
+  assert.deepEqual(getMessage(n.paths.inbox, id), original);
+  const attempt = n.attempt(id);
+  assert.deepEqual([attempt.state, attempt.answer, attempt.relayedAt], ["completed", completed.answer, undefined]);
+  assert.deepEqual([n.app.runs, n.turns(), n.outbox()], [[], [], []]);
+  assert.deepEqual(await n.exchange(), []);
+});
+
+test("an invalid sidecar stops the sweep until the retry interval, then relays the stored answer once", async (t) => {
+  const n = relayNode(t);
+  const id = n.add();
+  const original = getMessage(n.paths.inbox, id);
+  const completed = n.seed(id);
+  const file = proxiedFileOf(n.paths.inbox, id);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeJsonAtomic(file, { version: 1 });
+
+  n.sweep();
+
+  assert.deepEqual(n.logs.filter((line) => line.includes("Codex fork relay stopped")), [
+    "kherep-node: Codex fork relay stopped; the answer stays stored: invalid proxied record",
+  ]);
+  const attempt = n.attempt(id);
+  const relay = attempt.relayMessageId;
+  assert.ok(isMessageId(relay));
+  assert.deepEqual([attempt.state, attempt.answer, attempt.relayedAt], ["completed", completed.answer, undefined]);
+  assert.deepEqual(getMessage(n.paths.inbox, id), original);
+  assert.deepEqual([n.app.runs, n.turns(), n.outbox()], [[], [], []]);
+  assert.deepEqual(await n.exchange(), []);
+
+  fs.rmSync(file);
+  n.tick(DIRECTORY_INTERVAL_MS - 1);
+  n.sweep();
+  assert.deepEqual(n.outbox(), []);
+  n.tick(1);
+  n.sweep();
+  n.sweep();
+  assert.deepEqual(n.outbox(), [relay + ".json"]);
+  assert.equal(getOutbox(n.paths, relay)?.text, header(id) + "\n\n" + completed.answer);
+  assert.equal(getProxied(n.paths.inbox, id)?.relayMessageId, relay);
+  assert.deepEqual((await n.exchange()).map((frame) => frame.messageId), [relay]);
+  await n.status(relay, "accepted");
+  n.sweep();
+  assert.equal(getSent(n.paths, relay)?.state, "accepted");
+  assert.equal(typeof n.attempt(id).relayedAt, "number");
+  assert.deepEqual([n.app.runs, n.turns(), n.outbox(), await n.exchange()], [[], [], [], []]);
 });
 
 test("an old completed attempt with every guard passing is relayed once: no helper, no turn", async (t) => {

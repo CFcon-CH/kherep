@@ -129,3 +129,96 @@ test("R9: a refused open leaves the target untouched and clears the intent; a fa
   assert.equal(await pendingRows(full), 1, "a write that may have touched the target stays pending");
   assert.equal(entry("reader", guard2).stdout, "ran", "and the next reader completes it");
 });
+
+async function pendingRecord(home: Home) {
+  const o = await database(home);
+  try {
+    const record = o.conn.prepare("SELECT * FROM pending").get();
+    assert.ok(record, "the repair intent remains pending");
+    return record;
+  } finally {
+    o.conn.close();
+  }
+}
+
+function expectRecoveryDenial(home: Home, kind: "recovery" | "pending-invalid"): void {
+  const main = path.join(home.hooks, "independent-hook.mts");
+  fs.writeFileSync(main, GOOD);
+  const run = entry("pretool", main);
+  const { hookSpecificOutput } = JSON.parse(run.stdout);
+  assert.equal(hookSpecificOutput.permissionDecision, "deny");
+  assert.ok(hookSpecificOutput.permissionDecisionReason.includes(`not admitted: ${kind}`));
+}
+
+test("R9: automatic admission preserves a pending repair when its parent directory was replaced", async () => {
+  const home = runtimeHome();
+  const rel = "lib/guard.mts";
+  const dir = path.join(home.hooks, "lib");
+  const guard = path.join(home.hooks, rel);
+  const original = "// original hook\n";
+  const replacement = "// replacement hook\n";
+  fs.writeFileSync(guard, original);
+  const recorded = child(home, "record", { rel, text: GOOD });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const pending = await pendingRecord(home);
+
+  const held = path.join(home.hooks, "original-lib");
+  fs.renameSync(dir, held);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(guard, replacement);
+
+  expectRecoveryDenial(home, "recovery");
+  assert.equal(fs.readFileSync(guard, "utf8"), replacement);
+  assert.equal(fs.readFileSync(path.join(held, "guard.mts"), "utf8"), original);
+  assert.deepEqual(await pendingRecord(home), pending);
+
+  fs.renameSync(dir, path.join(home.hooks, "replacement-lib"));
+  fs.renameSync(held, dir);
+  assert.equal(entry("reader", guard).stdout, "ran");
+  assert.equal(fs.readFileSync(guard, "utf8"), GOOD);
+  assert.equal(await pendingRows(home), 0);
+});
+
+test("R9: automatic admission keeps its repair when a target ancestor is no longer a directory", async () => {
+  const home = runtimeHome();
+  const rel = "lib/nested/guard.mts";
+  const ancestor = path.join(home.hooks, "lib");
+  const parent = path.join(ancestor, "nested");
+  const original = "// original nested hook\n";
+  fs.mkdirSync(parent);
+  fs.writeFileSync(path.join(home.hooks, rel), original);
+  const recorded = child(home, "record", { rel, text: GOOD });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const pending = await pendingRecord(home);
+
+  const held = path.join(home.hooks, "original-lib");
+  fs.renameSync(ancestor, held);
+  fs.writeFileSync(ancestor, "replacement file");
+
+  let kind: "recovery" | "pending-invalid" = "pending-invalid";
+  assert.throws(() => fs.lstatSync(parent), (error: NodeJS.ErrnoException) => {
+    assert.ok(error.code === "ENOTDIR" || error.code === "ENOENT");
+    // Windows can report the now-unreachable parent as missing rather than not a directory.
+    if (error.code === "ENOENT") kind = "recovery";
+    return true;
+  });
+  expectRecoveryDenial(home, kind);
+  assert.equal(fs.readFileSync(ancestor, "utf8"), "replacement file");
+  assert.equal(fs.readFileSync(path.join(held, "nested/guard.mts"), "utf8"), original);
+  assert.deepEqual(await pendingRecord(home), pending);
+});
+
+test("R9: automatic admission leaves unexpected bytes at a previously absent repair target", async () => {
+  const home = runtimeHome();
+  const guard = path.join(home.hooks, "guard.mts");
+  const recorded = writerChild(home);
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const pending = await pendingRecord(home);
+
+  const unexpected = "// independent hook\n";
+  fs.writeFileSync(guard, unexpected, { flag: "wx" });
+
+  expectRecoveryDenial(home, "recovery");
+  assert.equal(fs.readFileSync(guard, "utf8"), unexpected);
+  assert.deepEqual(await pendingRecord(home), pending);
+});

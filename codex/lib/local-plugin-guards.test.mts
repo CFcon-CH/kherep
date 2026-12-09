@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -112,4 +113,34 @@ test("the owned plugin table is read once with one boolean enabled setting", () 
   assert.equal(ownedPluginConfig(`${table}\nenabled = false # off\n[next]\nenabled = true\n`).preferredEnabled, false);
   assert.throws(() => ownedPluginConfig(`${table}\nenabled = true\nenabled = false\n`), /^Error: Ambiguous owned plugin enabled setting$/);
   assert.throws(() => ownedPluginConfig(`${table}\nenabled = "yes"\n`), /^Error: Ambiguous owned plugin enabled setting$/);
+});
+
+test("the default plugin entry refuses when the Codex executable is absent", (t) => {
+  const fixture = home(t, undefined);
+  const emptyPath = path.join(fixture, "bin");
+  const codexHome = path.join(fixture, "home");
+  fs.mkdirSync(emptyPath);
+  fs.mkdirSync(codexHome);
+
+  const moduleUrl = new URL("./local-plugin.mts", import.meta.url).href;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-", moduleUrl, pluginId], {
+    cwd: fixture,
+    input: [
+      'import assert from "node:assert/strict";',
+      "const { registerLocalPlugin } = await import(process.argv[2]);",
+      'assert.throws(() => registerLocalPlugin("marketplace", process.argv[3], { codexHome: process.env.CODEX_HOME }),',
+      '  { code: "ENOENT", message: /^spawn codex ENOENT: no executable in an absolute PATH directory$/ });',
+    ].join("\n"),
+    encoding: "utf8",
+    timeout: 10_000,
+    env: {
+      PATH: emptyPath, HOME: codexHome, USERPROFILE: codexHome, CODEX_HOME: codexHome,
+      SystemRoot: process.env.SystemRoot, NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE,
+    },
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(fs.readdirSync(fixture).sort(), ["bin", "home"]);
+  assert.deepEqual(fs.readdirSync(emptyPath), []);
+  assert.deepEqual(fs.readdirSync(codexHome), []);
 });

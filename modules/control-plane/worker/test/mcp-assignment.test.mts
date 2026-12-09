@@ -6,7 +6,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type CodexActivityRegistration, type McpIntentReceiptBody, digestMcpArguments, REMOTE_MCP_CAPABILITY } from "../../protocol-mcp.mts";
+import { type CodexActivityRegistration, type McpIntentReceiptBody, digestMcpArguments, isCodexActivityRegistration, REMOTE_MCP_CAPABILITY } from "../../protocol-mcp.mts";
 import { FACTS, newKey, registry, authenticate, until } from "./helpers.mts";
 import { type SessionInfo, makeEnvelope, parseEnvelope } from "../../protocol.mts";
 import type { McpAssignmentNative } from "../../protocol-mcp.mts";
@@ -570,6 +570,33 @@ async function claimActivity(node: NativeNode, body: CodexActivityRegistration) 
         _meta: { sessionId: SESSION, threadId: SESSION, callId: body.intent.callId } });
 }
 describe("atomic Codex full-population registration", () => {
+    it("refuses fresh activity with an unknown original without replacing active state", async () => {
+        const node = await activityNode();
+        try {
+            const before = await completeState(node.nodeId);
+            const generation = Number(before.watermark.identity_generation) + 1;
+            const active = await activityBody(node, generation, [originalRow("reachable-probable"), companionRow()]);
+            expect(await sendActivity(node, active)).toMatchObject({ ok: true });
+            expect((await claimActivity(node, active)).isError).not.toBe(true);
+            const assigned = await completeState(node.nodeId);
+            expect(assigned.watermark.identity_generation).toBe(generation);
+            expect(assigned.slots).not.toEqual(before.slots);
+
+            const unknown = await activityBody(node, generation + 1, [originalRow(), companionRow(C)]);
+            expect(isCodexActivityRegistration(unknown)).toBe(true);
+            expect(await sendActivity(node, unknown)).toEqual({
+                requestId: unknown.intent.requestId,
+                ok: false,
+                error: "invalid intent metadata",
+            });
+            const after = await completeState(node.nodeId);
+            expect(after.intents.some(row => row.request_id === unknown.intent.requestId)).toBe(false);
+            expect(after).toEqual(assigned);
+        } finally {
+            await node.close();
+        }
+    });
+
     it("retains historical retry after legacy snapshot, refuses new identical same-generation call, then commits a newer generation", async () => {
         const node = await activityNode();
         try {

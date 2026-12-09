@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { OPERATOR_NODE_ID, type DirectoryBody } from "../protocol-messages.mts";
+import { AGENT_ACTIVE_MS } from "./agent-sessions.mts";
 import { readBionicSession, registerBionicSession } from "./bionic-sessions.mts";
 import { CODEX_ACTIVE_MS, recordCodexSession } from "./codex-sessions.mts";
 import { nodePaths, writeConfig, type NodePaths } from "./config.mts";
@@ -234,6 +235,50 @@ test("msg send reaches a full session id the directory does not list on an onlin
   }
   // attach and every other caller of resolveTarget keep needing a listed session.
   assert.equal(resolveTarget(DIRECTORY, `node-b/${closed}`).ok, false);
+});
+
+test("msg send rejects incomplete or invalid input before enqueuing a message", async t => {
+  const paths = setup(t);
+  const badReply = await run(paths, ["send", "--reply-to", "not-a-message-id", "--", "hello"]);
+  assert.deepEqual(badReply, {
+    code: 1, out: "", err: 'kherep-node msg: --reply-to needs a message id, got "not-a-message-id"',
+  });
+
+  const missingTarget = await run(paths, ["send"]);
+  assert.deepEqual([missingTarget.code, missingTarget.out], [1, ""]);
+  assert.match(missingTarget.err, /^kherep-node msg: no target\nusage:/);
+
+  for (const value of ["Infinity", "-1"]) {
+    assert.deepEqual(await run(paths, ["send", `--wait=${value}`, "node-b/docs", "hello"]), {
+      code: 1, out: "", err: `kherep-node msg: --wait needs a number of seconds, got "${value}"`,
+    });
+  }
+  assert.equal(fs.existsSync(paths.outbox), false);
+});
+
+test("msg send --wait times out when the daemon acknowledged only a queued message", async t => {
+  const paths = setup(t);
+  const out: string[] = [], err: string[] = [];
+  let clock = NOW, queued = false;
+  const code = await runMsg(["send", "--wait", "1", "node-b/docs", "ping"], {
+    paths, env: ENV, now: () => clock, out: line => out.push(line), err: line => err.push(line),
+    sleep: async ms => {
+      clock += ms;
+      if (queued) return;
+      assert.ok(out[0]);
+      assert.equal(getOutbox(paths, out[0])?.text, "ping");
+      assert.ok(recordSent(paths, out[0], "queued", undefined, clock));
+      queued = true;
+    },
+  });
+  const [id, ...status] = out;
+  assert.ok(id);
+  assert.equal(code, 1);
+  assert.ok(clock >= NOW + 1000);
+  assert.deepEqual(status, ["no answer yet: queued"]);
+  assert.deepEqual(err, []);
+  assert.equal(getSent(paths, id)?.state, "queued");
+  assert.equal(getOutbox(paths, id), null);
 });
 
 test("msg send --reply-to answers the sender of an inbox message and --wait reports the answer", async (t) => {
@@ -710,9 +755,31 @@ test("msg agent register, heartbeat, status and deregister manage the record (is
   const all = await run(paths, ["agent", "status"], {});
   assert.deepEqual(all.out.split("\n"), [`live  unsloth  ${id}  seen ${new Date(NOW).toISOString()}`]);
 
+  for (const [args, message] of [
+    [["register", "--runtime", "fixture-agent", "--name", "not/a/name"], /--name "not\/a\/name" is not a plain display name/],
+    [["status", "--runtime", "Un_Sloth"], /--runtime "Un_Sloth" is not a plain runtime label/],
+    [["deregister"], /deregister needs --id <session id> or KHEREP_AGENT_SESSION_ID set/],
+  ] as const) {
+    const rejected = await run(paths, ["agent", ...args], {});
+    assert.deepEqual([rejected.code, rejected.out], [1, ""]);
+    assert.match(rejected.err, message);
+  }
+
+  const later = NOW + AGENT_ACTIVE_MS + 1;
+  const seen = new Date(NOW).toISOString();
+  assert.deepEqual(await run(paths, ["agent", "status", "--runtime", "unsloth"], {}, later), {
+    code: 0, out: `stale  ${id}  seen ${seen}`, err: "",
+  });
+  assert.deepEqual(await run(paths, ["agent", "status"], {}, later), {
+    code: 0, out: `stale  unsloth  ${id}  seen ${seen}`, err: "",
+  });
+
   // deregister removes the record; a missing file is a no-op.
   const gone = await run(paths, ["agent", "deregister", "--id", id], {});
   assert.deepEqual([gone.code, gone.out], [0, `ok: ${id} deregistered`]);
+  assert.deepEqual(await run(paths, ["agent", "status", "--id", id], {}), {
+    code: 1, out: "", err: `kherep-node msg: no registered session ${id} on this node; run msg agent register --runtime <label>`,
+  });
   assert.equal((await run(paths, ["agent", "deregister", "--id", id], {})).code, 0);
 
   // No subcommand, or a further argument, is refused.
