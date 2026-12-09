@@ -114,6 +114,20 @@ test('a receipt write that fails after the mutation names receipt-write and neve
   assert.equal(f.state.writes,1);
 });
 
+test('an exception that is not a broker error after a confirmed Ready reports receipt-invalid without its text', async t => {
+  const f = fixture(t), write = ReceiptStore.prototype.write;
+  let count = 0;
+  t.mock.method(ReceiptStore.prototype,'write',function(this:ReceiptStore, receipt:Parameters<typeof write>[0]) {
+    if (++count === 3) throw new Error(CANARY);
+    return write.call(this,receipt);
+  });
+  const result = await f.send();
+  assert.deepEqual([result.ok,result.error,'reason' in result,'cause' in result],[false,'receipt-invalid',false,false],JSON.stringify(result));
+  clean(result);
+  assert.equal(count,3);
+  assert.equal(f.state.writes,1);
+});
+
 // A direct handler call reaches a recheck failure that is not a broker error: it keeps the bare refusal.
 test('a recheck exception that is not a broker error refuses without a detail', async () => {
   const http = async () => { throw new Error(CANARY); };
