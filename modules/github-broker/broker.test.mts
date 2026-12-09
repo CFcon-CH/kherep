@@ -65,8 +65,8 @@ for(const [runtime,run] of [['claude',claude],['codex',codex]] as const) {
 test('ambiguous POST never replays and errors contain no canary',async(t)=>{
   const f=fixture(t,'claude');f.control.ambiguous=true;
   const request={operationId:randomUUID(),repository:'example/project',operation:'issue.create',title:'Synthetic'};
-  assert.equal((await claude(JSON.stringify(request),f)).error,'outcome-unknown');const count=f.calls.length;
-  const repeated=await claude(JSON.stringify(request),f);assert.equal(repeated.error,'outcome-unknown');assert.equal(f.calls.length,count);assert.equal(JSON.stringify(repeated).includes('secret-canary'),false);
+  const first=await claude(JSON.stringify(request),f);assert.equal(first.error,'outcome-unknown');assert.equal(first.cause,'network');assert.equal(JSON.stringify(first).includes('secret-canary'),false);const count=f.calls.length;
+  const repeated=await claude(JSON.stringify(request),f);assert.equal(repeated.error,'outcome-unknown');assert.equal('cause' in repeated,false);assert.equal(f.calls.length,count);assert.equal(JSON.stringify(repeated).includes('secret-canary'),false);
 });
 test('known ID survives wrong actor and later verify performs no issue mutation',async(t)=>{
   const f=fixture(t,'codex');f.control.wrongActor=true;const operationId=randomUUID();

@@ -41,6 +41,13 @@ ref and reads back the ref as absent. Its handler declares `requests: 12`
 against the default limit of ten. `transport.mts` admits `DELETE` only for
 a `git/refs/heads/` path. It returns a JSON array as `items` in explicit
 list mode, and admits a separate fixed Actions list route for Ready.
+Every transport failure stays `transport-failed`; the thrown `BrokerError`
+also carries a fixed `detail` (HTTP status class, network, timeout, redirect,
+oversized or bad JSON). `ready.mts` sets a fixed GraphQL or `ready-unconfirmed`
+detail on its `outcome-unknown`. When the mutation step fails, `broker.mts` keeps
+`outcome-unknown` and adds `cause`: `receipt-write` if a receipt write failed,
+otherwise the inner error's detail, refusal reason or code (`causeOf` in
+`contract.mts`), and `other` for a non-broker exception.
 `merge.mts` checks the pull request once (open, unmerged, not a draft, default-branch
 base, same-repository head at the request SHA, `mergeable` true), marks the
 receipt known before its one `PUT .../pulls/{n}/merge`, so a lost answer is
@@ -50,7 +57,8 @@ branch rules enforce them at merge time.
 `ready.mts` binds an open same-repository draft to its head and base, selects
 the latest matching run of the opted-in `pull_request` workflow and requires a
 successful run with an exact PR association. The operation's token reads both
-check runs and commit statuses. A fixed GraphQL query on the bound PR node
+check runs and commit statuses, and also carries `contents: write`: an
+undocumented hypothesis for Ready on a PR another App authored (README). A fixed GraphQL query on the bound PR node
 checks the head rollup and reads up to 25 manual or successful automatic base
 changes since one second before the run was created. Incomplete timeline data
 and base changes at or after creation refuse admission. The pending receipt

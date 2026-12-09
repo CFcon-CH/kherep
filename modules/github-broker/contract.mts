@@ -10,11 +10,22 @@ export type ErrorCode = 'invalid-request' | 'label-required' | 'policy-disabled'
 export type RefusalReason = 'default-branch' | 'pull-list-incomplete' | 'open-pull-request' | 'pull-not-found' | 'pull-not-closed' | 'foreign-head' | 'pull-head-mismatch'
   | 'foreign-author' | 'open-base-pull-request' | 'branch-rules' | 'pull-ref-mismatch' | 'protected-branch' | 'head-moved' | 'unexpected-answer'
   | 'pull-not-open-draft' | 'workflow-incomplete' | 'workflow-unbound' | 'workflow-not-green' | 'checks-not-green';
+/** Fixed classes of a failed provider answer, without provider text. */
+export type TransportDetail = 'http-401' | 'http-403' | 'http-404' | 'http-409' | 'http-422' | 'http-429' | 'http-4xx' | 'http-5xx'
+  | 'network' | 'timeout' | 'redirect' | 'oversized' | 'bad-json' | 'other';
+/** Fixed detail of a failure: a transport class or the outcome of the Ready mutation answer. */
+export type Detail = TransportDetail | 'graphql-forbidden' | 'graphql-not-found' | 'graphql-unprocessable' | 'graphql-other' | 'ready-unconfirmed';
+/** The closed set a failed mutation step reports as `cause`; never provider text. */
+export type Cause = ErrorCode | RefusalReason | Detail | 'receipt-write';
 export class BrokerError extends Error {
-  code: ErrorCode; reason?: RefusalReason;
-  constructor(code: ErrorCode, reason?: RefusalReason) { super(code); this.code = code; if (reason) this.reason = reason; }
+  code: ErrorCode; reason?: RefusalReason; detail?: Detail;
+  constructor(code: ErrorCode, reason?: RefusalReason, detail?: Detail) { super(code); this.code = code; if (reason) this.reason = reason; if (detail) this.detail = detail; }
 }
-export function fail(code: ErrorCode, reason?: RefusalReason): never { throw new BrokerError(code, reason); }
+export function fail(code: ErrorCode, reason?: RefusalReason, detail?: Detail): never { throw new BrokerError(code, reason, detail); }
+/** The most specific fixed name of a failure: detail, then refusal reason, then code; any other exception is `other`. */
+export function causeOf(error: unknown): Cause {
+  return error instanceof BrokerError ? error.detail ?? error.reason ?? error.code : 'other';
+}
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('invalid-request');
   return value as Record<string, unknown>;

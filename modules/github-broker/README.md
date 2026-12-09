@@ -48,12 +48,20 @@ and a token that carries anything else besides `metadata: read` is refused:
 | `branch.push`, `pr.merge`, `branch.delete` | `contents: write` |
 | `pr.create` | `pull_requests: write`, plus `issues: write` when labels are given |
 | `pr.update`, `pr.comment` | `pull_requests: write` |
-| `pr.ready` | `pull_requests: write`, `actions: read`, `checks: read`, `statuses: read` |
+| `pr.ready` | `pull_requests: write`, `contents: write`, `actions: read`, `checks: read`, `statuses: read` |
 | `run.rerun`, `run.cancel` | `actions: write` |
 
 There is no auto-merge, force-push, tag push or `workflows` permission, and the
 only branch deletion is `branch.delete` of a closed pull request's head branch.
 `pr.merge` and `pr.ready` require separate per-repository opt-ins.
+
+`contents: write` on `pr.ready` is a hypothesis, not documented behaviour. Every
+observed `pr.ready` that ended `outcome-unknown` with the PR still a draft was on
+a pull request another App had authored. The assumption is that GitHub refuses
+the Ready mutation to a token of a non-author App without a contents scope; the
+GitHub documentation does not state this. The `cause` of a failed mutation (see
+below) confirms or refutes it. The App and its installation must grant
+`contents: write`, or `pr.ready` refuses with `auth-refused` before any receipt.
 
 State is `open` or `closed`; stateReason is `completed`, `not_planned`, or
 `reopened`. Requests are at most 64 KiB, titles 256 codepoints, and bodies 32 KiB.
@@ -315,6 +323,29 @@ successful automatic base changes since one second before the original run.
 The broker requires a complete page and valid UTC timestamps. The other
 document sends the Ready mutation. Mutations never retry automatically. Errors
 expose fixed codes, never provider messages or paths.
+
+A failure is `{"ok":false,"error":<code>}` plus, when present, the refusal
+`reason` and the operation's public IDs. When the mutation step itself fails
+after the pending receipt, the error stays `outcome-unknown` and an additional
+`cause` names why, from a closed set. `cause` only diagnoses: it changes no
+retry, receipt, `verify` or refusal behaviour, and a replay of the pending
+receipt, `verify` and every other failure carry no `cause`. The most specific
+known value wins:
+
+| `cause` | Meaning |
+| --- | --- |
+| `receipt-write` | the provider call returned, but writing the receipt failed (a later `verify` may still find the result) |
+| `http-401`, `http-403`, `http-404`, `http-409`, `http-422`, `http-429` | GitHub answered with that HTTP status |
+| `http-4xx`, `http-5xx` | any other client or server error status |
+| `network`, `timeout`, `redirect`, `oversized`, `bad-json` | no usable answer: the request failed, took over 15 seconds, was redirected, exceeded 1 MiB, or was not the expected JSON |
+| `graphql-forbidden`, `graphql-not-found`, `graphql-unprocessable`, `graphql-other` | the Ready mutation answered with GraphQL `errors`, named by the first error's `type` (FORBIDDEN, NOT_FOUND, UNPROCESSABLE, anything else) |
+| `ready-unconfirmed` | the Ready mutation answered without errors, but not with this operation's client mutation ID and the expected non-draft PR at the receipt head |
+| a refusal reason, such as `head-moved` or `checks-not-green` | the Ready recheck before the mutation refused |
+| an error code, such as `outcome-unknown` or `git-unavailable` | the handler failed with that code and no more specific detail |
+| `other` | anything else, such as an unrecognised status class or an unexpected exception |
+
+`cause` never carries provider text, URLs, tokens, receipt contents or
+exception messages.
 
 Version 1 receipts record issue operations; version 2 receipts add `kind`
 (`push`, `pull`, `run`, `branch`) and the public targets `branch`, `sha`, `prNumber`,
