@@ -6,11 +6,13 @@
 // crash the suites study.
 import fs from "node:fs";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 interface Data {
   runtime: string; hooks: string; rel?: string; text?: string; prefix?: string; go?: string; bound?: string; swap?: string;
   args?: Record<string, string>; target?: string; guard?: string;
+  init?: { opened: string; locked: string; busy: string; release: string; retry: string };
 }
 
 const [scenario, dataFile] = process.argv.slice(2);
@@ -24,6 +26,53 @@ const waitAsync = async (file: string): Promise<void> => { while (!fs.existsSync
 const db = await runtime("coordinator-db.mts");
 const it = await runtime("coordinator-intent.mts");
 const writeExact = (await runtime("recovery/restore-write.mts")).writeExact;
+
+// afterCreate is synchronous. Bound the fixture's wait while SQLite holds the lock.
+function waitForInitializationMarker(file: string): void {
+  const deadline = Date.now() + 10_000;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  while (!fs.existsSync(file)) {
+    if (Date.now() >= deadline) throw new Error("initialization handshake timed out");
+    Atomics.wait(pause, 0, 0, 20);
+  }
+}
+
+function reportInitialized(conn: DatabaseSync): void {
+  const schema = db.schemaState(conn);
+  const { dev, ino } = fs.statSync(path.join(data.hooks, ".kherep-integrity", "run.sqlite"), { bigint: true });
+  process.stdout.write(JSON.stringify({ schema, dev: dev.toString(), ino: ino.toString() }));
+}
+
+async function retryInitialization(): Promise<void> {
+  const init = data.init!;
+  let contenderIsReady = false;
+  for (let i = 0; i < 200; i++) {
+    try {
+      const opened = await db.openDatabase(data.hooks);
+      try {
+        if (i === 0) {
+          if (db.schemaState(opened.conn) !== "empty") throw new Error("contender expected an empty database");
+          fs.writeFileSync(init.opened, "");
+          waitForInitializationMarker(init.locked);
+          contenderIsReady = true;
+        }
+        db.initialize(opened.conn, { afterCreate: () => { throw new Error("contender must see the owner's schema"); } });
+        reportInitialized(opened.conn);
+        return;
+      } finally {
+        opened.conn.close();
+      }
+    } catch (error) {
+      if (!contenderIsReady || (error as { kherepKind?: string }).kherepKind !== "busy") throw error;
+      if (i === 0) {
+        fs.writeFileSync(init.busy, "");
+        waitForInitializationMarker(init.retry);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+  throw new Error("initialization retry budget exhausted");
+}
 
 // Writers for the persisted-intent crash matrix: each stands in for writeExact.
 const writers: Record<string, (file: string, b: Uint8Array, ...rest: unknown[]) => string> = {
@@ -71,13 +120,22 @@ switch (step) {
     db.initialize(o.conn, { afterCreate: kill });
     break;
   }
-  case "init-retry": {
-    for (let i = 0; i < 200; i++) {
-      try { const o = await db.openDatabase(data.hooks); db.initialize(o.conn); o.conn.close(); break; } catch (e) {
-        if ((e as { kherepKind?: string }).kherepKind !== "busy") throw e;
-        await new Promise((r) => setTimeout(r, 10));
-      }
+  case "init-hold": {
+    const init = data.init!;
+    const { conn } = await db.openDatabase(data.hooks);
+    try {
+      db.initialize(conn, { afterCreate() {
+        fs.writeFileSync(init.locked, "");
+        waitForInitializationMarker(init.release);
+      } });
+      reportInitialized(conn);
+    } finally {
+      conn.close();
     }
+    break;
+  }
+  case "init-retry": {
+    await retryInitialization();
     break;
   }
   case "record": { // record, then: kill | exclusive-kill | apply-<writer>[-commit] | apply-real-commit-kill | (nothing)

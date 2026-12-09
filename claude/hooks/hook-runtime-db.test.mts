@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 import { initialize, openDatabase, SCHEMA_SQL, schemaState } from "../kherep/hook-runtime/coordinator-db.mts";
-import { child, childAsync, cleanup, entry, holdExclusive, runtimeHome, writerFree } from "./hook-runtime-fixture.mts";
+import { child, childAsync, cleanup, entry, holdExclusive, runtimeHome, until, writerFree, type Home } from "./hook-runtime-fixture.mts";
 
 after(cleanup);
 const kind = (error: unknown): unknown => (error as { kherepKind?: unknown })?.kherepKind;
@@ -83,15 +83,66 @@ test("R0: a crash between the schema DDL and its commit rolls back; the next adm
   assert.equal(fs.statSync(home.db).ino, ino);
 });
 
-test("R0: two initializers at once both end with one exact schema", async () => {
+function startInitializer(home: Home, scenario: string, init: Record<string, string>) {
+  const proc = childAsync(home, scenario, { init });
+  let stdout = "";
+  let stderr = "";
+  proc.stdout!.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+  proc.stderr!.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+  proc.once("error", (error) => { stderr += error.message; });
+  const done = new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+    proc.once("close", (status) => resolve({ status, stdout, stderr }));
+  });
+  return { proc, done };
+}
+
+async function awaitMarker(file: string, { proc }: ReturnType<typeof startInitializer>, reason: string): Promise<void> {
+  await until(() => fs.existsSync(file) || proc.exitCode !== null || proc.signalCode !== null);
+  assert.ok(fs.existsSync(file), reason);
+}
+
+test("R0: two initializers at once both end with one exact schema", { timeout: 40_000 }, async (t) => {
   const home = runtimeHome();
-  const runs = await Promise.all([0, 1].map(() => new Promise<number | null>((resolve) => {
-    childAsync(home, "init-retry").on("close", resolve);
-  })));
-  assert.deepEqual(runs, [0, 0]);
-  const opened = await openDatabase(home.hooks);
-  assert.equal(schemaState(opened.conn), "ready");
-  opened.conn.close();
+  const init = {
+    opened: path.join(home.root, "contender-opened"),
+    locked: path.join(home.root, "owner-locked"),
+    busy: path.join(home.root, "contender-busy"),
+    release: path.join(home.root, "owner-release"),
+    retry: path.join(home.root, "contender-retry"),
+  };
+  const initializers = [startInitializer(home, "init-retry", init)];
+  const [contender] = initializers;
+  const stop = (): void => {
+    for (const { proc } of initializers) if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+  };
+  t.signal.addEventListener("abort", stop, { once: true });
+  try {
+    await awaitMarker(init.opened, contender, "contender opened a connection before the owner's transaction");
+    const before = fs.statSync(home.db, { bigint: true });
+    const expected = { schema: "ready", dev: before.dev.toString(), ino: before.ino.toString() };
+
+    const owner = startInitializer(home, "init-hold", init);
+    initializers.push(owner);
+    await awaitMarker(init.locked, owner, "owner holds its EXCLUSIVE transaction after creating the schema");
+    await awaitMarker(init.busy, contender, "contender's initializer reported busy while the owner still held the lock");
+    fs.writeFileSync(init.release, "");
+
+    const ownerResult = await owner.done;
+    assert.equal(ownerResult.status, 0, ownerResult.stderr);
+    assert.deepEqual(JSON.parse(ownerResult.stdout), expected);
+    fs.writeFileSync(init.retry, "");
+
+    const contenderResult = await contender.done;
+    assert.equal(contenderResult.status, 0, contenderResult.stderr);
+    assert.ok(contenderResult.stdout, "contender returned initialized schema and file identity after retry");
+    assert.deepEqual(JSON.parse(contenderResult.stdout), expected);
+    const after = fs.statSync(home.db, { bigint: true });
+    assert.deepEqual([after.dev, after.ino], [before.dev, before.ino]);
+  } finally {
+    t.signal.removeEventListener("abort", stop);
+    stop();
+    await Promise.all(initializers.map(({ done }) => done));
+  }
 });
 
 for (const [label, sql] of [
