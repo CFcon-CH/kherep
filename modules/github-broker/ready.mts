@@ -1,4 +1,4 @@
-import { fail, nodeId, pickIds, positive, refName, SHA, slug } from './contract.mts';
+import { BrokerError, fail, nodeId, pickIds, positive, refName, SHA, slug } from './contract.mts';
 import type { Detail, RefusalReason } from './contract.mts';
 import type { Context, Handler } from './operations.mts';
 import { pull } from './pulls.mts';
@@ -93,9 +93,10 @@ function checkBaseHistory(value:unknown, runCreatedAt:string):void {
 async function checkHead(c:Context, target:ReadyTarget, runCreatedAt:string):Promise<void> {
   // Include the original run's whole second even when GitHub's since filter is exclusive.
   const since = new Date(Date.parse(runCreatedAt) - 1000).toISOString().replace('.000Z','Z');
+  // The refusal stays unexpected-answer; its detail keeps the transport class or GraphQL type for a mutate-time cause.
   const response = await c.http('POST','/graphql',c.token,{query:READY_CHECK_QUERY,variables:{pullRequestId:target.nodeId,since}})
-    .catch(() => refuse('unexpected-answer'));
-  if (Object.hasOwn(response,'errors')) refuse('unexpected-answer');
+    .catch((e:unknown) => fail('target-refused','unexpected-answer',e instanceof BrokerError ? e.detail : undefined));
+  if (Object.hasOwn(response,'errors')) fail('target-refused','unexpected-answer',graphqlError(response.errors));
   const item = data(data(response.data).node);
   if (typeof item.headRefOid !== 'string' || !SHA.test(item.headRefOid)) refuse('unexpected-answer');
   if (item.headRefOid !== target.sha) refuse('head-moved');

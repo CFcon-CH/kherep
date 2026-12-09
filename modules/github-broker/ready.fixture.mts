@@ -116,6 +116,8 @@ export function fixture(t:TestContext, runtime:Exclude<Runtime,'qwen'>='codex', 
         assert.match(body.query,/statusCheckRollup/);
         state.checkVariables.push(body.variables);
         state.reads++;
+        // The recheck before the mutation may also be a whole provider response, such as an HTTP refusal.
+        if (state.reads===2 && state.beforeMutation instanceof Response) return state.beforeMutation;
         const answer = structuredClone(state.reads===2 ? state.beforeMutation ?? state.read : state.read) as {
           data?:{node?:{timelineItems?:unknown; commits?:{nodes:[{commit:{statusCheckRollup:unknown}}]}}}
         };
