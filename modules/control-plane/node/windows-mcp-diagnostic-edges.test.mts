@@ -91,19 +91,29 @@ test("the entry point reports invalid arguments with exit code 1", () => {
 });
 
 
-const CLI_ENV: NodeJS.ProcessEnv = {
+const INVALID_DIAGNOSTIC_ROOTS = {
   SystemRoot: "relative\\Windows",
   WINDIR: "relative\\Windows",
-  NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE,
 };
 
+const stderrWithoutTypeWarning = (value: string) => value.replace(/^\(node:\d+\) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\r?\n\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\r?\n/, "");
+
+function runWithDiagnosticEnv(args: string[], blockedTemp?: string) {
+  const temp = blockedTemp === undefined ? {} : { TEMP: blockedTemp, TMP: blockedTemp, TMPDIR: blockedTemp };
+  // os.tmpdir() can read the native environment. Only the diagnostic sees the invalid Windows roots.
+  const overlay = [
+    `Object.assign(process.env, ${JSON.stringify(temp)});`,
+    `process.env = { ...process.env, ...${JSON.stringify(INVALID_DIAGNOSTIC_ROOTS)} };`,
+  ].join("\n");
+  const preload = `data:text/javascript,${encodeURIComponent(overlay)}`;
+  return spawnSync(process.execPath, ["--import", preload, ENTRY, ...args], { encoding: "utf8", timeout: 60_000 });
+}
+
 test("the entry point accepts valid flags and reports an invalid diagnostic environment", () => {
-  const result = spawnSync(process.execPath, [ENTRY, "--probe=minimal", "--environment=system-plus"], {
-    encoding: "utf8", timeout: 60_000, env: CLI_ENV,
-  });
+  const result = runWithDiagnosticEnv(["--probe=minimal", "--environment=system-plus"]);
   assert.ifError(result.error);
   assert.equal(result.status, 1);
-  assert.equal(result.stderr, "");
+  assert.equal(stderrWithoutTypeWarning(result.stderr), "");
   const { durationMs, ...report } = JSON.parse(result.stdout) as Record<string, unknown>;
   assert.equal(typeof durationMs, "number");
   assert.deepEqual(report, {
@@ -121,12 +131,10 @@ test("the entry point keeps a composite fixture setup failure private", (t) => {
     fs.rmdirSync(root);
   });
   fs.writeFileSync(blocked, "synthetic");
-  const result = spawnSync(process.execPath, [ENTRY, "--probe=composite", "--environment=current"], {
-    encoding: "utf8", timeout: 60_000, env: { ...CLI_ENV, TEMP: blocked, TMP: blocked, TMPDIR: blocked },
-  });
+  const result = runWithDiagnosticEnv(["--probe=composite", "--environment=current"], blocked);
   assert.ifError(result.error);
   assert.equal(result.status, 1);
-  assert.equal(result.stderr, "");
+  assert.equal(stderrWithoutTypeWarning(result.stderr), "");
   assert.deepEqual(JSON.parse(result.stdout), {
     diagnosticVersion: 1, nodeVersion: process.version, code: "diagnostic_internal_failed",
     durationMs: 0, exitStatus: "none", signalPresent: false, stdoutPresent: false, stderrPresent: false,
