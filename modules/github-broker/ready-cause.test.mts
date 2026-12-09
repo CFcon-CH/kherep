@@ -77,6 +77,25 @@ test('a recheck refusal before the mutation names its refusal reason', async t =
   assert.equal(f.state.writes,0);
 });
 
+test('a recheck HTTP refusal or GraphQL error before the mutation names its class and never its text', async t => {
+  for (const [answer, cause] of [
+    [new Response(CANARY,{status:403}),'http-403'],
+    [new Response(CANARY,{status:503}),'http-5xx'],
+    [{data:null,errors:[{type:'FORBIDDEN',message:CANARY}]},'graphql-forbidden'],
+    [{errors:CANARY},'graphql-other'],
+  ] as const) {
+    const f = fixture(t);
+    f.state.beforeMutation = answer;
+    const result = await f.send();
+    assert.deepEqual([result.error,result.cause,'reason' in result],['outcome-unknown',cause,false],JSON.stringify(result));
+    clean(result);
+    assert.equal(f.state.writes,0);
+    const again = await f.send();
+    assert.deepEqual([again.error,'cause' in again],['outcome-unknown',false]);
+    assert.equal(f.state.writes,0);
+  }
+});
+
 test('a receipt write that fails after the mutation names receipt-write and never its exception', async t => {
   const f = fixture(t), write = ReceiptStore.prototype.write;
   let count = 0;
@@ -93,6 +112,15 @@ test('a receipt write that fails after the mutation names receipt-write and neve
   assert.equal(again.error,'outcome-unknown');
   assert.equal('cause' in again,false);
   assert.equal(f.state.writes,1);
+});
+
+// A direct handler call reaches a recheck failure that is not a broker error: it keeps the bare refusal.
+test('a recheck exception that is not a broker error refuses without a detail', async () => {
+  const http = async () => { throw new Error(CANARY); };
+  const c = {http,token:'t',target:{node_id:'R_demo'},request,repo:{slug:'demo/ready',id:42}} as any;
+  const receipt = {operation:'pr.ready',status:'pending',prNumber:7,targetId:74,nodeId:'PR_demo',sha:SHA,branch:gqlPull.headRefName,base:'main',runCreatedAt:RUN_CREATED_AT} as any;
+  await assert.rejects(readyHandler.mutate(c,receipt,() => {}),(error:unknown) =>
+    error instanceof BrokerError && error.code === 'target-refused' && error.reason === 'unexpected-answer' && error.detail === undefined);
 });
 
 // A direct handler call reaches the target-node guard that authentication keeps the CLI path from.
