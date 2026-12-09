@@ -335,10 +335,10 @@ known value wins:
 | `cause` | Meaning |
 | --- | --- |
 | `receipt-write` | the provider call returned, but writing the receipt failed (a later `verify` may still find the result) |
-| `http-401`, `http-403`, `http-404`, `http-409`, `http-422`, `http-429` | GitHub answered with that HTTP status |
+| `http-401`, `http-403`, `http-404`, `http-409`, `http-422`, `http-429` | GitHub answered with that HTTP status, to the mutation or to the Ready recheck just before it |
 | `http-4xx`, `http-5xx` | any other client or server error status |
 | `network`, `timeout`, `redirect`, `oversized`, `bad-json` | no usable answer: the request failed, took over 15 seconds, was redirected, exceeded 1 MiB, or was not the expected JSON |
-| `graphql-forbidden`, `graphql-not-found`, `graphql-unprocessable`, `graphql-other` | the Ready mutation answered with GraphQL `errors`, named by the first error's `type` (FORBIDDEN, NOT_FOUND, UNPROCESSABLE, anything else) |
+| `graphql-forbidden`, `graphql-not-found`, `graphql-unprocessable`, `graphql-other` | the Ready mutation, or the Ready recheck just before it, answered with GraphQL `errors`, named by the first error's `type` (FORBIDDEN, NOT_FOUND, UNPROCESSABLE, anything else) |
 | `ready-unconfirmed` | the Ready mutation answered without errors, but not with this operation's client mutation ID and the expected non-draft PR at the receipt head |
 | a refusal reason, such as `head-moved` or `checks-not-green` | the Ready recheck before the mutation refused |
 | an error code, such as `outcome-unknown` or `git-unavailable` | the handler failed with that code and no more specific detail |
