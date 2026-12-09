@@ -34,13 +34,24 @@ test("leaf ancestor marks bracket binary serialization before descriptor decodin
   const advance = lines.findIndex(line => line.trim() === "if ($isRoot) { return }");
   assert.ok(decodeReturned < policyEnter && policyEnter + 1 === policy && policy < policyReturn);
   assert.equal(policyReturn + 1, advance, "return before root return or parent advance");
-  assert.match(lines[policyEnter], /\$create.+kherepDiagRole -eq 'leaf'.+kherepDiagDepth -eq 'ancestor'.+\$depth -eq 5.+kherepDiagOrdinal -le 37/);
+  assert.match(lines[policyEnter], /\$create.+kherepDiagRole -eq 'leaf'.+kherepDiagDepth -eq 'ancestor'.+\$depth -eq 5.+kherepDiagOrdinal -le 36/);
   assert.match(lines[policyReturn], /\$kherepDiagPolicyPair/);
   assert.match(lines[decodeReturned], /kherepDiagRole -eq 'leaf'.+kherepDiagDepth -eq 'ancestor'.+\$depth -eq 5/);
   assert.equal(lines.filter(line => line.includes("Write-KherepDiagTick 'descriptor-decode-return'")).length, 1);
   assert.match(lines[binaryReturned], /kherepDiagRole -eq 'leaf'.+kherepDiagDepth -eq 'ancestor'/);
   assert.equal(lines[returned - 1]?.trim(), "}");
   assert.match(lines[returned], /kherepDiagRole -eq 'leaf'.+kherepDiagDepth -eq 'ancestor'/);
+
+  const leafCheck = lines.findIndex(line => line.endsWith("; CheckPath $leaf $leaf"));
+  const leafReturn = lines.findIndex(line => line.includes("Write-KherepDiagTick 'leaf-check-return'"));
+  const slotCheck = lines.findIndex(line => line.includes("if (-not $create -or (Test-Path -LiteralPath $file))"));
+  const reply = lines.findIndex(line => line.includes("Write-KherepDiagTick 'reply'"));
+  assert.ok(leafCheck >= 0 && slotCheck > leafCheck && reply > slotCheck);
+  assert.equal(leafReturn, leafCheck + 1, "the reserved marker follows the outer leaf check before slot work");
+  assert.match(lines[leafReturn], /kherepDiagRole = 'leaf'.+kherepDiagDepth = 'outside'/);
+  assert.match(lines[leafReturn + 1], /\$file = \[IO.Path\]::Combine/);
+  assert.equal(lines.filter(line => line.includes("Write-KherepDiagTick 'leaf-check-return'")).length, 1);
+  assert.ok(lines.some(line => /'reply'\) \{ 40 \}.+'leaf-check-return'\) \{ 39 \} else \{ 38 \}/.test(line)));
 });
 
 test("leaf ancestor timing needs adjacent matching retrieval and binary boundaries", () => {
@@ -124,29 +135,32 @@ test("selected descriptor return requires the fifth adjacent binary return and l
   assert.equal(forwarded.at(-1)?.toString(), repeated);
 
   const atLimit = diagnosticStderr(chunk => forwarded.push(chunk));
-  const overflow = timed("descriptor-decode-return", "leaf", "ancestor", 40, 40);
+  const overflow = timed("descriptor-decode-return", "leaf", "ancestor", 39, 39);
+  const leafReturn = timed("leaf-check-return", "leaf", "outside", 39, 40);
   const reply = timed("reply", "setup", "outside", 40, 41);
-  atLimit.write(Buffer.from(priorAttempts(24) + overflow + reply));
+  atLimit.write(Buffer.from(priorAttempts(23) + overflow + leafReturn + reply));
   atLimit.end();
   assert.equal(atLimit.timingCount, 40);
-  assert.deepEqual(atLimit.timing.slice(-2), ["39:descriptor-binary-return/leaf/ancestor@39", "40:reply/setup/outside@41"]);
+  assert.deepEqual(atLimit.timing.slice(-3), ["38:descriptor-binary-return/leaf/ancestor@38",
+    "39:leaf-check-return/leaf/outside@40", "40:reply/setup/outside@41"]);
   assert.equal(forwarded.at(-1)?.toString(), overflow);
 });
 
 test("fifth leaf policy accepts adjacent enter and return while preserving the reply slot", () => {
   const forwarded: Buffer[] = [];
   const trace = diagnosticStderr(chunk => forwarded.push(chunk));
-  const decode = timed("descriptor-decode-return", "leaf", "ancestor", 37, 40);
-  const enter = timed("descriptor-policy-enter", "leaf", "ancestor", 38, 41);
-  const leave = timed("descriptor-policy-return", "leaf", "ancestor", 39, 42);
+  const decode = timed("descriptor-decode-return", "leaf", "ancestor", 36, 40);
+  const enter = timed("descriptor-policy-enter", "leaf", "ancestor", 37, 41);
+  const leave = timed("descriptor-policy-return", "leaf", "ancestor", 38, 42);
+  const leafReturn = timed("leaf-check-return", "leaf", "outside", 39, 42);
   const reply = timed("reply", "setup", "outside", 40, 43);
-  trace.write(Buffer.from(priorAttempts(21) + decode + enter + leave + reply));
+  trace.write(Buffer.from(priorAttempts(20) + decode + enter + leave + leafReturn + reply));
   trace.end();
   assert.equal(trace.timingCount, 40);
   assert.equal(trace.binaryReturnCount, 5);
-  assert.deepEqual(trace.timing.slice(-4), [
-    "37:descriptor-decode-return/leaf/ancestor@40", "38:descriptor-policy-enter/leaf/ancestor@41",
-    "39:descriptor-policy-return/leaf/ancestor@42", "40:reply/setup/outside@43",
+  assert.deepEqual(trace.timing.slice(-5), [
+    "36:descriptor-decode-return/leaf/ancestor@40", "37:descriptor-policy-enter/leaf/ancestor@41",
+    "38:descriptor-policy-return/leaf/ancestor@42", "39:leaf-check-return/leaf/outside@42", "40:reply/setup/outside@43",
   ]);
   assert.deepEqual(forwarded, []);
 });
@@ -154,16 +168,16 @@ test("fifth leaf policy accepts adjacent enter and return while preserving the r
 test("fifth leaf policy refuses malformed, missing and over-budget returns", () => {
   const forwarded: Buffer[] = [];
   const trace = diagnosticStderr(chunk => forwarded.push(chunk));
-  const decode = timed("descriptor-decode-return", "leaf", "ancestor", 37, 40);
-  const early = timed("descriptor-policy-return", "leaf", "ancestor", 38, 41);
-  const enter = timed("descriptor-policy-enter", "leaf", "ancestor", 38, 41);
-  const wrong = timed("descriptor-policy-return", "leaf", "first", 39, 42);
-  const backwards = timed("descriptor-policy-return", "leaf", "ancestor", 39, 40);
-  const incomplete = timed("descriptor-policy-return", "leaf", "ancestor", 39, 42).trimEnd();
-  trace.write(Buffer.from(priorAttempts(21) + decode + early + enter + wrong + backwards + incomplete));
+  const decode = timed("descriptor-decode-return", "leaf", "ancestor", 36, 40);
+  const early = timed("descriptor-policy-return", "leaf", "ancestor", 37, 41);
+  const enter = timed("descriptor-policy-enter", "leaf", "ancestor", 37, 41);
+  const wrong = timed("descriptor-policy-return", "leaf", "first", 38, 42);
+  const backwards = timed("descriptor-policy-return", "leaf", "ancestor", 38, 40);
+  const incomplete = timed("descriptor-policy-return", "leaf", "ancestor", 38, 42).trimEnd();
+  trace.write(Buffer.from(priorAttempts(20) + decode + early + enter + wrong + backwards + incomplete));
   trace.end();
-  assert.equal(trace.timingCount, 38);
-  assert.equal(trace.timing.at(-1), "38:descriptor-policy-enter/leaf/ancestor@41");
+  assert.equal(trace.timingCount, 37);
+  assert.equal(trace.timing.at(-1), "37:descriptor-policy-enter/leaf/ancestor@41");
   assert.equal(Buffer.concat(forwarded).toString(), early + wrong + backwards + incomplete);
 
   const exhausted: Buffer[] = [];
@@ -171,11 +185,13 @@ test("fifth leaf policy refuses malformed, missing and over-budget returns", () 
   const lateDecode = timed("descriptor-decode-return", "leaf", "ancestor", 38, 40);
   const lateEnter = timed("descriptor-policy-enter", "leaf", "ancestor", 39, 41);
   const lateReturn = timed("descriptor-policy-return", "leaf", "ancestor", 40, 42);
-  const reply = timed("reply", "setup", "outside", 39, 43);
-  atCap.write(Buffer.from(priorAttempts(22) + lateDecode + lateEnter + lateReturn + reply));
+  const leafReturn = timed("leaf-check-return", "leaf", "outside", 39, 42);
+  const reply = timed("reply", "setup", "outside", 40, 43);
+  atCap.write(Buffer.from(priorAttempts(22) + lateDecode + lateEnter + lateReturn + leafReturn + reply));
   atCap.end();
-  assert.equal(atCap.timingCount, 39);
-  assert.deepEqual(atCap.timing.slice(-2), ["38:descriptor-decode-return/leaf/ancestor@40", "39:reply/setup/outside@43"]);
+  assert.equal(atCap.timingCount, 40);
+  assert.deepEqual(atCap.timing.slice(-3), ["38:descriptor-decode-return/leaf/ancestor@40",
+    "39:leaf-check-return/leaf/outside@42", "40:reply/setup/outside@43"]);
   assert.equal(Buffer.concat(exhausted).toString(), lateEnter + lateReturn);
 });
 

@@ -60,19 +60,32 @@ test("malformed timing or ordinary stderr reaches the guard byte for byte", () =
 test("the diagnostic keeps the last bounded timing window", () => {
   const unmarked: Buffer[] = [];
   const trace = diagnosticStderr(chunk => unmarked.push(chunk));
-  for (let ordinal = 1; ordinal <= 40; ordinal++) {
+  for (let ordinal = 1; ordinal <= 38; ordinal++) {
     trace.write(Buffer.from(timed("acl-retrieval", "slot", "ancestor", ordinal, ordinal)));
   }
+  const ordinaryOverflow = timed("acl-retrieval", "slot", "ancestor", 39, 39);
+  const wrongRole = timed("leaf-check-return", "slot", "outside", 39, 39);
+  const wrongDepth = timed("leaf-check-return", "leaf", "ancestor", 39, 39);
+  const leafReturn = timed("leaf-check-return", "leaf", "outside", 39, 39);
+  const repeated = timed("leaf-check-return", "leaf", "outside", 40, 40);
   const overflow = timed("acl-retrieval", "slot", "ancestor", 41, 41);
-  trace.write(Buffer.from(overflow));
+  trace.write(Buffer.from(ordinaryOverflow + wrongRole + wrongDepth + leafReturn + repeated));
   trace.write(Buffer.from(prefix + "ready-to-reply\n"));
+  trace.write(Buffer.from(timed("reply", "setup", "outside", 40, 41) + overflow));
   trace.end();
   assert.equal(trace.timingCount, 40);
   assert.equal(trace.timing.length, 8);
   assert.equal(trace.timing.at(0), "33:acl-retrieval/slot/ancestor@33");
-  assert.equal(trace.timing.at(-1), "40:acl-retrieval/slot/ancestor@40");
+  assert.deepEqual(trace.timing.slice(-2), ["39:leaf-check-return/leaf/outside@39", "40:reply/setup/outside@41"]);
   assert.deepEqual(trace.phases, ["ready-to-reply"]);
-  assert.equal(Buffer.concat(unmarked).toString(), overflow);
+  assert.equal(Buffer.concat(unmarked).toString(), ordinaryOverflow + wrongRole + wrongDepth + repeated + overflow);
+
+  const early = diagnosticStderr(chunk => unmarked.push(chunk));
+  const earlyDuplicate = timed("leaf-check-return", "leaf", "outside", 2, 16);
+  early.write(Buffer.from(timed("leaf-check-return", "leaf", "outside", 1, 15) + earlyDuplicate));
+  early.end();
+  assert.deepEqual(early.timing, ["1:leaf-check-return/leaf/outside@15"]);
+  assert.equal(unmarked.at(-1)?.toString(), earlyDuplicate);
 });
 
 test("repeated legacy markers reach the guard unchanged", () => {
