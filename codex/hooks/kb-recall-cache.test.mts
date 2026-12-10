@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import childProcess, { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import net from "node:net";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 
@@ -331,3 +333,160 @@ test("POSIX write gives up on an over-deep home and on a failed publication, lea
   await store.write(HINT, HINT.createdAt);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
+
+// The Windows guards run on every platform: process.platform reads "win32", and the ACL helper,
+// the slot pipe and selected stat results are mocked, so no PowerShell or named pipe runs.
+const KEY = createHash("sha256").update(JSON.stringify(SCOPE)).digest("hex");
+const SLOT = KEY.slice(0, 2) + ".json";
+const ENTRY = JSON.stringify({ key: KEY, ...HINT });
+const UNSAFE = "\x01";
+
+type Stat = "directory" | "temporary" | "fstat";
+type Fault = readonly [stat: Stat, call: number, change: (stat: fs.BigIntStats) => void];
+interface Helper { reply?: string; prepared?: string | null; faults?: readonly Fault[] }
+
+const size = (value: bigint) => (stat: fs.BigIntStats) => { stat.size = value; };
+const moved = (stat: fs.BigIntStats) => { stat.ino += 1n; };
+const vanished = () => { throw Object.assign(new Error("synthetic lstat failure"), { code: "ENOENT" }); };
+const budget = (values: readonly number[]) => {
+  let call = 0;
+  return () => values[Math.min(call++, values.length - 1)];
+};
+
+// Counts the n-th lstat of the cache directory or the prepared file and the n-th bigint fstat.
+// The helper creates the cache directory and the prepared file, then replies and closes.
+async function whileWindows<T>(t: TestContext, dir: string, helper: Helper, run: () => T) {
+  const calls = { spawnSync: [] as string[], frames: [] as string[], servers: 0, kills: 0 };
+  const counts: Record<Stat, number> = { directory: 0, temporary: 0, fstat: 0 };
+  const fault = (stat: Stat) => {
+    const call = ++counts[stat];
+    return helper.faults?.find(([kind, n]) => kind === stat && n === call)?.[2];
+  };
+  const temporary = path.join(dir, SLOT) + ".";
+  const { lstatSync, fstatSync } = fs;
+  t.mock.method(fs, "lstatSync", ((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+    const target = String(file).replace(UNSAFE, "");
+    const change = target === dir ? fault("directory") : target.startsWith(temporary) ? fault("temporary") : undefined;
+    const stat = Reflect.apply(lstatSync, fs, [target, options]);
+    change?.(stat as fs.BigIntStats);
+    return stat;
+  }) as typeof fs.lstatSync);
+  t.mock.method(fs, "fstatSync", ((fd: number, options?: fs.StatOptions) => {
+    const change = options?.bigint ? fault("fstat") : undefined;
+    const stat = Reflect.apply(fstatSync, fs, [fd, options]);
+    change?.(stat as fs.BigIntStats);
+    return stat;
+  }) as typeof fs.fstatSync);
+  t.mock.method(childProcess, "spawnSync", (_file: string, _args: string[], options: { input: string }) => {
+    calls.spawnSync.push(options.input);
+    return { status: 0, signal: null, stdout: "ok", stderr: "" };
+  });
+  t.mock.method(childProcess, "spawn", () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      kill() { calls.kills++; throw new Error("synthetic kill failure"); },
+      unref() {},
+    });
+    let frame = "";
+    child.stdin.setEncoding("utf8").on("data", (chunk: string) => { frame += chunk; });
+    child.stdin.once("end", () => setImmediate(() => {
+      calls.frames.push(frame);
+      const [, directory, slot, nonce] = frame.split("\n");
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      if (helper.prepared !== null) {
+        fs.writeFileSync(path.join(directory, slot + "." + nonce), helper.prepared ?? "", { flag: "wx", mode: 0o600 });
+      }
+      child.stdout.write(helper.reply ?? "ok");
+      setImmediate(() => child.emit("close", 0, null));
+    }));
+    return child;
+  });
+  t.mock.method(net, "createServer", () => {
+    calls.servers++;
+    return { maxConnections: 0, listening: false,
+      once() { return this; },
+      listen(_options: object, ready: () => void) { this.listening = true; queueMicrotask(ready); return this; },
+      close() { this.listening = false; } };
+  });
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  syncBuiltinESMExports();
+  try {
+    return { calls, result: await run() };
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+}
+
+const READS: readonly { name: string; budget?: readonly number[]; unsafe?: true; hit: boolean; checks: number }[] = [
+  { name: "a slot checked within the caller's budget is a hit", budget: [1000], hit: true, checks: 1 },
+  { name: "an expired budget stops before the ACL check", budget: [0], hit: false, checks: 0 },
+  { name: "a budget spent during the ACL check misses", budget: [1000, 0], hit: false, checks: 1 },
+  { name: "a control character in the cache path is never sent to the ACL check", unsafe: true, hit: false, checks: 0 },
+];
+
+for (const row of READS) {
+  test(`Windows read guard: ${row.name}`, async t => {
+    const { home, dir } = fixture(t);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, SLOT), ENTRY, { mode: 0o600 });
+    const store = rankingCache(row.unsafe ? home + UNSAFE : home, SCOPE, row.budget && budget(row.budget));
+    const { calls, result: [control, result] } = await whileWindows(t, dir, {},
+      () => [rankingCache(home, SCOPE).read(HINT.createdAt), store.read(HINT.createdAt)]);
+    assert.deepEqual(control, HINT, "the faked ACL check accepts the stored slot");
+    assert.deepEqual(result, row.hit ? HINT : undefined);
+    assert.deepEqual(calls.spawnSync, Array(1 + row.checks).fill(["read", dir, SLOT].join("\n")));
+    assert.deepEqual([calls.frames.length, calls.servers], [0, 0]);
+  });
+}
+
+interface WriteRow extends Helper {
+  name: string;
+  budget?: readonly number[];
+  directory?: true;
+  slot?: string;
+  published: boolean;
+  left: boolean;
+  servers: number;
+  kills?: number;
+}
+
+const WRITES: readonly WriteRow[] = [
+  { name: "a prepared file is published under the slot lock", published: true, left: false, servers: 1 },
+  { name: "an oversized reply is refused even when the kill fails", reply: "okay", kills: 1, published: false, left: true, servers: 0 },
+  { name: "a missing prepared file ends in the optional cache catch", prepared: null, published: false, left: false, servers: 0 },
+  { name: "a prepared file that is not empty is never used", prepared: "x", published: false, left: true, servers: 0 },
+  { name: "a cache directory replaced during the ACL check is never used", directory: true,
+    faults: [["directory", 2, moved]], published: false, left: true, servers: 0 },
+  { name: "an opened file that is not empty is removed", faults: [["fstat", 1, size(1n)]], published: false, left: false, servers: 0 },
+  { name: "a spent lock budget takes no lock", budget: [1000, 200], published: false, left: false, servers: 0 },
+  { name: "a corrupt slot is replaced", slot: "{}", published: true, left: false, servers: 1 },
+  { name: "a prepared path that grows before the write is removed",
+    faults: [["temporary", 2, size(1n)]], published: false, left: false, servers: 1 },
+  { name: "a short write is removed", faults: [["fstat", 3, size(0n)]], published: false, left: false, servers: 1 },
+  { name: "a prepared path that changes after the write is removed",
+    faults: [["temporary", 3, size(0n)]], published: false, left: false, servers: 1 },
+  { name: "a prepared path that cannot be verified again is left in place",
+    faults: [["temporary", 2, size(1n)], ["temporary", 3, vanished]], published: false, left: true, servers: 1 },
+];
+
+for (const row of WRITES) {
+  test(`Windows write guard: ${row.name}`, async t => {
+    const { home, dir } = fixture(t);
+    const slot = path.join(dir, SLOT);
+    if (row.directory || row.slot !== undefined) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (row.slot !== undefined) fs.writeFileSync(slot, row.slot, { mode: 0o600 });
+    const store = rankingCache(home, SCOPE, row.budget && budget(row.budget));
+    const { calls } = await whileWindows(t, dir, row, () => store.write(HINT, HINT.createdAt));
+    assert.equal(calls.frames.length, 1, "the faked ACL helper ran once");
+    const [verb, directory, file, nonce] = calls.frames[0].split("\n");
+    assert.deepEqual([verb, directory, file], ["write", dir, SLOT]);
+    assert.match(nonce, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    assert.deepEqual([calls.spawnSync.length, calls.servers, calls.kills], [0, row.servers, row.kills ?? 0]);
+    if (row.published) assert.equal(fs.readFileSync(slot, "utf8"), ENTRY);
+    else assert.equal(fs.existsSync(slot), false);
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name !== SLOT), row.left ? [SLOT + "." + nonce] : []);
+  });
+}
