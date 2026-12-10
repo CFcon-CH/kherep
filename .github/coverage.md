@@ -3,21 +3,19 @@
 CI keeps one raw V8 union and converts it once with c8 `--all`. Worker `src/`
 is covered by Istanbul in workerd and remains outside the Node population.
 Native test commands, timeouts, sanitizers, maintained source inclusion/exclusion
-configuration and required checks stay unchanged. Coverage is step-local; the
-Windows Codex suite remains functional-only.
+configuration and required checks stay unchanged. Coverage is step-local.
 
 ## Producers and identities
 
-The 14 required coverage producers are Ubuntu `unit`, `unit-macos`, nine
-`unit-windows-<suite>` members, `typescript`, `probe` and `worker`: thirteen V8
+The 15 required coverage producers are Ubuntu `unit`, `unit-macos`, ten
+`unit-windows-<suite>` members, `typescript`, `probe` and `worker`: fourteen V8
 producers plus one Worker producer. Windows coverage derives from `SHARDS` in
-`bootstrap/ci-shard.mts` plus `hooks` and `control-plane`. All ten functional
-Windows members, including `codex`, remain in the matrix. Codex emits no coverage
-manifest or artifact; its guard command, assertions and 60-minute timeout remain.
-Its functional failure still blocks both the required Windows aggregate and
-coverage-report through the complete unit-windows dependency. The 15 required
-checks remain a separate unchanged set; c8 --all still includes maintained
-Codex source. An unexpected Codex coverage artifact is rejected.
+`bootstrap/ci-shard.mts` plus `hooks`, `control-plane` and `codex`. The
+`unit-windows-codex` artifact comes from the existing Windows guard invocation
+with its assertions and 60-minute timeout. Its functional failure blocks both
+the required Windows aggregate and coverage-report through the complete
+`unit-windows` dependency. The 15 required checks remain a separate set; c8
+`--all` still includes maintained Codex source.
 
 Each raw artifact is named `coverage-<producer>-<runId>-<attempt>` and contains
 `manifest.json` plus `raw/` for V8 or `lcov.info` for Worker. Its exact manifest
@@ -131,12 +129,15 @@ After a failed producer is rerun, successful earlier producer artifacts from the
 same run/SHA can be reused. A new successful assembly emits
 `sonar-coverage-<runId>-<assemblyAttempt>` and passes that name and attempt through
 job outputs to the reusable scanner. Outputs are emitted only after validation
-and upload succeed. If only functional Codex failed, its successful rerun may
-reuse all fourteen earlier producer artifacts; no fake Codex report is created.
-Historical fifteen-producer runs retain their old source contract and are not
-reinterpreted as fourteen-producer successes.
-The automatic failed-only reruns of `.github/workflows/ci-rerun.yml` (#973)
-follow this contract unchanged.
+and upload succeed. A successful Codex-only rerun contributes its own
+`unit-windows-codex` artifact at the actual rerun attempt and may reuse the
+fourteen earlier successes from that same run and checkout. The automatic
+failed-only reruns of `.github/workflows/ci-rerun.yml` (#973) follow this contract.
+
+Historical fourteen-producer runs collected no Windows Codex coverage. For
+those source revisions, a successful functional Codex-only rerun could reuse
+all fourteen earlier artifacts. Every historical run retains the producer
+contract and timing evaluation of its own revision.
 
 A scanner-only rerun uses the preserved assembly outputs. Before the scan uses
 the Sonar secret, it checks the exact artifact name, final manifest identity,
@@ -166,17 +167,17 @@ that verdict is requested; never remove Codex markers to bypass its refusal.
 | Evidence | Acceptance requirement |
 | --- | --- |
 | Focused fixtures | Complete-set and negative manifests; numeric attempt selection; foreign URLs/maps and exact copy hashes; real typed/child hits, zero lines and untaken branches; scanner-only rerun |
-| Native CI | Full Ubuntu/macOS and all ten Windows functional jobs; nine Windows coverage artifacts, fourteen producers total, platform outcomes |
-| Hosted failed-only rerun | Same run/SHA, actual selected attempts (all fourteen earlier artifacts allowed after Codex-only rerun), final identity and successful scan |
-| Coverage measurements | Comparable before/after metrics for `service-platform-windows.mts` and `service-platform-mac.mts`, with source SHA and metric definition |
-| Runtime | Same three-main-run medians B; all 14 coverage-producing jobs A <= 1.6 * B; uninstrumented functional Codex cap unchanged; successful assembly A <= B + 120 seconds |
+| Native CI | Full Ubuntu/macOS and all ten Windows functional jobs; ten Windows coverage artifacts, fifteen producers total, platform outcomes |
+| Hosted failed-only rerun | Same run/SHA, actual selected attempts (including the new Codex artifact after a Codex-only rerun), final identity and successful scan |
+| Coverage measurements | Native Codex artifact at the exact checkout/run/attempt, nonempty V8 and positive function or range counts on reviewed maintained Windows paths, and verified final LCOV. Comparable before/after metrics for `service-platform-windows.mts` and `service-platform-mac.mts`, with source SHA and metric definition |
+| Runtime | Same three-main-run medians B; fourteen other coverage producers A <= 1.6 * B; Windows Codex A <= 2085 seconds; successful assembly A <= B + 120 seconds |
 
-All 14 coverage-producing jobs use the approved prospective cap 1.6 * B,
+The fourteen incumbent coverage-producing jobs keep the prospective cap 1.6 * B,
 without a B + 180 term: Ubuntu/macOS unit, nine Windows suites, TypeScript,
 Ubuntu probe and Worker. For example, Ubuntu 854 * 1.6 = 1366.4 seconds and
 macOS 1350 * 1.6 = 2160 seconds. The same three historical main runs give
 TypeScript B = 1222, Ubuntu probe B = 22 and Worker B = 122 seconds.
-Functional Codex has no coverage and keeps its 2085-second cap. Coverage-report
+Windows Codex keeps its 2085-second cap with native collection. Coverage-report
 assembles and verifies reports without collecting its own coverage; its
 164-second cap remains. Preserve immutable baselines and earlier overlays;
 label a new-policy evaluation of an existing run with its versioned overlay
