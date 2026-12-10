@@ -6,10 +6,12 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 
 const source = fs.readFileSync(new URL("./kb-recall-cache.mts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-const slot = source.slice(source.indexOf("  $file = [IO.Path]::Combine($leaf, $fields[2])"), source.indexOf("  [Console]::Out.Write('ok')"));
-const frame = source.slice(source.indexOf("  if ($fields.Length -ne 3"), source.indexOf("  $leaf = $fields[1]"));
 const enumerate = "    $slotEntries = [IO.Directory]::GetFileSystemEntries($leaf, $fields[2], [IO.SearchOption]::TopDirectoryOnly)";
 const checkFile = "  if (-not $create -or $slotPresent) { CheckPath $file $leaf }";
+const slotEnd = source.indexOf(checkFile) + checkFile.length;
+const slot = source.slice(source.indexOf("  $file = [IO.Path]::Combine($leaf, $fields[2])"), slotEnd);
+const frame = source.slice(source.indexOf("  $create = [string]::Equals($fields[0]"), source.indexOf("  $leaf = $fields[1]"));
+const NONCE = "6bf7c7aa-99f7-483c-8e28-18595dd5648b";
 
 test("Windows cache writes use a single exact leaf enumeration after the leaf guard", () => {
   assert.ok(source.indexOf("  CheckPath $leaf $leaf") < source.indexOf(enumerate));
@@ -17,6 +19,16 @@ test("Windows cache writes use a single exact leaf enumeration after the leaf gu
   assert.ok(slot.indexOf("  if ($create) {") < slot.indexOf(enumerate));
   assert.equal(slot.split(checkFile).length, 2);
   assert.doesNotMatch(slot, /Test-Path|File\]::Exists/);
+});
+
+test("Windows prepares an empty file with a protected owner ACL after checking the final slot", () => {
+  const afterSlot = source.slice(slotEnd, source.indexOf("  [Console]::Out.Write('ok')"));
+  assert.match(afterSlot, /\[Security\.AccessControl\.FileSecurity\]::new\(\)/);
+  assert.match(afterSlot, /\$security\.SetOwner\(\$identity\)/);
+  assert.match(afterSlot, /\$security\.SetAccessRuleProtection\(\$true, \$false\)/);
+  assert.match(afterSlot, /\[IO\.FileMode\]::CreateNew/);
+  assert.match(afterSlot, /CheckPath \$temporary \$leaf/);
+  assert.doesNotMatch(afterSlot, /\$stream\.Write\(/);
 });
 
 if (process.platform === "win32") {
@@ -42,13 +54,16 @@ if (process.platform === "win32") {
       "  if (($attributes -band 1024) -ne 0) { throw 'unsafe cache path' }",
       "  $script:disposition = 'checked'",
       "}",
-      "$fields = @([Console]::ReadLine(), [Console]::ReadLine(), [Console]::ReadLine())",
-      "try {", frame, "  $leaf = $fields[1]", block,
+      "try {",
+      "$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true), $false)",
+      "$fields = $reader.ReadToEnd().Split([char]10)",
+      frame, "  $leaf = $fields[1]", block,
       "  [Console]::Out.Write($script:disposition)",
       "} catch { [Console]::Out.Write('refused') }",
     ].join("\n");
     const result = spawnSync(command, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
-      input: [mode, leaf, name].join("\n") + "\n", encoding: "utf8", timeout: 20_000, windowsHide: true,
+      input: (mode === "write" ? [mode, leaf, name, NONCE] : [mode, leaf, name]).join("\n"),
+      encoding: "utf8", timeout: 20_000, windowsHide: true,
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0);

@@ -19,7 +19,7 @@ interface Entry extends RankingHint { key: string }
 
 // The same simple ACE and ancestor rules as the broker's private file checks.
 // The cache directory is dedicated to these bounded receipts. The command
-// examines ACLs only; it never receives a prompt, binding, or page ID.
+// checks ACLs and can prepare an empty file. It never receives a prompt, binding, or page ID.
 const WINDOWS_CACHE_ACL = String.raw`
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -62,11 +62,12 @@ function CheckPath($target, $leaf) {
   }
   throw 'unsafe cache depth'
 }
+$createdAt = $null
 try {
-  # Keep one sentinel byte beyond a 3800-code-unit UTF-8 path and the frame overhead.
+  # One sentinel byte beyond a 3800-code-unit UTF-8 path and the write frame overhead.
   # ConvertFrom-Json can outlast the whole ACL deadline on Windows PowerShell.
   $inputStream = [Console]::OpenStandardInput()
-  $bytes = [byte[]]::new(11415)
+  $bytes = [byte[]]::new(11452)
   $length = 0
   while ($length -lt $bytes.Length) {
     $count = $inputStream.Read($bytes, $length, $bytes.Length - $length)
@@ -75,10 +76,14 @@ try {
   }
   if ($length -eq $bytes.Length) { throw 'unsafe cache input' }
   $fields = [Text.UTF8Encoding]::new($false, $true).GetString($bytes, 0, $length).Split([char]10)
-  if ($fields.Length -ne 3 -or $fields[1] -match '[\x00-\x1f]' -or
-    $fields[2] -cnotmatch '\A[a-f0-9]{2}\.json\z') { throw 'unsafe cache input' }
   $create = [string]::Equals($fields[0], 'write', [StringComparison]::Ordinal)
-  if (-not $create -and -not [string]::Equals($fields[0], 'read', [StringComparison]::Ordinal)) { throw 'unsafe cache input' }
+  if ($create) {
+    if ($fields.Length -ne 4 -or
+      $fields[3] -cnotmatch '\A[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\z') { throw 'unsafe cache input' }
+  } elseif ($fields.Length -ne 3 -or -not [string]::Equals($fields[0], 'read', [StringComparison]::Ordinal)) {
+    throw 'unsafe cache input'
+  }
+  if ($fields[1] -match '[\x00-\x1f]' -or $fields[2] -cnotmatch '\A[a-f0-9]{2}\.json\z') { throw 'unsafe cache input' }
   $leaf = $fields[1]
   if ($leaf -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($leaf) -ne $leaf -or
     $leaf.Substring(2).Contains(':') -or $leaf.Length -gt 3800 -or
@@ -107,8 +112,32 @@ try {
     $slotPresent = $slotEntries.Length -eq 1
   }
   if (-not $create -or $slotPresent) { CheckPath $file $leaf }
+  if ($create) {
+    $temporary = [IO.Path]::Combine($leaf, $fields[2] + '.' + $fields[3])
+    $security = [Security.AccessControl.FileSecurity]::new()
+    $security.SetOwner($identity)
+    $security.SetAccessRuleProtection($true, $false)
+    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity, [Security.AccessControl.FileSystemRights]::FullControl, [Security.AccessControl.AccessControlType]::Allow))
+    $stream = [IO.FileStream]::new($temporary, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $security)
+    try {
+      $createdAt = [IO.File]::GetCreationTimeUtc($temporary)
+    } finally { $stream.Dispose() }
+    CheckPath $temporary $leaf
+  }
   [Console]::Out.Write('ok')
-} catch { exit 1 }
+} catch {
+  # CreateNew must have succeeded, and the entry still has to match the empty file it made.
+  if ($null -ne $createdAt) {
+    try {
+      CheckPath $temporary $leaf
+      $item = [IO.FileInfo]::new($temporary)
+      $notRegular = [IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint
+      if (($item.Attributes -band $notRegular) -eq 0 -and $item.Length -eq 0 -and
+        $item.CreationTimeUtc -eq $createdAt) { [IO.File]::Delete($temporary) }
+    } catch {}
+  }
+  exit 1
+}
 `;
 
 const WINDOWS_SYSTEM = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0";
@@ -117,15 +146,15 @@ const WINDOWS_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WI
 const WINDOWS_OPTIONS = { windowsHide: true, env: { SystemRoot: "C:\\Windows", WINDIR: "C:\\Windows",
   PSModulePath: path.join(WINDOWS_SYSTEM, "Modules") } };
 
-function windowsCacheInput(mode: "read" | "write", directory: string, file: string): string | undefined {
+function windowsCacheInput(directory: string, file: string, nonce?: string): string | undefined {
   if (directory.length > 3800 || !directory.isWellFormed() || /[\x00-\x1f]/u.test(directory)) return undefined;
-  return [mode, directory, file].join("\n");
+  return (nonce === undefined ? ["read", directory, file] : ["write", directory, file, nonce]).join("\n");
 }
 
 function checkWindows(directory: string, file: string, remainingMs?: () => number): void {
   const timeout = Math.min(WINDOWS_ACL_TIMEOUT_MS, remainingMs?.() ?? WINDOWS_ACL_TIMEOUT_MS);
   if (timeout <= 0) throw new Error("cache deadline expired");
-  const input = windowsCacheInput("read", directory, file);
+  const input = windowsCacheInput(directory, file);
   if (input === undefined) throw new Error("unsafe cache path");
   const result = spawnSync(WINDOWS_COMMAND, WINDOWS_ARGS, { ...WINDOWS_OPTIONS,
     input, encoding: "utf8", timeout, maxBuffer: 4096 });
@@ -133,11 +162,12 @@ function checkWindows(directory: string, file: string, remainingMs?: () => numbe
   if (remainingMs?.() === 0) throw new Error("cache deadline expired");
 }
 
-// Once a recall result is ready, a slow ACL process must not hold the hook open.
+// The ACL helper has its own 4 s cap. Slot locking can take up to 250 ms more.
+// When a caller supplies its remaining budget, both preserve a 250 ms save margin.
 const SAVE_MARGIN_MS = 250;
-function checkWindowsWrite(directory: string, file: string, remainingMs?: () => number): Promise<boolean> {
+function prepareWindowsWrite(directory: string, file: string, nonce: string, remainingMs?: () => number): Promise<boolean> {
   const timeout = Math.min(WINDOWS_ACL_TIMEOUT_MS, (remainingMs?.() ?? Infinity) - SAVE_MARGIN_MS);
-  const input = windowsCacheInput("write", directory, file);
+  const input = windowsCacheInput(directory, file, nonce);
   if (timeout <= 0 || input === undefined) return Promise.resolve(false);
   const deadline = performance.now() + timeout;
   return new Promise(resolve => {
@@ -233,6 +263,86 @@ function valid(entry: Entry, key: string, now: number): boolean {
     && new Set(entry.ids).size === entry.ids.length && entry.ids.every(id => typeof id === "string" && PAGE.test(id));
 }
 
+function isIdentifiableFile(stat: fs.BigIntStats): boolean {
+  return stat.isFile() && stat.nlink === 1n && stat.ino !== 0n;
+}
+
+function samePreparedFile(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
+  return isIdentifiableFile(b) && a.ino === b.ino && a.dev === b.dev && a.birthtimeNs === b.birthtimeNs;
+}
+
+function sameSlot(before: fs.Stats | undefined, after: fs.Stats | undefined): boolean {
+  return before ? after !== undefined && sameFile(before, after) : after === undefined;
+}
+
+async function writeWindows(directory: string, name: string, entry: Entry, remainingMs?: () => number): Promise<void> {
+  const payload = Buffer.from(JSON.stringify(entry), "utf8");
+  const payloadSize = BigInt(payload.length);
+  const file = path.join(directory, name);
+  const nonce = randomUUID();
+  const temporary = file + "." + nonce;
+  const before = fs.lstatSync(file, { throwIfNoEntry: false });
+  const directoryBefore = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+
+  // After a lost acknowledgement, a UUID alone cannot identify a file we can remove.
+  if (!await prepareWindowsWrite(directory, name, nonce, remainingMs)) return;
+  const preparedDirectory = fs.lstatSync(directory, { bigint: true });
+  if (!preparedDirectory.isDirectory() || preparedDirectory.ino === 0n ||
+    (directoryBefore && !sameDirectory(directoryBefore, preparedDirectory))) return;
+  const prepared = fs.lstatSync(temporary, { bigint: true });
+  if (!isIdentifiableFile(prepared) || prepared.size !== 0n) return;
+
+  let lock: Server | undefined;
+  let published = false;
+  const directoryUnchanged = () => sameDirectory(preparedDirectory, fs.lstatSync(directory, { bigint: true }));
+  try {
+    const fd = fs.openSync(temporary, fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      if (!samePreparedFile(prepared, opened) || opened.size !== 0n) return;
+
+      const lockBudget = Math.min(SAVE_MARGIN_MS, (remainingMs?.() ?? Infinity) - SAVE_MARGIN_MS);
+      lock = await lockWindowsSlot(preparedDirectory, name, lockBudget);
+      if (!lock?.listening || (remainingMs?.() ?? Infinity) <= SAVE_MARGIN_MS || !directoryUnchanged()) return;
+      // Another completion may have started or published while the helper ran.
+      const after = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!sameSlot(before, after)) return;
+      if (after) {
+        try {
+          const current = readEntry(file, after);
+          if (current.createdAt > entry.createdAt && valid(current, entry.key, current.createdAt)) return;
+        } catch { /* The authenticated writer can replace a corrupt cache record. */ }
+      }
+
+      const ready = fs.fstatSync(fd, { bigint: true });
+      const current = fs.lstatSync(temporary, { bigint: true });
+      if (!directoryUnchanged() || !samePreparedFile(prepared, ready) || ready.size !== 0n ||
+        !samePreparedFile(prepared, current) || current.size !== 0n) return;
+      fs.writeFileSync(fd, payload);
+      fs.fsyncSync(fd);
+      const written = fs.fstatSync(fd, { bigint: true });
+      if (!samePreparedFile(prepared, written) || written.size !== payloadSize) return;
+    } finally {
+      fs.closeSync(fd);
+    }
+    const current = fs.lstatSync(temporary, { bigint: true });
+    if (!lock?.listening || (remainingMs?.() ?? Infinity) <= SAVE_MARGIN_MS || !directoryUnchanged() ||
+      !samePreparedFile(prepared, current) || current.size !== payloadSize ||
+      !sameSlot(before, fs.lstatSync(file, { throwIfNoEntry: false }))) return;
+    fs.renameSync(temporary, file);
+    published = true;
+  } finally {
+    if (!published) {
+      try {
+        if (directoryUnchanged() && samePreparedFile(prepared, fs.lstatSync(temporary, { bigint: true }))) {
+          fs.unlinkSync(temporary);
+        }
+      } catch { /* An unverified path is never removed. */ }
+    }
+    lock?.close();
+  }
+}
+
 export function rankingCache(home: string, scope: readonly string[], remainingMs?: () => number) {
   const key = createHash("sha256").update(JSON.stringify(scope)).digest("hex");
   const directory = path.join(home, ".cache", "kherep-recall-rankings");
@@ -258,36 +368,18 @@ export function rankingCache(home: string, scope: readonly string[], remainingMs
       if (process.platform === "win32" && Object.hasOwn(process.env, "NODE_PENDING_PIPE_INSTANCES")) return;
       const entry: Entry = { key, ...hint };
       if (!valid(entry, key, now)) return;
+      if (process.platform === "win32") {
+        try { await writeWindows(directory, name, entry, remainingMs); } catch { /* The cache is optional. */ }
+        return;
+      }
       const temporary = file + "." + randomUUID();
       let created = false;
-      let lock: Server | undefined;
       try {
-        if (process.platform === "win32") {
-          const before = fs.lstatSync(file, { throwIfNoEntry: false });
-          const directoryBefore = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false });
-          if (!await checkWindowsWrite(directory, name, remainingMs)) return;
-          const directoryAfter = fs.lstatSync(directory, { bigint: true });
-          if (!directoryAfter.isDirectory() || (directoryBefore && !sameDirectory(directoryBefore, directoryAfter))) return;
-          const lockBudget = Math.min(SAVE_MARGIN_MS, (remainingMs?.() ?? Infinity) - SAVE_MARGIN_MS);
-          lock = await lockWindowsSlot(directoryAfter, name, lockBudget);
-          if (!lock?.listening || (remainingMs?.() ?? Infinity) <= SAVE_MARGIN_MS
-            || !sameDirectory(directoryAfter, fs.lstatSync(directory, { bigint: true }))) return;
-          // Another completion may have started or published while the ACL was checked.
-          const after = fs.lstatSync(file, { throwIfNoEntry: false });
-          if (before ? !after || !sameFile(before, after) : after) return;
-          if (after) {
-            try {
-              const current = readEntry(file, after);
-              if (current.createdAt > entry.createdAt && valid(current, key, current.createdAt)) return;
-            } catch { /* The authenticated writer can replace a corrupt cache record. */ }
-          }
-        } else {
-          checkPosix(home, false);
-          fs.mkdirSync(path.dirname(directory), { mode: 0o700, recursive: true });
-          checkPosix(path.dirname(directory), false);
-          fs.mkdirSync(directory, { mode: 0o700, recursive: true });
-          checkPosix(directory, true);
-        }
+        checkPosix(home, false);
+        fs.mkdirSync(path.dirname(directory), { mode: 0o700, recursive: true });
+        checkPosix(path.dirname(directory), false);
+        fs.mkdirSync(directory, { mode: 0o700, recursive: true });
+        checkPosix(directory, true);
         const fd = fs.openSync(temporary, "wx", 0o600);
         created = true;
         try {
@@ -301,8 +393,6 @@ export function rankingCache(home: string, scope: readonly string[], remainingMs
         if (created) {
           try { fs.unlinkSync(temporary); } catch { /* A later read still requires a valid finalized slot. */ }
         }
-      } finally {
-        lock?.close();
       }
     },
   };
