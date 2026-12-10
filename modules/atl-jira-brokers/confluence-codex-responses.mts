@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { checkCodexHttp, CodexTransportError, codexFetch, record, safeCodexCode, verifyCodexCatalog, withCodexDeadline } from "./confluence-codex-http.mts";
 import { acceptCodexMetadata, hasDuplicateKeys, observeLifecycleId, requireBoundResponseId, type CodexStreamIdentity } from "./confluence-codex-metadata.mts";
 
@@ -224,7 +225,11 @@ async function readCompletion(response: Response, signal: AbortSignal, model: Co
   }
 }
 
-export async function inferCodexResponses(body: string, transport: CodexResponsesTransport): Promise<CodexResponsesResult> {
+export function inferCodexResponses(body: string, transport: CodexResponsesTransport): Promise<CodexResponsesResult>;
+export function inferCodexResponses<T>(body: string, transport: CodexResponsesTransport,
+  reuse: (grantBinding: string) => Promise<T | undefined>): Promise<CodexResponsesResult | T>;
+export async function inferCodexResponses<T>(body: string, transport: CodexResponsesTransport,
+  reuse?: (grantBinding: string) => Promise<T | undefined>): Promise<CodexResponsesResult | T> {
   if (Buffer.byteLength(body) > MAX_BODY) throw new CodexTransportError("Codex inference: request size limit");
   let payload: Record<string, unknown>;
   try { payload = record(JSON.parse(body)); } catch { throw new CodexTransportError("Codex inference: invalid request"); }
@@ -241,6 +246,9 @@ export async function inferCodexResponses(body: string, transport: CodexResponse
     const headers = { authorization: `Bearer ${token}` };
     await verifyCodexCatalog(fetcher, `${CODEX_RESPONSES_RESOURCE}/models`, model, headers, signal);
     signal.throwIfAborted();
+    const cached = await reuse?.(createHash("sha256").update(token).digest("hex"));
+    signal.throwIfAborted();
+    if (cached !== undefined) return cached;
     const response = await codexFetch(fetcher, `${CODEX_RESPONSES_RESOURCE}/responses`, {
       method: "POST", headers: { ...headers, accept: "text/event-stream", "content-type": "application/json" }, body, signal,
     }, "Codex inference");

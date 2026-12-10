@@ -57,7 +57,7 @@ process.exitCode = body * 10 + usage;`;
 const RECALL = `import { runCli } from ${JSON.stringify(URL_OF_BROKER)};
 const out = [], err = [];
 let requests = 0, searches = 0;
-const code = await runCli(["search", "--space", "SYN", "--query", "-", "--format", "recall"], {
+const code = await runCli(["search", "--space", "SYN", "--query", "-", "--format", process.argv[1] ?? "recall"], {
   env: {}, log: (line) => out.push(line), logError: (line) => err.push(line),
   fetch: async () => { requests++; throw new Error("no request is expected"); },
   semantic: async () => { searches++; throw new Error("no search is expected"); },
@@ -69,6 +69,14 @@ test("a recall query over its byte limit on stdin is refused as unavailable", ()
   assert.equal(run.status, 0, run.stderr);
   const result = JSON.parse(run.stdout) as { code: number; out: string[]; requests: number; searches: number };
   assert.deepEqual([result.code, result.out, result.requests, result.searches], [2, ['{"status":"unavailable"}'], 0, 0]);
+});
+
+test("a cache recall request over 4096 bytes is refused on real stdin before any broker work", () => {
+  const run = child(RECALL, ["recall-cache-v1"], "q".repeat(4097));
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), {
+    code: 2, out: ['{"status":"unavailable"}'], err: [], requests: 0, searches: 0,
+  });
 });
 
 test("a recall query within its limit is read from stdin and the run stops before any request without bindings", () => {

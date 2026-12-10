@@ -8,7 +8,7 @@ import {
 } from "./research-common.mts";
 import { readLatestTurn, researchFacts, type Exists } from "./research-transcript.mts";
 import { deliveredRecall } from "./kb-recall-evidence.mts";
-import { installedRecallEnvironment, recallInputIsPrivate, recallQuery } from "./kb-recall.mts";
+import { installedRecallEnvironment, peerNoticeOnly, recallInputIsPrivate, recallQuery } from "./kb-recall.mts";
 
 interface StopInput {
   session_id?: unknown;
@@ -72,12 +72,15 @@ export function decision(
   const final = typeof input.last_assistant_message === "string"
     ? input.last_assistant_message : turn.finalAssistantText;
   const automatic = env.KHEREP_RECALL !== "off";
-  const optedOut = RESEARCH_OPT_OUT.test(final);
+  // The Stop hook has no turn-bound privacy verdict for work delivered through the CLI inbox.
+  const peerWake = peerNoticeOnly(turn.originalPrompt);
+  const optedOut = RESEARCH_OPT_OUT.test(final) && !peerWake;
   if (optedOut && !automatic) return null;
   const delivered = automatic ? deliveredRecall(input, turn.recallDigests, env) : null;
   const privateInput = delivered === "privacy"
     || Boolean(turn.originalPrompt) && recallInputIsPrivate({ cwd: input.cwd, prompt: turn.originalPrompt }, env);
-  const needsBrain = !privateInput && !(optedOut && !recallQuery(turn.originalPrompt));
+  const canOptOut = optedOut && !recallQuery(turn.originalPrompt);
+  const needsBrain = !peerWake && !privateInput && !canOptOut;
   const missingBrain = needsBrain && !facts.brain && delivered !== "hit" && delivered !== "empty";
   const missingGraph = facts.codeWork && !facts.codeGraph;
   if (!missingBrain && !missingGraph) return null;

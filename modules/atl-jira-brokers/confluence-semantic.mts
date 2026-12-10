@@ -62,6 +62,7 @@ export interface SemanticPool {
 // What a caller passes: the space key twg narrows to, and the pool the model
 // backend ranks. A caller that holds the inventory passes both.
 export interface SemanticOptions {
+  recallCache?: import("./confluence-semantic-pool.mts").RecallRankingCache;
   spaceKey?: string;
   pool?: SemanticPool;
 }

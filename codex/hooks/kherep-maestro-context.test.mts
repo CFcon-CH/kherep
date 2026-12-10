@@ -93,8 +93,26 @@ test("malformed hook input exits successfully without output", () => {
 
 const payload = { hook_event_name: "UserPromptSubmit", cwd: "/synthetic/work/project" };
 const workspaceEnv = { KHEREP_WORKSPACE: "/synthetic/work" };
-const unavailable = "Observation turn identity unavailable. Maestro: continue the user task and its tools; pass this unavailable-identity condition to codex-obs. The observation WORKER must return OBS-ATTEMPT: failed missing-turn-identity detail=none publication=not-attempted created=none with no WORKER tool calls.";
+const unavailable = "Observation turn identity unavailable. Maestro: continue the user task and its tools. If dispatching, pass this unavailable-identity condition to codex-obs. The observation WORKER must return OBS-ATTEMPT: failed missing-turn-identity detail=none publication=not-attempted created=none with no WORKER tool calls.";
 const header = (sessionId: string, turnId: string) => JSON.stringify({ sessionId, turnId });
+
+test("prompt submission leaves the status-only observer decision to the Maestro at turn end", () => {
+  const ids = { session_id: "main-session", turn_id: "main-turn" };
+  const ordinary = run({ ...payload, ...ids, prompt: "Run the synthetic check" }, workspaceEnv);
+  const lookalike = run({ ...payload, ...ids, prompt: "[ci] STATUS_ONLY_CANARY", status_only: true,
+    tool_count: 0, transport_marker: "STATUS_ONLY_CANARY" }, workspaceEnv);
+  assert.strictEqual(ordinary.status, 0);
+  assert.strictEqual(lookalike.status, 0);
+  assert.strictEqual(lookalike.stdout, ordinary.stdout);
+  assert.doesNotMatch(ordinary.stdout, /STATUS_ONLY_CANARY/);
+  assert.match(ordinary.stdout, /Decide at turn end from the work that actually happened/);
+  assert.match(ordinary.stdout, /Omit codex-obs only when the turn merely repeated previously verified status and produced no new admissible measurement or observation/);
+  assert.match(ordinary.stdout, /A fresh test counts even if its outcome is unchanged/);
+  assert.match(ordinary.stdout, /Changed source or documentation and genuinely new worker findings keep the normal dispatch/);
+  assert.match(ordinary.stdout, /Dispatch on uncertainty/);
+  assert.match(ordinary.stdout, /On a skipped turn, give the normal response without an OBS-RESULT or OBS-ATTEMPT/);
+  assert.match(ordinary.stdout, /Otherwise, before final, dispatch codex-obs once/);
+});
 
 test("native stdin supplies exact bounded main-turn identity for the observer brief", () => {
   for (const [sessionId, turnId] of [["main-session_1.2", "native-turn_3.4"], ["s".repeat(80), "t".repeat(80)]]) {

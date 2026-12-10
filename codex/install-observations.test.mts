@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { install } from './install.mts';
 import { installObservationPublisher, checkObservationPublisher } from './install-observations.mts';
 import { fixtureModelOptions, legacyModelHome } from './lib/model-policy.fixture.mts';
+import { fakeGit } from './model-selection-install.fixture.mts';
 import { renderAgent } from './lib/component-render.mts';
 import { renderObservationHook, renderObservationPublisher, observationFiles } from './lib/observation-projection.mts';
 import { OBSERVATION_SOURCES, observationSnapshot, observationHash } from './lib/observation-source.mts';
@@ -18,6 +19,7 @@ const identityPredecessor = JSON.parse(fs.readFileSync(path.join(REPO, 'codex/pa
 const pilotPredecessor = JSON.parse(fs.readFileSync(path.join(REPO, 'codex/parity/observation-turn-identity-pilot-predecessor.json'), 'utf8')) as Record<string, string>;
 const scopedPredecessor = JSON.parse(fs.readFileSync(path.join(REPO, 'codex/parity/observation-scoped-revision-predecessor.json'), 'utf8')) as Record<string, string>;
 const workspacePredecessor = JSON.parse(fs.readFileSync(path.join(REPO, 'codex/parity/observation-context-workspace-predecessor.json'), 'utf8')) as Record<string, string>;
+const statusPredecessor = JSON.parse(fs.readFileSync(path.join(REPO, 'codex/parity/observation-status-predecessor.json'), 'utf8')) as { contextHook: string; agentsLine: string; routingSection: string };
 const c1Predecessor = { 'codex/agents/codex-obs.md': fs.readFileSync(path.join(REPO, 'codex/agents/codex-obs.md'), 'utf8'), ...workspacePredecessor };
 const identityVersions = [['60cde716 main', identityPredecessor], ['9241eba pilot', pilotPredecessor], ['c1af727 current', c1Predecessor]] as const;
 function fixture(t: {
@@ -29,7 +31,8 @@ function fixture(t: {
     fs.mkdirSync(home);
     const registry = path.join(root, 'synthetic-registry.json');
     fs.writeFileSync(registry, '{"mcpServers":{}}', { mode: 0o600 });
-    const installOptions = { ...fixtureModelOptions(), codexHome: home, workspace, claudeRegistryFile: registry, claudeConfigDir: path.join(root, 'empty-claude'),
+    const installOptions = { ...fixtureModelOptions(), modelSelectionGit: fakeGit({ assertClean() {} }),
+        codexHome: home, workspace, claudeRegistryFile: registry, claudeConfigDir: path.join(root, 'empty-claude'),
         nodePath: process.execPath, skipPluginRegistration: true, resolveRegistryRuntime: () => ({}), log: () => { }, controlPlaneOutbox: path.join(root, 'outbox'), messagingClient: messaging };
     install(installOptions);
     legacyModelHome(home);
@@ -155,6 +158,124 @@ test('unknown immediate context drift refuses before any installation write', t 
     assert.throws(() => installObservationPublisher({ codexHome: f.home, workspace: f.workspace }), /hook-drift/);
     assert.deepEqual(snapshot(f.root), before);
 });
+const statusPredecessorFiles = [
+    ['hooks/kherep-maestro-context.mts', statusPredecessor.contextHook, (text: string) => text],
+    ['AGENTS.md', statusPredecessor.agentsLine, (text: string) => text.split('\n').find(row => row.startsWith('- After a completed turn,'))!],
+    ['orchestra/ROUTING.md', statusPredecessor.routingSection, (text: string) => text.slice(text.indexOf('## Session observations'), text.indexOf('## Linking'))],
+] as const;
+const statusOnlyPolicy = /only when the turn merely repeated\s+previously verified status and produced no new admissible measurement or observation/;
+function installStatusPredecessor(f: ReturnType<typeof fixture>) {
+    const options = { codexHome: f.home, workspace: f.workspace };
+    installObservationPublisher(options);
+    for (const [name, old, currentFragment] of statusPredecessorFiles) {
+        const file = path.join(f.home, name), current = fs.readFileSync(file, 'utf8');
+        fs.writeFileSync(file, current.replace(currentFragment(current), old));
+    }
+    const restoreRoot = path.join(f.home, 'orchestra', 'observation-source');
+    const relative = 'codex/hooks/kherep-maestro-context.mts';
+    fs.writeFileSync(path.join(restoreRoot, relative), statusPredecessor.contextHook);
+    const manifestFile = path.join(restoreRoot, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    manifest[relative] = observationHash(statusPredecessor.contextHook);
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+    return options;
+}
+test('status-only observer guidance upgrades the exact approved predecessor and leaves native trust and wiring alone', t => {
+    const f = fixture(t), options = installStatusPredecessor(f);
+    const agentsFile = path.join(f.home, 'AGENTS.md'), routingFile = path.join(f.home, 'orchestra', 'ROUTING.md');
+    fs.appendFileSync(agentsFile, '\n<!-- local operator note -->\n');
+    fs.appendFileSync(routingFile, '\n<!-- local routing note -->\n');
+    const before = snapshot(f.root);
+    assert.equal(checkObservationPublisher(options).predecessorRecognized, true);
+    assert.equal(installObservationPublisher(options).receipt.installedHashesMatch, true);
+    const upgraded = snapshot(f.root);
+    for (const name of ['config.toml', 'hooks.state.json', 'agents/codex-obs.toml',
+        'orchestra/control-plane-source.json', 'hooks/parity/capabilities.json']) {
+        const key = path.join('home', name);
+        assert.ok(before[key], name);
+        assert.equal(upgraded[key], before[key], name);
+    }
+    for (const [file, source, note] of [[agentsFile, 'codex/AGENTS.maestro.md', 'local operator note'],
+        [routingFile, 'codex/ROUTING.md', 'local routing note']]) {
+        const installed = fs.readFileSync(file, 'utf8');
+        assert.match(installed, /turn end/);
+        assert.match(installed, statusOnlyPolicy);
+        assert.match(fs.readFileSync(path.join(REPO, source), 'utf8'), statusOnlyPolicy);
+        assert.ok(installed.endsWith('<!-- ' + note + ' -->\n'));
+    }
+    const relative = 'codex/hooks/kherep-maestro-context.mts';
+    const hookFile = path.join(f.home, 'hooks/kherep-maestro-context.mts');
+    const source = fs.readFileSync(path.join(REPO, relative), 'utf8');
+    assert.equal(fs.readFileSync(hookFile, 'utf8'), source);
+    assert.equal(observationSnapshot(f.home, relative)?.toString(), source);
+    assert.equal(observationSource(f.home, relative)?.toString(), source);
+    const hook = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', hookFile,
+        '--workspace-b64', Buffer.from(f.workspace).toString('base64url')], {
+        encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: f.workspace,
+            session_id: 'main-session', turn_id: 'native-turn', prompt: 'SYNTHETIC_PROMPT_CANARY' }),
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.match(hook.stdout, statusOnlyPolicy);
+    assert.match(hook.stdout, /"sessionId":"main-session","turnId":"native-turn"/);
+    assert.doesNotMatch(hook.stdout, /SYNTHETIC_PROMPT_CANARY/);
+    const after = snapshot(f.root);
+    installObservationPublisher(options);
+    assert.deepEqual(snapshot(f.root), after);
+});
+const statusBoundaryCases = [
+    ['outside the managed AGENTS block', 'AGENTS.md', statusPredecessorFiles[1],
+        '- After a completed turn, keep the synthetic operator note.\n\n', '\n' + statusPredecessor.agentsLine + '\n'],
+    ['before the exact observation section', 'orchestra/ROUTING.md', statusPredecessorFiles[2],
+        '## Linking operator notes\n\nKeep this synthetic routing note.\n\n', ''],
+    ['inside a fenced AGENTS example', 'AGENTS.md', statusPredecessorFiles[1],
+        '````markdown\r\n```\r\n<!-- kherep:start -->\r\n<!-- kherep:end -->\r\n````\r\n\r\n', ''],
+    ['inside a fenced routing example', 'orchestra/ROUTING.md', statusPredecessorFiles[2],
+        '  ~~~~markdown\n~~~\n## Session observations\n## Linking\n  ~~~~\n\n', ''],
+] as const;
+for (const [location, name, [, old, fragment], prefix, suffix] of statusBoundaryCases) {
+    test('status-only upgrade preserves operator content ' + location, t => {
+        const f = fixture(t), options = installStatusPredecessor(f);
+        const file = path.join(f.home, name), clean = fs.readFileSync(file, 'utf8');
+        const sourceName = name === 'AGENTS.md' ? 'codex/AGENTS.maestro.md' : 'codex/ROUTING.md';
+        const next = fragment(fs.readFileSync(path.join(REPO, sourceName), 'utf8'));
+        assert.ok(clean.includes(old));
+        fs.writeFileSync(file, prefix + clean + suffix);
+
+        assert.equal(checkObservationPublisher(options).predecessorRecognized, true);
+        assert.equal(installObservationPublisher(options).receipt.installedHashesMatch, true);
+        const expected = prefix + clean.replace(old, () => next) + suffix;
+        assert.equal(fs.readFileSync(file, 'utf8'), expected);
+        installObservationPublisher(options);
+        assert.equal(fs.readFileSync(file, 'utf8'), expected);
+    });
+}
+
+for (const [name, old] of statusPredecessorFiles) test('status-only upgrade rejects drift in ' + name, t => {
+    const f = fixture(t), options = installStatusPredecessor(f);
+    const file = path.join(f.home, name);
+    const clean = fs.readFileSync(file, 'utf8');
+    const point = name === 'orchestra/ROUTING.md' ? old.indexOf('After a completed turn') : old.length;
+    assert.ok(point > 0);
+    const drift = old.slice(0, point) + ' SYNTHETIC_OPERATOR_DRIFT ' + old.slice(point);
+    const variants = [clean.replace(old, () => drift)];
+    if (name === 'AGENTS.md') {
+        const current = fs.readFileSync(path.join(REPO, 'codex/AGENTS.maestro.md'), 'utf8');
+        const currentLine = statusPredecessorFiles[1][2](current);
+        variants.push(clean.replace(old, () => currentLine + '\n' + old));
+        variants.push('<!-- kherep:start -->\n' + clean);
+        variants.push('<!-- kherep:end -->\n' + clean.replace(/^<!-- kherep:end -->$/m, ''));
+    } else if (name === 'orchestra/ROUTING.md') {
+        variants.push(clean.replace(old, () => old + old));
+        variants.push(clean.replace(/^## Linking$/m, '## Linking moved'));
+    }
+    for (const variant of variants) {
+        fs.writeFileSync(file, variant);
+        const before = snapshot(f.root);
+        assert.throws(() => installObservationPublisher(options), /observation-(?:predecessor-unrecognized|hook-drift)/);
+        assert.deepEqual(snapshot(f.root), before);
+    }
+});
+
 test('scoped upgrade preserves opaque config, trust, pin and shared pointer and measures installed closure', t => {
     const f = fixture(t);
     const before = snapshot(f.root);

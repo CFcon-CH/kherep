@@ -9,7 +9,7 @@
 // Also todo, fail and cancelled must be zero, every summary counter must agree
 // with the records (C4, C8), and a skipped suite, which hides its tests, is refused.
 //
-//   node codex/scripts/codex-run-guard.mts run --platform <p> [--tap <file>] [--repo <dir>] [--expected <json>]
+//   node codex/scripts/codex-run-guard.mts run --platform <p> [--tap <allowed>/codex-run.tap] [--repo <dir>] [--expected <json>]
 //   node codex/scripts/codex-run-guard.mts check <tap-file> --platform <p> [--repo <dir>] [--expected <json>]
 //   node codex/scripts/codex-run-guard.mts print <tap-file>
 //
@@ -19,7 +19,6 @@
 // them, and no TAP file is written (measured, Node 26.10.0, npm 11.19.1).
 // Exit 0 pass, 1 check failure or the failing test status, 2 usage or read error.
 
-import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,13 +26,15 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { errorCode, errorMessage } from "../../bootstrap/shape.mts";
-import { prepareWorkerTiming, workerTimingEnabled, WORKER_TIMING_ENV } from "./codex-run-worker-timing.mts";
+import { runSelectedTests } from "./codex-run-selection.mts";
+import { workerTimingEnabled } from "./codex-run-worker-timing.mts";
 import { compareSkips, formatSkips, observedSkips, parseTap, reconcile, type ParsedTap, type SkipEntry } from "./codex-run-tap.mts";
 
 const REPO = path.resolve(import.meta.dirname, "../..");
 const EXPECTED = path.join(import.meta.dirname, "codex-run-expected.json");
 const SELF = "node codex/scripts/codex-run-guard.mts";
 const SUFFIX = "/*.test.mts";
+const TAP_NAME = "codex-run.tap";
 
 export interface Expected { minTests: number; skips: Record<string, SkipEntry[]> }
 
@@ -136,8 +137,8 @@ function inputs(platform: string, repo: string, expectedPath: string): Inputs {
   return { platform, expected, repo, patterns };
 }
 
-function check(tap: string, { platform, expected, repo, patterns }: Inputs): number {
-  const parsed = parseTap(readText(tap, "TAP file"));
+function check(report: string, { platform, expected, repo, patterns }: Inputs): number {
+  const parsed = parseTap(report);
   const selection = patterns.map((pattern): [string, number] => [pattern, selectedFiles(repo, pattern).length]);
   const { failures, skipDrift, listDrift } = evaluate({ parsed, expected, platform, selection });
   const { tests, skipped, todo } = parsed.summary;
@@ -154,52 +155,55 @@ function check(tap: string, { platform, expected, repo, patterns }: Inputs): num
   if (listDrift) {
     console.log(`codex-run-guard: a legitimate change updates codex/scripts/codex-run-expected.json "${platform}" in the same pull request:`);
     console.log("codex-run-guard:   from the CI log: gh run view --job <job-id> --log | cut -f3- | sed -E 's/^[^ ]+ //', copy the block between the observed skips markers");
-    console.log(`codex-run-guard:   only on a host that matches the ${platform} CI image (another host yields its own list): ${SELF} run --platform ${platform} --tap <dir>/codex-run.tap, then ${SELF} print <dir>/codex-run.tap`);
+    console.log(`codex-run-guard:   only on a host that matches the ${platform} CI image (another host yields its own list): ${SELF} run --platform ${platform} --tap codex-run.tap, then ${SELF} print codex-run.tap`);
   }
   return 1;
 }
 
-export async function runGuard(tap: string, ready: Inputs, withTiming: boolean): Promise<number> {
-  fs.rmSync(tap, { force: true });
-  // A `node --test` child that inherits NODE_TEST_CONTEXT=child-v8 runs as a test
-  // child: status 0, no reporter output, no TAP file (measured, Node 26.10.0).
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  delete env[WORKER_TIMING_ENV];
-  const reporters = ["--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=tap", `--test-reporter-destination=${tap}`];
-  let timing: ReturnType<typeof prepareWorkerTiming> | undefined;
-  if (withTiming) {
-    try {
-      const files = ready.patterns.flatMap(pattern => selectedFiles(ready.repo, pattern)
-        .map(name => pattern.slice(0, -SUFFIX.length) + "/" + name));
-      timing = prepareWorkerTiming(ready.repo, files);
-    } catch { console.error("codex-worker-timing: setup unavailable"); }
+export async function runGuard(tap: string, ready: Inputs, withTiming: boolean, host = process.platform): Promise<number> {
+  const { repo, patterns } = ready;
+  const selectFiles = () => patterns.flatMap(pattern => selectedFiles(repo, pattern)
+    .map(name => pattern.slice(0, -SUFFIX.length) + "/" + name));
+  const result = await runSelectedTests({ tap, repo, patterns, selectFiles, withTiming,
+    isolateWindowsAcl: ready.platform === "win32" && host === "win32" });
+  return typeof result === "string" ? check(result, ready) : result;
+}
+
+function samePath(first: string, second: string): boolean {
+  return path.relative(first, second) === "";
+}
+
+// Use requests only for comparisons. Child cwd and report paths come from
+// independently discovered locations, with no lookup through a requested path.
+function runRepo(requested: string | undefined): string {
+  const checkout = fs.realpathSync(REPO);
+  if (requested === undefined) return checkout;
+  const candidate = path.resolve(requested);
+  if (samePath(candidate, checkout) || samePath(candidate, REPO)) return checkout;
+  const cwd = process.cwd();
+  const launch = fs.realpathSync(cwd);
+  if (samePath(candidate, launch) || samePath(candidate, cwd)) return launch;
+  throw new Error("--repo must name the guard's checkout or the launching directory");
+}
+
+function namedTapAt(candidate: string, trustedDir: string): string | undefined {
+  const tap = path.join(fs.realpathSync(trustedDir), TAP_NAME);
+  if (samePath(candidate, tap) || samePath(candidate, path.join(trustedDir, TAP_NAME))) return tap;
+  return undefined;
+}
+
+function runTap(requested: string | undefined): string {
+  const temp = os.tmpdir();
+  if (requested === undefined) return path.join(fs.realpathSync(temp), `kherep-codex-run-${process.pid}.tap`);
+  const candidate = path.resolve(requested);
+  const localTap = namedTapAt(candidate, process.cwd()) ?? namedTapAt(candidate, temp);
+  if (localTap !== undefined) return localTap;
+  const runnerTemp = process.env.RUNNER_TEMP;
+  if (process.env.GITHUB_ACTIONS === "true" && runnerTemp && path.isAbsolute(runnerTemp)) {
+    const runnerTap = namedTapAt(candidate, runnerTemp);
+    if (runnerTap !== undefined) return runnerTap;
   }
-  if (!timing) {
-    const child = spawnSync(process.execPath, ["--test", ...reporters, ...ready.patterns], { cwd: ready.repo, stdio: "inherit", env });
-    if (child.error) throw child.error;
-    return child.status === 0 ? check(tap, ready) : child.status ?? 1;
-  }
-  const workerTiming = timing;
-  let timer: NodeJS.Timeout | undefined;
-  let pid: number | undefined;
-  try {
-    const child = spawn(process.execPath, ["--test", ...reporters, ...workerTiming.args, ...ready.patterns], {
-      cwd: ready.repo, stdio: "inherit", env: { ...env, ...workerTiming.environment },
-    });
-    pid = child.pid;
-    timer = setInterval(() => workerTiming.report(pid, true), 30_000);
-    const status = await new Promise<number | null>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", resolve);
-    });
-    if (status !== 0) return status ?? 1;
-    return check(tap, ready);
-  } finally {
-    clearInterval(timer);
-    workerTiming.report(pid, true);
-    workerTiming.close();
-  }
+  throw new Error("--tap must name codex-run.tap in the launching directory, OS temp, or GitHub Actions runner temp");
 }
 
 async function main(args: string[]): Promise<number> {
@@ -208,19 +212,22 @@ async function main(args: string[]): Promise<number> {
     options: { platform: { type: "string" }, tap: { type: "string" }, repo: { type: "string" }, expected: { type: "string" } },
   });
   const [command, file, ...rest] = positionals;
-  const repo = path.resolve(values.repo ?? REPO);
-  const expected = path.resolve(values.expected ?? EXPECTED);
   if (command === "print" && file && !rest.length) {
     console.log(formatSkips(observedSkips(parseTap(readText(file, "TAP file")))));
     return 0;
   }
-  if (command === "check" && file && !rest.length && values.platform) return check(file, inputs(values.platform, repo, expected));
+  const expected = path.resolve(values.expected ?? EXPECTED);
+  if (command === "check" && file && !rest.length && values.platform) {
+    const ready = inputs(values.platform, path.resolve(values.repo ?? REPO), expected);
+    return check(readText(file, "TAP file"), ready);
+  }
   if (command === "run" && !file && values.platform) {
-    const tap = path.resolve(values.tap ?? path.join(os.tmpdir(), `kherep-codex-run-${process.pid}.tap`));
+    const repo = runRepo(values.repo);
+    const tap = runTap(values.tap);
     const ready = inputs(values.platform, repo, expected);
     return runGuard(tap, ready, workerTimingEnabled(ready.platform, process.platform, process.env.GITHUB_ACTIONS));
   }
-  console.error("usage: codex-run-guard.mts run --platform <p> [--tap <file>] | check <tap-file> --platform <p> | print <tap-file>  [--repo <dir>] [--expected <json>]");
+  console.error("usage: codex-run-guard.mts run --platform <p> [--tap <allowed>/codex-run.tap] [--repo <dir>] [--expected <json>] | check <tap-file> --platform <p> [--repo <dir>] [--expected <json>] | print <tap-file>");
   return 2;
 }
 
