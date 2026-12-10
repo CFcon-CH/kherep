@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { writeConfig } from "./config.mts";
-import { windowsManagedAction } from "./service-definitions.mts";
+import { quoteWindowsArg, windowsArgs, windowsManagedAction } from "./service-definitions.mts";
 import { parseServiceCommand, runService } from "./service-cli.mts";
 import { readServiceCandidate, readServiceReceipt, removeServiceCandidate, serviceRoot, writeServiceCandidate, writeServiceReceipt } from "./service-records.mts";
 import { activateManagedService, rollbackManagedService } from "./service-transaction.mts";
@@ -120,6 +120,26 @@ for (const scenario of hostile) {
       candidate: fs.existsSync(candidateFile(f.h)) ? fs.readFileSync(candidateFile(f.h), "utf8") : null }), before);
   });
 }
+
+test("legacy rollback refuses a different supervisor script before any mutation", async t => {
+  const f = await orphan(t), adapter = f.h.adapter;
+  const receipt = path.join(serviceRoot(f.h.paths), "receipt.json");
+  const action = adapter.snapshot!.windows!.actions[0];
+  const tokens = windowsArgs(action.arguments);
+  assert.equal(tokens.length, 4);
+  tokens[2] = path.join(path.dirname(f.checkout), "other supervisor.mts");
+  fs.writeFileSync(tokens[2], "export {};\n");
+  action.arguments = tokens.map(quoteWindowsArg).join(" ");
+  assert.deepEqual(windowsArgs(action.arguments), tokens);
+
+  const before = fs.readFileSync(receipt), snapshot = JSON.stringify(adapter.snapshot), events = adapter.events.length;
+  await assert.rejects(recoverLegacyCandidate({ backup: f.pending.backupId!, source: f.checkout }, f.dependencies.lifecycle),
+    { message: "legacy recovery task binding differs from its receipt" });
+  assert.deepEqual(fs.readFileSync(receipt), before);
+  assert.equal(JSON.stringify(adapter.snapshot), snapshot);
+  assert.equal(fs.existsSync(candidateFile(f.h)), false);
+  assert.deepEqual(adapter.events.slice(events), []);
+});
 
 test("legacy recovery refuses a linked checkout before source capture or native mutation", async t => {
   const f = await orphan(t), link = path.join(path.dirname(f.checkout), "linked-checkout");
