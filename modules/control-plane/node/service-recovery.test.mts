@@ -141,6 +141,28 @@ test("legacy rollback refuses a different supervisor script before any mutation"
   assert.deepEqual(adapter.events.slice(events), []);
 });
 
+for (const [scenario, reason] of [
+  ["missing backup artifact", "legacy recovery backup file is unavailable"],
+  ["directory backup artifact", "legacy recovery backup contains a linked or invalid file"],
+] as const) {
+  test(`legacy rollback refuses a ${scenario} before any mutation`, async t => {
+    const f = await orphan(t), adapter = f.h.adapter;
+    const receipt = path.join(serviceRoot(f.h.paths), "receipt.json");
+    const file = path.join(serviceRoot(f.h.paths), "backups", f.pending.backupId!, "security.bin");
+    assert.ok(fs.lstatSync(file).isFile());
+    fs.renameSync(file, path.join(path.dirname(f.checkout), "moved-security.bin"));
+    if (scenario === "directory backup artifact") fs.mkdirSync(file);
+
+    const before = fs.readFileSync(receipt), snapshot = JSON.stringify(adapter.snapshot), events = adapter.events.length;
+    await assert.rejects(recoverLegacyCandidate({ backup: f.pending.backupId!, source: f.checkout }, f.dependencies.lifecycle),
+      { message: reason });
+    assert.deepEqual(fs.readFileSync(receipt), before);
+    assert.equal(JSON.stringify(adapter.snapshot), snapshot);
+    assert.equal(fs.existsSync(candidateFile(f.h)), false);
+    assert.deepEqual(adapter.events.slice(events), []);
+  });
+}
+
 test("legacy recovery refuses a linked checkout before source capture or native mutation", async t => {
   const f = await orphan(t), link = path.join(path.dirname(f.checkout), "linked-checkout");
   try { fs.symlinkSync(f.checkout, link, "junction"); }
