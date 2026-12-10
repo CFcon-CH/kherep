@@ -1,8 +1,10 @@
 // #810 stage B: `kherep-node service recover`. Evidence without --confirm writes and starts nothing; --confirm is the strict
 // subset of upgrade to the installed commit, and refuses every state upgrade's gates do not prove.
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 
+import { candidateFile } from "./service-candidate-fixture.mts";
 import { safeServiceFailure } from "./service-cli.mts";
 import { describeServiceDrain } from "./service-drain.mts";
 import { snapshotDigests, writeServiceCandidate } from "./service-records.mts";
@@ -109,6 +111,33 @@ for (const [name, options, arrange, reason] of refusals) {
     assert.equal(describeServiceDrain(h.paths, h.deps.ownerProbe), drainBefore);
   });
 }
+
+test("recover refuses definition drift with an invalid candidate without starting, stopping or writing", async t => {
+  const h = harness(t, { running: false, daemonAlive: false, drain: "stale" });
+  h.adapter.snapshot!.definition = Buffer.from("DRIFTED_XML");
+  fs.writeFileSync(candidateFile(h), "{");
+  const before = serviceFiles(h), snapshot = JSON.stringify(h.adapter.snapshot);
+
+  const view = (await evidence(h)).view;
+  assert.equal(view.canRecover, false);
+  assert.equal(view.reason, "DEFINITION_DRIFT");
+  assert.equal(view.candidate, "invalid");
+  assert.equal("plan" in view, false);
+  assert.deepEqual(effects(h), []);
+  assert.deepEqual(serviceFiles(h), before);
+  assert.equal(JSON.stringify(h.adapter.snapshot), snapshot);
+
+  const confirmed = await recoverManagedService(h.deps);
+  assert.equal(confirmed.recovered, false);
+  assert.equal(confirmed.view.confirmed, true);
+  assert.equal(confirmed.view.reason, "DEFINITION_DRIFT");
+  assert.equal(confirmed.view.candidate, "invalid");
+  assert.equal("plan" in confirmed.view, false);
+  assert.deepEqual(confirmed.view.done, []);
+  assert.deepEqual(effects(h), []);
+  assert.deepEqual(serviceFiles(h), before);
+  assert.equal(JSON.stringify(h.adapter.snapshot), snapshot);
+});
 
 test("the #746 shape names rollback in its refusal, never a hand-moved drain", () => {
   assert.match(RECOVER_REFUSALS.DEFINITION_DRIFT, /service rollback/);

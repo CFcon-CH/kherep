@@ -62,32 +62,42 @@ test("failed manifest payload is not uploaded and a later attempt recovers witho
   assert.equal(uploadAllowed(uploads[0], "failure"), false);
   rmSync(partial, { recursive: true });
   const selected = readArtifacts(root, identity);
-  assert.equal(selected.length, 14);
+  assert.equal(selected.length, 15);
   assert.equal(selected.find(a => a.manifest.producer === "unit")!.manifest.attempt, "2");
 });
 
-test("a successful manifest still uploads failure provenance after tests fail", t => {
+test("Windows Codex uploads a valid failure manifest after tests fail", t => {
   const root = mkdtempSync(join(tmpdir(), "coverage-failed-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "raw")); writeFileSync(join(root, "raw/report.json"), '{"result":[]}');
-  const result = spawnSync(process.execPath, [resolve("bootstrap/coverage-report.mts"), "manifest", "--producer", "unit", "--artifact", root, "--run-id", "123", "--attempt", "2", "--checkout-sha", identity.checkoutSha, "--test-outcome", "failure"], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [resolve("bootstrap/coverage-report.mts"), "manifest", "--producer", "unit-windows-codex", "--artifact", root, "--run-id", "123", "--attempt", "2", "--checkout-sha", identity.checkoutSha, "--test-outcome", "failure"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(readFileSync(join(root, "manifest.json"), "utf8")).testOutcome, "failure");
-  for (const block of uploads) assert.equal(uploadAllowed(block, "success"), true);
+  const { producer, runId, attempt, checkoutSha, testOutcome } = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+  assert.deepEqual({ producer, runId, attempt, checkoutSha, testOutcome }, {
+    ...identity, producer: "unit-windows-codex", testOutcome: "failure",
+  });
+  const upload = uploads.find(block => block.startsWith("Upload coverage (Windows shard)"))!;
+  assert.equal(uploadAllowed(upload, "success", false, "codex"), true);
 });
 
-test("Windows manifest and upload exclude Codex but retain all functional gating", () => {
+test("Windows Codex collects step-local coverage with the existing functional gating", () => {
   const upload = uploads.find(block => block.startsWith("Upload coverage (Windows shard)"))!;
   const manifest = blocks.find(block => block.startsWith("Coverage manifest (Windows shard)"))!;
   for (const suite of ["hooks", "control-plane", ...SHARDS, "codex"]) {
-    assert.equal(uploadAllowed(manifest, "success", false, suite), suite !== "codex");
-    for (const outcome of ["success", "failure", "skipped"]) assert.equal(uploadAllowed(upload, outcome, false, suite), suite !== "codex" && outcome === "success");
+    assert.equal(uploadAllowed(manifest, "success", false, suite), true);
+    assert.equal(uploadAllowed(manifest, "success", true, suite), false);
+    for (const outcome of ["success", "failure", "skipped"]) assert.equal(uploadAllowed(upload, outcome, false, suite), outcome === "success");
     assert.equal(uploadAllowed(upload, "success", true, suite), false);
   }
   const codex = blocks.find(block => block.startsWith("Codex projection suites and run guard (Windows"))!;
-  assert.match(codex, /timeout-minutes: 60/);
+  assert.match(codex, /timeout-minutes: 120/);
   assert.match(codex, /node codex\/scripts\/codex-run-guard\.mts run --platform win32 --tap/);
-  assert.doesNotMatch(codex, /NODE_V8_COVERAGE/);
+  const artifact = "${{ runner.temp }}/kherep-coverage/unit-windows-${{ matrix.suite }}";
+  assert(codex.includes("\n        env:\n          NODE_V8_COVERAGE: " + artifact + "/raw\n        run: "));
+  assert(manifest.includes('--artifact "' + artifact + '"'));
+  assert(upload.includes("\n          path: " + artifact + "\n"));
+  const bootstrap = blocks.find(block => block.startsWith("Bootstrap shard (TypeScript on Node"))!;
+  assert.match(bootstrap, /if: matrix\.suite != 'hooks' && matrix\.suite != 'control-plane' && matrix\.suite != 'codex'\n/);
   assert.match(ci, /needs: unit-windows\n    if: always\(\)/);
   assert.match(ci, /test "\$\{\{ needs\.unit-windows\.result \}\}" = "success"/);
 });

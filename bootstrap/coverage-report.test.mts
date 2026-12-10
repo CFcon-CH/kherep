@@ -152,14 +152,14 @@ test("coverage normalizes Windows producer separators and rejects traversal", ()
 test("real type-stripped V8 union maps typed lines, unexecuted branch and spawned child", { skip: existsSync(resolve("node_modules/c8/bin/c8.js")) ? false : "c8 dependency unavailable in this dependency-free compatibility job" }, () => {
   const root = fixture();
   try {
-    const input = artifacts(root); const raw = join(input, "coverage-unit-123-2/raw");
+    const input = artifacts(root); const raw = join(input, "coverage-unit-windows-codex-123-2/raw");
     const main = join(root, "runner.mts");
     writeFileSync(main, `import './src/typed.mts';\nimport { spawnSync } from 'node:child_process';\nconst child = spawnSync(process.execPath, ['src/child.mts'], { stdio: 'inherit' });\nif (child.status !== 0) process.exit(1);\n`);
     const execution = spawnSync(process.execPath, [main], { cwd: root, encoding: "utf8", env: { ...process.env, NODE_V8_COVERAGE: raw } });
     assert.equal(execution.status, 0, execution.stderr);
-    // Real Windows reports and nested Node maps, rewritten to foreign producer URLs.
+    // Actual fixture V8 reports and nested Node maps, rewritten to foreign producer URLs.
     const originalReports = readdirSync(raw).map(name => [name, readFileSync(join(raw, name), "utf8")] as const);
-    for (const [producer, sourceRootUrl] of [["unit", "file:///D:/a/repo/"], ["unit-macos", "file:///Users/runner/repo/"]]) {
+    for (const [producer, sourceRootUrl] of [["unit-windows-codex", "file:///D:/a/repo/"], ["unit-macos", "file:///Users/runner/repo/"]]) {
       const directory = join(input, "coverage-" + producer + "-123-2");
       const manifestFile = join(directory, "manifest.json"), manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
       manifest.sourceRootUrl = sourceRootUrl; writeFileSync(manifestFile, JSON.stringify(manifest));
@@ -169,10 +169,17 @@ test("real type-stripped V8 union maps typed lines, unexecuted branch and spawne
     const result = run(["assemble", "--artifacts", input, "--output", output, "--root", root, ...identity()]);
     assert.equal(result.status, 0, result.stderr);
     const summary = JSON.parse(readFileSync(join(output, "summary.json"), "utf8"));
-    assert.equal(summary.producers.length, 14);
-    assert(!summary.producers.some((p: { producer: string }) => p.producer === "unit-windows-codex"));
+    assert.equal(summary.producers.length, 15);
+    const codex = summary.producers.find((p: { producer: string }) => p.producer === "unit-windows-codex");
+    assert.equal(codex.name, "coverage-unit-windows-codex-123-2");
+    assert.equal(codex.attempt, "2");
+    assert(codex.retained > 0);
     const finalManifest = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
-    assert.equal(finalManifest.producers.length, 14); assert(!finalManifest.producers.some((p: { producer: string }) => p.producer === "unit-windows-codex"));
+    assert.equal(finalManifest.producers.length, 15);
+    assert.deepEqual(finalManifest.producers.find((p: { producer: string }) => p.producer === "unit-windows-codex"), {
+      producer: "unit-windows-codex", runId: "123", attempt: "2", checkoutSha: sha,
+      testOutcome: "success", sourceRootUrl: "file:///D:/a/repo/",
+    });
     for (const producer of producers.filter(p => p !== "worker")) assert(summary.producers.find((p: { producer: string; retained: number }) => p.producer === producer).retained > 0);
     assert.equal(summary.producers.find((p: { producer: string }) => p.producer === "worker").retained, 0);
     const lcov = readFileSync(join(output, "node/lcov.info"), "utf8");
@@ -294,7 +301,7 @@ test("scanner verification rejects identity mismatch and absent or empty reports
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-for (const producer of ["probe", "unit-windows-project-rules-install"]) {
+for (const producer of ["probe", "unit-windows-project-rules-install", "unit-windows-codex"]) {
   for (const mode of ["empty", "external", "reserved"]) test("assembly refuses " + mode + "-only retained data for " + producer, () => {
     const root = fixture();
     try {
@@ -328,7 +335,7 @@ test("assembly accepts a matching --source-root", c8Gate, () => {
     const input = artifacts(root), output = join(root, "coverage");
     const result = run(["assemble", "--artifacts", input, "--output", output, "--root", root, "--source-root", root, ...identity()]);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(readFileSync(join(output, "summary.json"), "utf8")).producers.length, 14);
+    assert.equal(JSON.parse(readFileSync(join(output, "summary.json"), "utf8")).producers.length, 15);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test("verify refuses a malformed final manifest", () => {

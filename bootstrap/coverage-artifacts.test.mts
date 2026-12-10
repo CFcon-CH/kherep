@@ -20,14 +20,14 @@ function fixture(t: import("node:test").TestContext) {
   for (const producer of producers) add(producer);
   return { root, add };
 }
-test("native producers derive all bootstrap members from SHARDS", () => {
-  assert.deepEqual([...producers].sort(), ["unit", "unit-macos", ...["hooks", "control-plane", ...SHARDS].map(s => `unit-windows-${s}`), "typescript", "probe", "worker"].sort());
-  assert.equal(producers.length, 14);
+test("coverage requires all native producers, including Windows Codex", () => {
+  assert.deepEqual([...producers].sort(), ["unit", "unit-macos", ...["hooks", "control-plane", ...SHARDS, "codex"].map(s => `unit-windows-${s}`), "typescript", "probe", "worker"].sort());
+  assert.equal(producers.length, 15);
 });
 test("failed-only rerun selects one latest numeric attempt per producer", t => {
   const f = fixture(t); f.add("unit", "2"); f.add("unit", "10");
   const selected = readArtifacts(f.root, identity);
-  assert.equal(selected.length, 14); assert.equal(selected.find(a => a.manifest.producer === "unit")!.manifest.attempt, "10");
+  assert.equal(selected.length, 15); assert.equal(selected.find(a => a.manifest.producer === "unit")!.manifest.attempt, "10");
   assert.equal(selected.find(a => a.manifest.producer === "worker")!.manifest.attempt, "1");
 });
 for (const outcome of ["failure", "cancelled", "skipped"]) test(`newest ${outcome} never falls back`, t => {
@@ -62,7 +62,7 @@ test("workflow native producer matrix and accepted identity stay aligned", () =>
   assert.deepEqual(matrix.sort(), ["hooks", "control-plane", ...SHARDS, "codex"].sort());
   assert.match(unit, /matrix\.os == 'ubuntu-latest' && 'unit' \|\| 'unit-macos'/);
   assert.equal((unit.match(/NODE_V8_COVERAGE:/g) ?? []).length, 3);
-  assert.equal((windows.match(/NODE_V8_COVERAGE:/g) ?? []).length, 4);
+  assert.equal((windows.match(/NODE_V8_COVERAGE:/g) ?? []).length, 5);
   assert.doesNotMatch(ci, /continue-on-error: true/);
   assert.match(windows, /Coverage manifest \(Windows shard\)/);
   assert.match(windows, /Upload coverage \(Windows shard\)/);
@@ -112,21 +112,27 @@ test("rejects exact artifact name/manifest disagreement and a future named attem
   assert.throws(() => readArtifacts(f.root, identity), /future attempt/);
 });
 
-test("Codex is functional only and cannot appear as a coverage artifact", t => {
-  assert.throws(() => validateManifest(manifest("unit-windows-codex"), { ...identity, attempt: "1" }), /manifest/);
-  const f = fixture(t); f.add("unit-windows-codex");
-  assert.throws(() => readArtifacts(f.root, identity), /artifact name/);
+test("coverage refuses a complete former set without Windows Codex", t => {
+  const f = fixture(t);
+  rmSync(join(f.root, "coverage-unit-windows-codex-123-1"), { recursive: true, force: true });
+  assert.throws(() => readArtifacts(f.root, identity), /missing producer artifact/);
 });
-test("Codex-only functional rerun reuses all fourteen earlier producer attempts", t => {
-  const f = fixture(t), selected = readArtifacts(f.root, identity);
-  assert.equal(selected.length, 14); assert(selected.every(value => value.manifest.attempt === "1"));
-  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-  assert.match(ci, /needs: \[unit, unit-windows, typescript, control-plane-worker, client-binding-probe\]/);
-  assert.match(ci, /test "\$WINDOWS" = success/);
-  const required = /test "\$WINDOWS" = (\w+)/.exec(ci)![1];
-  const gateAllows = (result: string) => result === required;
-  assert.equal(gateAllows("failure"), false); assert.equal(gateAllows("success"), true);
-  assert.equal(producers.includes("unit-windows-codex"), false);
+test("a failed newer Windows Codex coverage attempt cannot reuse its older success", t => {
+  const f = fixture(t);
+  f.add("unit-windows-codex", "10", { testOutcome: "failure" });
+  assert.throws(() => readArtifacts(f.root, identity), /producer unit-windows-codex testOutcome is failure/);
+});
+test("a successful Windows Codex rerun retains each selected producer attempt", t => {
+  const f = fixture(t);
+  const directory = f.add("unit-windows-codex", "10");
+  const selected = readArtifacts(f.root, identity);
+  const codex = selected.find(artifact => artifact.manifest.producer === "unit-windows-codex");
+  assert.deepEqual(codex, {
+    directory, name: "coverage-unit-windows-codex-123-10", manifest: manifest("unit-windows-codex", "10"),
+  });
+  const reused = selected.filter(artifact => artifact !== codex);
+  assert.equal(reused.length, 14);
+  assert(reused.every(artifact => artifact.manifest.attempt === "1"));
 });
 
 import { spawnSync } from "node:child_process";
