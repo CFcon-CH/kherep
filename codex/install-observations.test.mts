@@ -263,8 +263,10 @@ for (const [name, old] of statusPredecessorFiles) test('status-only upgrade reje
         const currentLine = statusPredecessorFiles[1][2](current);
         variants.push(clean.replace(old, () => currentLine + '\n' + old));
         variants.push('<!-- kherep:start -->\n' + clean);
+        variants.push('<!-- kherep:end -->\n' + clean.replace(/^<!-- kherep:end -->$/m, ''));
     } else if (name === 'orchestra/ROUTING.md') {
         variants.push(clean.replace(old, () => old + old));
+        variants.push(clean.replace(/^## Linking$/m, '## Linking moved'));
     }
     for (const variant of variants) {
         fs.writeFileSync(file, variant);

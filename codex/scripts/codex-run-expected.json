@@ -26,7 +26,9 @@
       { "name": "the exact public predecessor upgrades to Terra without touching config or allowing broker drift", "reason": "no git history" },
       { "name": "the exact Windows Terra closure upgrades to macOS with rollback and drift refusal", "reason": "no predecessor history" },
       { "name": "the exact public closure upgrades to the renamed transport with drift refusal and rollback", "reason": "no predecessor history" },
-      { "name": "full install retires the previous Codex transport and keeps operator-edited files", "reason": "no predecessor history" }
+      { "name": "full install retires the previous Codex transport and keeps operator-edited files", "reason": "no predecessor history" },
+      { "name": "POSIX read rejects an unsafe slot file and a file that changes while it is read", "reason": null },
+      { "name": "POSIX write gives up on an over-deep home and on a failed publication, leaving no temporary file", "reason": null }
     ],
     "linux": [
       { "name": "a stalled Windows optional ACL write cannot hold a validated cold-cache hit", "reason": null },

@@ -23,7 +23,7 @@ const OBS = { sessionId: "synthetic", turnId: "turn", title: "Synthetic garden r
 function harness(t: TestContext, options: {
   backend?: string; platform?: string; key?: string; id?: string; site?: string; title?: string; emptyCandidates?: boolean;
   auth?: boolean; token?: string; catalogDenied?: boolean; principal?: string; label?: string; labelDenied?: boolean; hidden?: boolean;
-  now?: () => number; onLabels?: () => void; output?: string; scope?: string | null; publishing?: boolean;
+  now?: () => number; onLabels?: () => void; output?: string; scope?: string | null; publishing?: boolean; expiresIn?: number | null;
 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-terra-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -49,7 +49,7 @@ function harness(t: TestContext, options: {
       calls.push(init?.method === "POST" && route !== "/oauth/token" ? "write" : route);
       if (route.endsWith("/labels")) options.onLabels?.();
       if (route.endsWith("/labels") && options.labelDenied) return Response.json({}, { status: 403 });
-      const json = route === "/oauth/token" ? { access_token: "atlassian-synthetic", expires_in: 3600 }
+      const json = route === "/oauth/token" ? { access_token: "atlassian-synthetic", ...(options.expiresIn !== null && { expires_in: options.expiresIn ?? 3600 }) }
         : url === SITE + "/_edge/tenant_info" ? { cloudId: "synthetic" }
         : route.endsWith("/spaces") ? { results: [{ ...SPACE, id: options.id ?? SPACE.id, key: options.key ?? SPACE.key }] }
         : /\/spaces\/\d+\/pages$/.test(route) ? { results: options.hidden ? [] : [{ ...PAGE, title: options.title ?? PAGE.title, spaceId: options.id ?? SPACE.id }] }
@@ -298,6 +298,26 @@ const CACHE_ARGS = ["search", "--space", SPACE.key, "--query", "-", "--limit", "
 function recallFrame(hint?: object): string {
   return JSON.stringify({ version: 1, query: QUERY, ...(hint && { hint }) });
 }
+
+test("recall gives no cache binding for a token without a lifetime or one that expires within 75 seconds", async t => {
+  for (const expiresIn of [null, 70]) {
+    const f = harness(t, { expiresIn });
+    assert.equal(await f.run(CACHE_ARGS, recallFrame()), 0, f.errors.join("\n"));
+    const result = JSON.parse(f.output.at(-1)!);
+    assert.equal(result.status, "hit", String(expiresIn));
+    assert.equal(Object.hasOwn(result, "cache"), false, String(expiresIn));
+  }
+});
+
+test("recall refuses a query of more than 600 characters before any request", async t => {
+  const f = harness(t);
+  const args = ["search", "--space", SPACE.key, "--query", "-", "--format", "recall"];
+  assert.equal(await f.run(args, "q".repeat(601)), 2);
+  assert.deepEqual(f.output, ['{"status":"unavailable"}']);
+  assert.deepEqual(f.calls, []);
+  assert.notEqual(await f.run(args, "q".repeat(600)), 2);
+  assert.ok(f.calls.length > 0);
+});
 
 test("recall expires at 600 seconds and rechecks labels without extending a hit", async t => {
   let clock = 2_000_000;

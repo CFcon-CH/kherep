@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { formatSkips, observedSkips, parseTap, reconcile, unescapeTap } from "./codex-run-tap.mts";
+import { combineTapReports, formatSkips, observedSkips, parseTap, reconcile, unescapeTap, type TapSummary } from "./codex-run-tap.mts";
 
 const fixtures = path.join(import.meta.dirname, "fixtures", "codex-run-guard");
 const read = (name: string) => fs.readFileSync(path.join(fixtures, name), "utf8");
@@ -106,4 +106,39 @@ test("Node counts suites only as suites, and the directive decides the bucket ev
   assert.deepEqual([edges.plan, edges.summary], [6, { tests: 5, suites: 2, pass: 0, fail: 0, cancelled: 0, skipped: 4, todo: 1 }]);
   assert.deepEqual(edges.records.filter((record) => !record.ok).map((record) => [record.name, record.directive]),
     [["skip then throw", "SKIP"], ["todo then throw", "TODO"]]);
+});
+
+// One phase report as the isolated Windows run reads it: records, the final
+// plan and the summary block, each part replaceable for one malformed case.
+const passing = (index: number, name = "phase test " + index, yaml: string[] = []) =>
+  [`ok ${index} - ${name}`, "  ---", "  type: 'test'", ...yaml, "  ..."];
+function phaseReport(records: string[], plan: number, summary: Partial<TapSummary> = {}, duration = "1"): string {
+  const counts: TapSummary = { tests: plan, suites: 0, pass: plan, fail: 0, cancelled: 0, skipped: 0, todo: 0, ...summary };
+  return ["TAP version 13", ...records, "1.." + plan, ...Object.entries(counts).map(([key, value]) => `# ${key} ${value}`),
+    "# duration_ms " + duration, ""].join("\n");
+}
+
+test("combined phase reports reject each malformed phase by name", (t) => {
+  const acl = (text: string) => ({ name: "acl", status: 0, text });
+  const rest = { name: "rest", status: 0, text: phaseReport([...passing(1), ...passing(2)], 2) };
+  const valid = acl(phaseReport(passing(1), 1));
+  assert.deepEqual(parseTap(combineTapReports([valid, rest])).summary, { tests: 3, suites: 0, pass: 3, fail: 0, cancelled: 0, skipped: 0, todo: 0 });
+
+  assert.throws(() => combineTapReports([valid]), /^Error: malformed TAP: expected both phase reports$/);
+  assert.throws(() => combineTapReports([acl(""), rest]), /^Error: acl TAP: malformed TAP: missing TAP header$/);
+  assert.throws(() => combineTapReports([acl(phaseReport(passing(1, "parked # SKIP"), 1, { pass: 0 })), rest]),
+    /^Error: acl TAP: malformed TAP: C4 skip summaries differ$/);
+  // Echoed test output at column 0 inside the YAML block is no record, but it is numbered.
+  assert.throws(() => combineTapReports([acl(phaseReport(passing(1, "one", ["ok 2 - echoed"]), 1)), rest]),
+    /^Error: acl TAP: malformed TAP: top-level numbering differs$/);
+  assert.throws(() => combineTapReports([acl(phaseReport(passing(1), 1, {}, "9".repeat(400))), rest]),
+    /^Error: acl TAP: malformed TAP: duration exceeds finite range$/);
+  const unreadable = { split() { throw "synthetic non-Error"; } } as unknown as string;
+  assert.throws(() => combineTapReports([acl(unreadable), rest]), /^Error: acl TAP: synthetic non-Error$/);
+
+  // Only the combined total of 3 tests is reported as unsafe; no single phase count is.
+  const isSafeInteger = Number.isSafeInteger;
+  const unsafe = t.mock.method(Number, "isSafeInteger", (value: unknown) => value === 3 ? false : isSafeInteger(value));
+  assert.throws(() => combineTapReports([valid, rest]), /^Error: rest TAP: malformed TAP: summary count exceeds safe range$/);
+  unsafe.mock.restore();
 });

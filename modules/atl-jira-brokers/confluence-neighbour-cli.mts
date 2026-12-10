@@ -181,7 +181,7 @@ export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): 
     const input = machine && args.query === "-" ? await ctx.readRecallQuery?.() : undefined;
     if (input && input.byteLength > (cacheVersion ? 4096 : 2400)) throw new ConfluenceError("Recall query exceeds its byte limit.");
     const raw = input ? new TextDecoder("utf-8", { fatal: true }).decode(input) : args.query ?? "";
-    const request = cacheVersion ? recallCacheInput(raw, ctx.now(), limit) : { query: raw };
+    const request: { query: string; hint?: RecallRankingHint } = cacheVersion ? recallCacheInput(raw, ctx.now(), limit) : { query: raw };
     const query = request.query.trim();
     if (machine && (Buffer.byteLength(query) > 2400 || Array.from(query).length > 600)) throw new ConfluenceError("Recall query exceeds its limit.");
     if (!query) throw new ConfluenceError("--query is missing.");
@@ -197,7 +197,7 @@ export async function cmdSearch(ctx: NeighbourCliContext, args: NeighbourArgs): 
     let labelsUnreadable = false;
     const recallCache: RecallRankingCache | undefined = scope ? {
       scope,
-      hint: "hint" in request ? request.hint : undefined,
+      hint: request.hint,
       now: ctx.now,
       async revalidateLabels(ids) {
         const labels = await Promise.all(ids.map(id => currentEvidence(deps, id)));

@@ -71,13 +71,14 @@ function fixture(t: TestContext, fault = "", host = "win32") {
   const tap = path.join(repo, "run.tap");
   const expected = path.join(repo, "expected.json");
   fs.mkdirSync(path.join(repo, "codex", "hooks"), { recursive: true });
-  fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ scripts: { "test:codex": 'node --test "codex/*.test.mts" "codex/hooks/*.test.mts"' } }));
+  const patterns = '"codex/*.test.mts" "codex/hooks/*.test.mts"' + (fault === "duplicate-pattern" ? ' "codex/hooks/*.test.mts"' : "");
+  fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ scripts: { "test:codex": "node --test " + patterns } }));
   const minTests = fault === "empty-acl" ? 1 : fault === "empty-rest" ? 4 : 5;
   fs.writeFileSync(expected, JSON.stringify({ minTests, skips: { win32: fault === "empty-acl" ? [] : [SKIP] } }));
   fs.writeFileSync(tap, "STALE\n");
   const rows = [[ACL_CACHE, "cache"], [ACL_HOOKS, "hooks"], [ACL_SLOTS, "slots"], [OTHER, "rest"]];
   for (const [file, label] of rows) {
-    if (fault === "missing-required-" + label) continue;
+    if (fault === "missing-required-" + label || fault === "no-selection") continue;
     const tests = [
       'import fs from "node:fs";',
       'import { test } from "node:test";',
@@ -188,6 +189,25 @@ test("Windows refuses a selection that omitted one mandatory isolated file", t =
     assert.equal(children.length, 0);
     assert.match(result.stderr, /Windows ACL tests missing from selection/);
     assert.ok(result.stderr.includes(file));
+  }
+});
+
+test("Windows keeps the ordinary run and its C1 diagnostics for an empty selection", t => {
+  const { result, children } = fixture(t, "no-selection");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.deepEqual(children.map(({ paths, serial }) => ({ paths, serial })), [
+    { paths: ["codex/*.test.mts", "codex/hooks/*.test.mts"], serial: false },
+  ]);
+  assert.match(result.stdout, /^codex-run-guard: C1 pattern codex\/\*\.test\.mts selects no file$/m);
+  assert.match(result.stdout, /^codex-run-guard: C1 pattern codex\/hooks\/\*\.test\.mts selects no file$/m);
+});
+
+test("Windows refuses a selection without remaining tests or with a duplicated file", t => {
+  for (const fault of ["missing-required-rest", "duplicate-pattern"]) {
+    const { result, children } = fixture(t, fault);
+    assert.equal(result.status, 2, fault + ": " + result.stdout + result.stderr);
+    assert.equal(children.length, 0, fault);
+    assert.match(result.stderr, /codex-run-guard: Windows test selection must be nonduplicated and include remaining tests/, fault);
   }
 });
 
