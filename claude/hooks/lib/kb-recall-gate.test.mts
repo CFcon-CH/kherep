@@ -39,6 +39,18 @@ test("not banal: real questions, and a short text with an issue key or page id",
   for (const text of relevant) assert.ok(!isBanal(text), text);
 });
 
+test("a side-session notice is a harness payload; operator text after it is still searched", () => {
+  const notice = "<side-sessions-event>A side session reported that the build of the parser finished with two warnings</side-sessions-event>";
+  const reminder = "<system-reminder>the side sessions panel has new activity for this workspace</system-reminder>";
+  const withAttributes = "<side-sessions-event session=\"s1\" kind=\"report\">The side session finished the review of the recall hooks</side-sessions-event>";
+  for (const text of [notice, `${reminder}\n${notice}`, withAttributes]) {
+    assert.ok(isBanal(text), JSON.stringify(text));
+  }
+  const question = "Why does the dispatch hook still search after a side session reported back?";
+  assert.ok(!isBanal(`${notice}\n${question}`));
+  assert.equal(cleanText(`${reminder}\n${notice}\n${question}`), question);
+});
+
 test("cleanText drops reminders, pasted markers, long fences, earlier recall and research-first lines", () => {
   const long = ["```", ...Array.from({ length: 25 }, (_, i) => `log ${i}`), "```"].join("\n");
   const short = "```\nconst a = 1;\n```";

@@ -28,7 +28,7 @@ const PEER_WAKE_NOTICE = /^Kherep: [1-9]\d* new message\(s\) from other agent se
 const REMINDER_OPEN = "<system-reminder>";
 const REMINDER_CLOSE = "</system-reminder>";
 const HARNESS_TAGS = [
-  "system-reminder", "task-notification", "ci-monitor-event", "local-command-stdout", "local-command-stderr",
+  "system-reminder", "task-notification", "ci-monitor-event", "side-sessions-event", "local-command-stdout", "local-command-stderr",
   "local-command-caveat", "command-name", "command-message", "command-args", "bash-input", "bash-stdout", "bash-stderr",
 ];
 const HARNESS_BLOCK = new RegExp(`<(${HARNESS_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1\\s*>`, "g");
