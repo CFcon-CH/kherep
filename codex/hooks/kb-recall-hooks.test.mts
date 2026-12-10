@@ -24,8 +24,8 @@ const windowsCacheArea = windowsCacheFixtureArea();
 
 function fixtures(t: TestContext, cache = false, row = { title: TITLE, evidence: "evidence-confirmed" }) {
   const protectedArea = cache ? windowsCacheArea() : undefined;
-  const area = cache ? protectedArea ?? path.resolve(import.meta.dirname, "../../.kherep") : os.tmpdir();
-  if (cache && !protectedArea) fs.mkdirSync(area, { recursive: true, mode: 0o700 });
+  // V8 records the generated broker, so keep the POSIX fixture outside the source tree.
+  const area = protectedArea ?? (process.platform === "win32" ? os.tmpdir() : fs.realpathSync(os.tmpdir()));
   const base = fs.mkdtempSync(path.join(area, "kherep-recall-hooks-"));
   t.after(() => protectedArea ? removePrivateWindowsFixture(protectedArea, base) :
     fs.rmSync(base, { recursive: true, force: true }));
