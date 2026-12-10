@@ -153,41 +153,60 @@ test("a stalled Windows optional ACL write cannot hold a validated cold-cache hi
 });
 
 test("a Windows writer delayed during ACL verification cannot replace a newer slot", {
-  skip: process.platform !== "win32",
+  skip: process.platform !== "win32", timeout: 20_000,
 }, async t => {
-  const { home, dir, store } = fixture(t);
+  const { dir, store } = fixture(t);
   await store.write(HINT, HINT.createdAt);
-  const gate = path.join(home, "release");
+  assert.deepEqual(store.read(HINT.createdAt), HINT);
+  const [slot] = fs.readdirSync(dir);
   const launch = childProcess.spawn;
-  let closed: Promise<unknown[]> | undefined;
   let child: ReturnType<typeof launch> | undefined;
+  let readFrame: (() => unknown) | undefined;
+  let release: (() => void) | undefined;
+  const closed = Promise.withResolvers<unknown[]>();
   t.mock.method(childProcess, "spawn", (file: string, args: string[], options: childProcess.SpawnOptions) => {
     if (child) return launch(file, args, options);
-    child = launch(process.execPath, ["--eval", 'process.stdin.resume();'
-      + 'const fs = require("node:fs");'
-      + 'const timer = setInterval(() => { if (fs.existsSync(process.argv[1])) {'
-      + 'clearInterval(timer); process.stdout.write("ok"); } }, 10);', gate], options);
-    closed = once(child, "close");
+    child = launch(file, args, options);
+    const stdinEnd = t.mock.method(child.stdin!, "end");
+    readFrame = () => stdinEnd.mock.calls[0]?.arguments[0];
+    const emit = child.emit.bind(child);
+    child.emit = (event: string | symbol, ...values: unknown[]) => {
+      if (event !== "close") return emit(event, ...values);
+      release = () => { emit("close", ...values); };
+      closed.resolve(values);
+      return true;
+    };
     return child;
   });
   syncBuiltinESMExports();
   t.after(() => {
-    if (child?.exitCode === null) child.kill("SIGKILL");
+    if (child?.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
 
   const older = store.write({ ...HINT, ids: ["38"] }, HINT.createdAt);
+  const newerHint = { ...HINT, ids: ["39"], createdAt: HINT.createdAt + 1 };
+  const newer = store.write(newerHint, newerHint.createdAt);
+  let temporary: string;
   try {
-    await store.write({ ...HINT, ids: ["39"], createdAt: HINT.createdAt + 1 }, HINT.createdAt + 1);
+    assert.deepEqual(await closed.promise, [0, null], "the delayed native helper prepared its file");
+    const frame = readFrame?.();
+    assert.equal(typeof frame, "string");
+    const fields = (frame as string).split("\n");
+    assert.deepEqual(fields.slice(0, 3), ["write", dir, slot]);
+    assert.match(fields[3], /^[a-f0-9-]{36}$/);
+    temporary = path.join(dir, slot + "." + fields[3]);
+    assert.equal(fs.statSync(temporary).size, 0, "the older file is still empty before its acknowledgement");
+    await newer;
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, slot), "utf8")).ids, ["39"]);
   } finally {
-    fs.writeFileSync(gate, "");
+    release?.();
+    await Promise.all([older, newer]);
   }
-  await older;
-  assert.ok(closed);
-  assert.deepEqual(await closed, [0, null], "the delayed helper must have reached successful close");
-  assert.deepEqual(store.read(HINT.createdAt + 1)?.ids, ["39"]);
-  assert.deepEqual(fs.readdirSync(dir).map(name => /\.json$/.test(name)), [true]);
+  assert.equal(fs.existsSync(temporary), false, "the older writer cleans up its own prepared file");
+  assert.deepEqual(store.read(newerHint.createdAt), newerHint);
+  assert.deepEqual(fs.readdirSync(dir), [slot]);
 });
 
 test("a Windows cache slot can refresh after the previous writer dies", {

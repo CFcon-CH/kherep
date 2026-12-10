@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import childProcess, { type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import path from "node:path";
 import type { TestContext } from "node:test";
 import type { RankingHint, rankingCache } from "./kb-recall-cache.mts";
 
@@ -62,4 +63,51 @@ export async function verifyWindowsCacheFrame(t: TestContext, directory: string,
   }
 
   assert.equal(String(options.input), frame);
+
+  const nonce = "6bf7c7aa-99f7-483c-8e28-18595dd5648b";
+  const write = ["write", directory, file].join("\n");
+  for (const input of [write, write + "\n" + nonce.toUpperCase(), write + "\n../" + nonce, write + "\n" + nonce + "\n"]) {
+    const rejected = launch(command, args, { ...options, input });
+    assert.ifError(rejected.error);
+    assert.deepEqual([rejected.status, rejected.stdout, rejected.stderr], [1, "", ""]);
+  }
+
+  const temporary = path.join(directory, file + "." + nonce);
+  const input = write + "\n" + nonce;
+  try {
+    const opened = launch(command, args, { ...options, input });
+    assert.ifError(opened.error);
+    assert.deepEqual([opened.status, opened.stdout, opened.stderr], [0, "ok", ""]);
+    const empty = fs.lstatSync(temporary, { bigint: true });
+    assert.ok(empty.isFile() && empty.nlink === 1n && empty.ino !== 0n);
+    assert.equal(empty.size, 0n, "the helper prepares a file without receiving payload");
+
+    const checkOwner = [
+      "$ErrorActionPreference = 'Stop'",
+      "try {",
+      "$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true), $false)",
+      "$file = $reader.ReadToEnd()",
+      "$user = [Security.Principal.WindowsIdentity]::GetCurrent().User",
+      "$acl = [IO.File]::GetAccessControl($file)",
+      "$raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)",
+      "if ($raw.Owner.Value -ne $user.Value -or !$acl.AreAccessRulesProtected -or $raw.DiscretionaryAcl.Count -ne 1) { exit 1 }",
+      "$ace = $raw.DiscretionaryAcl[0]",
+      "if ($ace.SecurityIdentifier.Value -ne $user.Value -or $ace.IsCallback -or [int]$ace.AceType -ne 0 -or [int]$ace.AceFlags -ne 0 -or $ace.AccessMask -ne [int][Security.AccessControl.FileSystemRights]::FullControl) { exit 1 }",
+      "[Console]::Out.Write('ok')",
+      "} catch { exit 1 }",
+    ].join("\n");
+    const acl = launch(command, [...args.slice(0, -1), checkOwner], { ...options, input: temporary });
+    assert.ifError(acl.error);
+    assert.deepEqual([acl.status, acl.stdout, acl.stderr], [0, "ok", ""]);
+
+    fs.writeFileSync(temporary, "existing synthetic entry");
+    const collision = launch(command, args, { ...options, input });
+    assert.ifError(collision.error);
+    assert.deepEqual([collision.status, collision.stdout, collision.stderr], [1, "", ""]);
+    assert.equal(fs.readFileSync(temporary, "utf8"), "existing synthetic entry");
+    const after = fs.lstatSync(temporary, { bigint: true });
+    assert.deepEqual([after.dev, after.ino], [empty.dev, empty.ino], "CreateNew leaves the occupied entry intact");
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
 }
