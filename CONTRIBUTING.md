@@ -75,7 +75,7 @@ only when every statement is an erased type-only import, interface or type alias
 mixed/runtime/unknown files keep their records. The summary lists omitted paths.
 No new Sonar exclusion is added. All ten Windows functional members and all
 15 required checks remain. Windows Codex collects coverage in the existing guard
-step with its assertions and 60-minute timeout. Maintained Codex source remains
+step with its assertions and 120-minute timeout. Maintained Codex source remains
 in the c8 `--all` population.
 
 Two exact script discard policies allow numeric isolated queries only outside
