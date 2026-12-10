@@ -23,6 +23,7 @@ const badExitWrapper = [
 const driver = [
   'import cp from "node:child_process";',
   'import fs from "node:fs";',
+  'import path from "node:path";',
   'import { syncBuiltinESMExports } from "node:module";',
   'const [guard, repo, tap, fault, host] = process.argv.slice(1);',
   'const real = cp.spawn;',
@@ -46,6 +47,7 @@ const driver = [
   '      const corrupted = raw.replace(/^# pass (\\d+)$/m, (_, count) => "# pass " + (Number(count) + (phase === "acl" ? 1 : -1)));',
   '      fs.writeFileSync(report, corrupted);',
   '    }',
+  '    if (fs.existsSync(report)) fs.copyFileSync(report, path.basename(report));',
   '  });',
   '  return child;',
   '};',
@@ -98,7 +100,16 @@ function fixture(t: TestContext, fault = "", host = "win32") {
   const commands = path.join(repo, "children.jsonl");
   const children: ChildRun[] = fs.existsSync(commands)
     ? fs.readFileSync(commands, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  for (const child of children) {
+    const stage = path.dirname(child.report);
+    assert.equal(path.dirname(stage), repo);
+    assert.equal(fs.existsSync(stage), false, "report stage must be removed after every result");
+  }
   return { repo, tap, expected, result, children };
+}
+
+function phaseSummary(repo: string, child: ChildRun) {
+  return parseTap(fs.readFileSync(path.join(repo, path.basename(child.report)), "utf8")).summary;
 }
 
 test("Windows runs the ACL fixtures and exact-slot tests serially and keeps full TAP for check and print", t => {
@@ -114,8 +125,8 @@ test("Windows runs the ACL fixtures and exact-slot tests serially and keeps full
   assert.deepEqual(order, labels.flatMap(label => [label + " start", label + " end"]));
   assert.deepEqual(labels.slice(0, -1).sort(), ["cache", "hooks", "slots"]);
   assert.equal(labels.at(-1), "rest");
-  assert.equal(children.every(child => child.report !== tap && fs.existsSync(child.report)), true);
-  assert.deepEqual(children.map(child => parseTap(fs.readFileSync(child.report, "utf8")).summary.tests), [4, 1]);
+  assert.deepEqual(children.map(child => phaseSummary(repo, child).tests), [4, 1]);
+  assert.equal(new Set(children.map(child => path.dirname(child.report))).size, 1);
   const full = fs.readFileSync(tap, "utf8");
   assert.deepEqual(full.match(/^ok \d+ -/gm), ["ok 1 -", "ok 2 -", "ok 3 -", "ok 4 -", "ok 5 -"]);
   const expectedRecords = labels.flatMap(label => label === "hooks" ? [label, SKIP.name] : [label]);
@@ -159,7 +170,7 @@ for (const phase of ["acl", "rest"]) {
     assert.equal(children.length, 2);
     assert.match(result.stderr, /codex-run-guard:.*exited with status 17/i);
     for (const child of children) {
-      const { summary } = parseTap(fs.readFileSync(child.report, "utf8"));
+      const summary = phaseSummary(repo, child);
       assert.ok(summary.pass > 0);
       assert.equal(summary.fail, 0);
     }
@@ -181,8 +192,11 @@ test("Windows refuses a selection that omitted one mandatory isolated file", t =
 });
 
 test("the non-Windows host still selects its tests in one ordinary invocation", t => {
-  const { result, children, tap } = fixture(t, "", "linux");
+  const { repo, result, children, tap } = fixture(t, "", "linux");
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(children, [{ paths: ["codex/*.test.mts", "codex/hooks/*.test.mts"], report: tap, serial: false }]);
+  assert.deepEqual(children.map(({ paths, serial }) => ({ paths, serial })), [
+    { paths: ["codex/*.test.mts", "codex/hooks/*.test.mts"], serial: false },
+  ]);
+  assert.equal(phaseSummary(repo, children[0]).tests, 5);
   assert.equal(parseTap(fs.readFileSync(tap, "utf8")).summary.tests, 5);
 });
