@@ -48,10 +48,10 @@ Keep production configuration out of tests. Tests that need an unavailable platf
 ## SonarQube Cloud coverage
 
 CI collects raw Node V8 coverage in the existing Ubuntu and macOS unit tests,
-nine Windows suites (all except Codex), TypeScript suites and Ubuntu binding probe. Worker
+all ten Windows suites, TypeScript suites and Ubuntu binding probe. Worker
 `src/` uses Istanbul in workerd. The `coverage-report` job requires all
 contributing functional jobs, including Windows Codex, to succeed, validates the
-complete 14-producer coverage set and converts
+complete 15-producer coverage set and converts
 one V8 union with c8 `--all`. Unexecuted maintained Node source contributes zero.
 Worker configuration and shared protocol code remain in the Node population.
 Existing source/test classification, exclusions and the 80% new-code threshold
@@ -74,8 +74,9 @@ counts remain intact. The pinned TypeScript parser omits a whole LCOV record
 only when every statement is an erased type-only import, interface or type alias;
 mixed/runtime/unknown files keep their records. The summary lists omitted paths.
 No new Sonar exclusion is added. All ten Windows functional members and all
-15 required checks remain; Codex alone loses coverage env/manifest/upload, while
-its guard, assertions, 60-minute timeout and maintained c8 --all source stay.
+15 required checks remain. Windows Codex collects coverage in the existing guard
+step with its assertions and 60-minute timeout. Maintained Codex source remains
+in the c8 `--all` population.
 
 Two exact script discard policies allow numeric isolated queries only outside
 the canonical producer root and reserved numeric node-test-mock queries only
@@ -88,14 +89,14 @@ LH 15 to 1, BRF 14 to 3 and BRH 4 to 2, raising branch coverage 28.57% to 66.67%
 metric-policy discontinuity is not real execution gain or a conservative
 percentage guarantee. Undeclared external temp-copy code remains uncredited.
 
-All 14 coverage-producing jobs have prospective runtime cap 1.6 * their
-same-three-main-run median B: Ubuntu/macOS unit, nine Windows suites,
-TypeScript, Ubuntu probe and Worker. Functional Codex remains uninstrumented
-with cap 2085 seconds. Coverage-report consumes reports without collecting its
+The fourteen incumbent coverage-producing jobs keep the prospective runtime cap
+1.6 * their same-three-main-run median B: Ubuntu/macOS unit, nine Windows suites,
+TypeScript, Ubuntu probe and Worker. Windows Codex keeps its 2085-second cap
+with native collection. Coverage-report consumes reports without collecting its
 own coverage, so its assembly cap remains 164 seconds. Preserve historical
-baselines and evaluations; label a new-policy evaluation of an existing run
-with its versioned overlay. No performance gain is implied. New source still
-needs its own run. See the CI contract for provenance and metric limits.
+baselines and evaluations, including the earlier fourteen-producer runs. Label
+a new-policy evaluation of an existing run with its versioned overlay. New
+source needs its own run to verify performance.
 
 See [the CI coverage contract](.github/coverage.md) for producer identities,
 validation, reruns, copy-helper limits and required native/runtime evidence.
