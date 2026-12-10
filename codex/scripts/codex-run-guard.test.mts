@@ -22,8 +22,8 @@ const BEGIN = "codex-run-guard: observed skips (win32) begin";
 const END = "codex-run-guard: observed skips (win32) end";
 const HINT = 'codex-run-guard: a legitimate change updates codex/scripts/codex-run-expected.json "win32" in the same pull request:';
 
-function cli(args: string[], env: NodeJS.ProcessEnv = process.env) {
-  return spawnSync(process.execPath, [guard, ...args], { encoding: "utf8", env });
+function cli(args: string[], env: NodeJS.ProcessEnv = process.env, cwd?: string) {
+  return spawnSync(process.execPath, [guard, ...args], { encoding: "utf8", env, cwd });
 }
 function check(name: string, platform = "win32") {
   return cli(["check", path.join(fixtures, name), "--platform", platform, "--expected", fixtureExpected]);
@@ -38,7 +38,7 @@ function observedBlock(stdout: string): unknown {
   return JSON.parse(lines.slice(lines.indexOf(BEGIN) + 1, lines.indexOf(END)).join("\n"));
 }
 function tempRepo(t: TestContext, script: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-run-guard-"));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "codex-run-guard-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { "test:codex": script } }));
   return dir;
@@ -148,7 +148,7 @@ test("run: a script whose patterns select nothing is red at C1, C2 and C3 (issue
   const dir = tempRepo(t, 'node --test "a/*.test.mts" "b/*.test.mts"');
   fs.mkdirSync(path.join(dir, "a"));
   fs.writeFileSync(path.join(dir, "a", "helper.mts"), "export {};\n");
-  const result = cli(["run", "--platform", "win32", "--repo", dir, "--tap", path.join(dir, "run.tap"), "--expected", fixtureExpected]);
+  const result = cli(["run", "--platform", "win32", "--repo", dir, "--tap", "codex-run.tap", "--expected", fixtureExpected], process.env, dir);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.deepEqual(verdicts(result.stdout), [
     "C1 pattern a/*.test.mts selects no file",
@@ -163,32 +163,34 @@ test("run: a script whose patterns select nothing is red at C1, C2 and C3 (issue
 function passingRepo(t: TestContext) {
   const dir = tempRepo(t, 'node --test "a/*.test.mts"');
   fs.mkdirSync(path.join(dir, "a"));
-  fs.writeFileSync(path.join(dir, "a", "one.test.mts"), 'import { test } from "node:test";\ntest("one", () => {});\n');
+  fs.writeFileSync(path.join(dir, "a", "one.test.mts"),
+    'import fs from "node:fs";\nimport { test } from "node:test";\ntest("one", () => fs.writeFileSync("ran", "yes"));\n');
   const expected = path.join(dir, "expected.json");
   fs.writeFileSync(expected, JSON.stringify({ minTests: 1, skips: { win32: [], linux: [] } }));
-  const tap = path.join(dir, "run.tap");
+  const tap = path.join(dir, "codex-run.tap");
   fs.writeFileSync(tap, "STALE\n");
-  return { args: ["run", "--platform", "linux", "--repo", dir, "--tap", tap, "--expected", expected], dir, tap };
+  const args = ["run", "--platform", "linux", "--expected", expected];
+  return { args, dir, tap };
 }
 
 test("run removes a stale TAP file and writes a fresh one", (t) => {
-  const { args, tap } = passingRepo(t);
-  const result = cli(args);
+  const { args, dir, tap } = passingRepo(t);
+  const result = cli([...args, "--repo", ".", "--tap", "codex-run.tap"], process.env, dir);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.ok(fs.readFileSync(tap, "utf8").startsWith("TAP version 13"));
   assert.match(result.stdout, /codex-run-guard: linux tests=1 skipped=0 todo=0 ok/);
 });
 
 test("run starts its test child without an inherited NODE_TEST_CONTEXT", (t) => {
-  const { args, tap } = passingRepo(t);
-  const result = cli(args, { ...process.env, NODE_TEST_CONTEXT: "child-v8" });
+  const { args, dir, tap } = passingRepo(t);
+  const result = cli([...args, "--repo", dir, "--tap", tap], { ...process.env, NODE_TEST_CONTEXT: "child-v8" }, dir);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.ok(fs.readFileSync(tap, "utf8").startsWith("TAP version 13"));
 });
 
 test("run without --tap writes its TAP under a per-process name in the temp directory", (t) => {
   const { args, dir } = passingRepo(t);
-  const result = cli(args.filter((arg, index) => arg !== "--tap" && args[index - 1] !== "--tap"), { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir });
+  const result = cli([...args, "--repo", dir], { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir }, dir);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.ok(fs.readFileSync(path.join(dir, `kherep-codex-run-${result.pid}.tap`), "utf8").startsWith("TAP version 13"));
 });
@@ -196,9 +198,96 @@ test("run without --tap writes its TAP under a per-process name in the temp dire
 test("run passes a failing test status through and gives no verdict", (t) => {
   const { args, dir } = passingRepo(t);
   fs.writeFileSync(path.join(dir, "a", "two.test.mts"), 'import { test } from "node:test";\ntest("two", () => { throw new Error("red"); });\n');
-  const result = cli(args);
+  const result = cli([...args, "--repo", dir, "--tap", "codex-run.tap"], process.env, dir);
   assert.equal(result.status, 1);
   assert.ok(!result.stdout.includes("codex-run-guard:"), result.stdout);
+});
+
+test("run refuses a repository other than its checkout or launch directory before starting tests", (t) => {
+  const { args, dir, tap } = passingRepo(t);
+  const foreign = passingRepo(t);
+  const result = cli([...args, "--repo", foreign.dir, "--tap", tap], process.env, dir);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /--repo .* launching directory/);
+  assert.equal(fs.readFileSync(tap, "utf8"), "STALE\n");
+  assert.equal(fs.existsSync(path.join(foreign.dir, "ran")), false);
+});
+
+test("run refuses a foreign named TAP before starting tests or changing files", (t) => {
+  const { args, dir, tap } = passingRepo(t);
+  const foreign = passingRepo(t);
+  const result = cli([...args, "--repo", dir, "--tap", foreign.tap], process.env, dir);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /--tap .*codex-run\.tap/);
+  assert.equal(fs.readFileSync(tap, "utf8"), "STALE\n");
+  assert.equal(fs.readFileSync(foreign.tap, "utf8"), "STALE\n");
+  assert.equal(fs.existsSync(path.join(dir, "ran")), false);
+});
+
+test("run refuses a linked TAP and leaves its target intact", (t) => {
+  const { args, dir, tap } = passingRepo(t);
+  const target = path.join(dir, "keep");
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, "marker"), "KEEP\n");
+  fs.unlinkSync(tap);
+  // Junctions let the same check exercise a link on Windows without file-symlink privileges.
+  fs.symlinkSync(target, tap, process.platform === "win32" ? "junction" : "dir");
+  const result = cli([...args, "--repo", dir, "--tap", tap], process.env, dir);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /TAP destination .*ordinary file/);
+  assert.equal(fs.lstatSync(tap).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(path.join(target, "marker"), "utf8"), "KEEP\n");
+  assert.equal(fs.existsSync(path.join(dir, "ran")), false);
+});
+
+test("run refuses a directory at the canonical TAP filename", (t) => {
+  const { args, dir, tap } = passingRepo(t);
+  fs.unlinkSync(tap);
+  fs.mkdirSync(tap);
+  const result = cli([...args, "--repo", dir, "--tap", tap], process.env, dir);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /TAP destination .*ordinary file/);
+  assert.equal(fs.lstatSync(tap).isDirectory(), true);
+  assert.equal(fs.existsSync(path.join(dir, "ran")), false);
+});
+
+test("run preserves a report destination created after the tests start", (t) => {
+  const { args, dir, tap } = passingRepo(t);
+  fs.writeFileSync(path.join(dir, "a", "one.test.mts"),
+    'import fs from "node:fs";\nimport { test } from "node:test";\ntest("one", () => { fs.writeFileSync("codex-run.tap", "KEEP\\n", { flag: "wx" }); });\n');
+  const result = cli([...args, "--repo", dir, "--tap", tap], process.env, dir);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /EEXIST/);
+  assert.equal(fs.readFileSync(tap, "utf8"), "KEEP\n");
+  assert.doesNotMatch(result.stdout, /todo=0 ok/);
+});
+
+test("run accepts the exact Actions runner temp TAP name only within GitHub Actions", (t) => {
+  const { args, dir, tap } = passingRepo(t);
+  const runner = passingRepo(t);
+  const temp = path.join(dir, "os-temp");
+  fs.mkdirSync(temp);
+  const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, RUNNER_TEMP: runner.dir };
+  const runnerArgs = [...args, "--repo", dir, "--tap", runner.tap];
+  const outsideActions = cli(runnerArgs, { ...env, GITHUB_ACTIONS: "false" }, dir);
+  assert.equal(outsideActions.status, 2, outsideActions.stdout + outsideActions.stderr);
+  assert.equal(fs.readFileSync(runner.tap, "utf8"), "STALE\n");
+  assert.equal(fs.existsSync(path.join(dir, "ran")), false);
+  const inActions = cli(runnerArgs, { ...env, GITHUB_ACTIONS: "true" }, dir);
+  assert.equal(inActions.status, 0, inActions.stdout + inActions.stderr);
+  assert.match(fs.readFileSync(runner.tap, "utf8"), /# pass 1/);
+  assert.equal(fs.readFileSync(tap, "utf8"), "STALE\n");
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test("run accepts the exact named TAP in OS temp without GitHub Actions", (t) => {
+  const { args, dir, tap } = passingRepo(t);
+  const temp = passingRepo(t);
+  const env = { ...process.env, TMPDIR: temp.dir, TEMP: temp.dir, TMP: temp.dir, GITHUB_ACTIONS: "false" };
+  const result = cli([...args, "--repo", dir, "--tap", temp.tap], env, dir);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(fs.readFileSync(temp.tap, "utf8"), /# pass 1/);
+  assert.equal(fs.readFileSync(tap, "utf8"), "STALE\n");
 });
 
 function timedRun(dir: string, tap: string, minTests = 1) {
@@ -259,8 +348,9 @@ test("timed run applies the TAP guard after the worker exits successfully", (t) 
 });
 
 test("run refuses an unknown platform before starting any test", (t) => {
-  const { args, tap } = passingRepo(t);
-  const result = cli(args.map((arg) => (arg === "linux" ? "darwin" : arg)));
+  const { args, dir, tap } = passingRepo(t);
+  const run = args.map((arg) => (arg === "linux" ? "darwin" : arg));
+  const result = cli([...run, "--repo", dir, "--tap", tap], process.env, dir);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /no expectation for platform darwin/);
   assert.equal(fs.readFileSync(tap, "utf8"), "STALE\n");

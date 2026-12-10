@@ -1,7 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-import { errorMessage } from "../../bootstrap/shape.mts";
+import { errorCode, errorMessage } from "../../bootstrap/shape.mts";
 import { combineTapReports } from "./codex-run-tap.mts";
 import { prepareWorkerTiming, WORKER_TIMING_ENV } from "./codex-run-worker-timing.mts";
 
@@ -27,7 +29,6 @@ interface Phase {
 }
 
 async function runPhase(phase: Phase, run: RunSelection, env: NodeJS.ProcessEnv): Promise<number> {
-  fs.rmSync(phase.tap, { force: true });
   const args = ["--test", "--test-reporter=spec", "--test-reporter-destination=stdout",
     "--test-reporter=tap", "--test-reporter-destination=" + phase.tap];
   if (phase.serial) args.push("--test-concurrency=1");
@@ -67,18 +68,34 @@ function fail(reason: string): void {
   console.error("codex-run-guard: " + reason);
 }
 
-export async function runSelectedTests(run: RunSelection): Promise<number> {
-  // An inherited NODE_TEST_CONTEXT=child-v8 suppresses the reporter output.
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  delete env[WORKER_TIMING_ENV];
-  const ordinaryPhase = { tap: run.tap, args: run.patterns, files: run.selectFiles };
-  if (!run.isolateWindowsAcl) return runPhase(ordinaryPhase, run, env);
+function invalidateReport(tap: string): void {
+  const previous = fs.lstatSync(tap, { throwIfNoEntry: false });
+  if (previous === undefined) return;
+  if (!previous.isFile()) throw new Error("TAP destination must be an ordinary file: " + tap);
+  fs.unlinkSync(tap);
+}
 
-  fs.rmSync(run.tap, { force: true });
+async function runOrdinary(phase: Phase, run: RunSelection, env: NodeJS.ProcessEnv): Promise<string | number> {
+  const status = await runPhase(phase, run, env);
+  try {
+    const report = fs.readFileSync(phase.tap, "utf8");
+    fs.writeFileSync(run.tap, report, { flag: "wx" });
+    return status || report;
+  } catch (error) {
+    if (status === 0) throw error;
+    // A failing child may exit before its TAP reporter opens the file.
+    if (errorCode(error) !== "ENOENT") fail(errorMessage(error));
+    return status;
+  }
+}
+
+async function runInStage(stage: string, run: RunSelection, env: NodeJS.ProcessEnv): Promise<string | number> {
+  const ordinary = { tap: path.join(stage, "ordinary.tap"), args: run.patterns, files: run.selectFiles };
+  if (!run.isolateWindowsAcl) return runOrdinary(ordinary, run, env);
+
   const selected = run.selectFiles();
   // Keep the ordinary empty-run report for the existing C1, C2 and C3 diagnostics.
-  if (selected.length === 0) return runPhase(ordinaryPhase, run, env);
+  if (selected.length === 0) return runOrdinary(ordinary, run, env);
   const missing = WINDOWS_ACL_FILES.filter(file => !selected.includes(file));
   if (missing.length) {
     fail("Windows ACL tests missing from selection: " + missing.join(", "));
@@ -90,8 +107,8 @@ export async function runSelectedTests(run: RunSelection): Promise<number> {
     return 2;
   }
   const phases = [
-    { name: "isolated Windows ACL tests", tap: run.tap + ".acl.tap", args: WINDOWS_ACL_FILES, files: () => WINDOWS_ACL_FILES, serial: true },
-    { name: "remaining Windows tests", tap: run.tap + ".rest.tap", args: rest, files: () => rest },
+    { name: "isolated Windows ACL tests", tap: path.join(stage, "acl.tap"), args: WINDOWS_ACL_FILES, files: () => WINDOWS_ACL_FILES, serial: true },
+    { name: "remaining Windows tests", tap: path.join(stage, "rest.tap"), args: rest, files: () => rest },
   ];
   let result = 0;
   const completed: { name: string; tap: string; status: number }[] = [];
@@ -108,10 +125,26 @@ export async function runSelectedTests(run: RunSelection): Promise<number> {
       try { return { name, status, text: fs.readFileSync(tap, "utf8") }; }
       catch (error) { throw new Error(name + " TAP unavailable: " + errorMessage(error)); }
     });
-    fs.writeFileSync(run.tap, combineTapReports(reports), { flag: "wx" });
+    const report = combineTapReports(reports);
+    fs.writeFileSync(run.tap, report, { flag: "wx" });
+    return result || report;
   } catch (error) {
     fail(errorMessage(error));
     return result || 2;
   }
-  return result;
+}
+
+// Return the published TAP on child success, or the failing exit status.
+export async function runSelectedTests(run: RunSelection): Promise<string | number> {
+  invalidateReport(run.tap);
+  const stage = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "kherep-codex-report-"));
+  try {
+    // An inherited NODE_TEST_CONTEXT=child-v8 suppresses the reporter output.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    delete env[WORKER_TIMING_ENV];
+    return await runInStage(stage, run, env);
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
 }
