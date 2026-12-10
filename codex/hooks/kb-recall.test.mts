@@ -24,7 +24,13 @@ function hit(hits = [row()], truncated = false): string {
 const empty = (truncated = false): string =>
   JSON.stringify({ status: "no match", count: 0, truncated, hits: [] });
 
-function harness(t: TestContext, result: BrokerResult = { exit: 0, stdout: hit(), stderr: MODEL }) {
+// A broker record with a cache stamp as its last field.
+const stamped = (record: string, cache: unknown): string => record.slice(0, -1) + ',"cache":' + JSON.stringify(cache) + "}";
+const STAMP = { binding: "a".repeat(64), reused: false };
+const CACHE = { KHEREP_RECALL_CACHE_BINDING: "0".repeat(64) };
+const NO_MATCH = MODEL.replace("hit", "no match");
+
+function harness(t: TestContext, result: BrokerResult = { exit: 0, stdout: hit(), stderr: MODEL }, extraEnv: Record<string, string> = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "kherep-recall-"));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const workspace = path.join(root, "workspace");
@@ -36,7 +42,7 @@ function harness(t: TestContext, result: BrokerResult = { exit: 0, stdout: hit()
   writeFileSync(path.join(home, "kherep", "confluence.json"), '{"spaceKey":"KB","spaceId":"90"}');
   writeFileSync(broker, "throw new Error('fixture requires its injected broker');\n");
   const env = { KHEREP_WORKSPACE: workspace, CODEX_HOME: home,
-    KHEREP_CREDENTIALS_ROOT: path.join(workspace, "synthetic-vault") };
+    KHEREP_CREDENTIALS_ROOT: path.join(workspace, "synthetic-vault"), ...extraEnv };
   const calls: string[][] = [];
   const traces: string[] = [];
   const queries: string[] = [];
@@ -47,7 +53,8 @@ function harness(t: TestContext, result: BrokerResult = { exit: 0, stdout: hit()
       async run(file, args, options) {
         assert.equal(file, process.execPath);
         assert.equal(options.cwd, workspace);
-        assert.equal(options.timeoutMs, 15000);
+        // On Windows a cache binding shortens the broker deadline to the cached recall budget.
+        if (!extraEnv.KHEREP_RECALL_CACHE_BINDING) assert.equal(options.timeoutMs, 15000);
         queries.push(options.query ?? "");
         assert.equal(options.env.KHEREP_RECALL, "off");
         calls.push(args.slice(1));
@@ -174,6 +181,7 @@ const malformed: Record<string, BrokerResult> = {
   "duplicate hit": { exit: 0, stdout: hit([row(), row()]), stderr: MODEL },
   "excess hit": { exit: 0, stdout: hit(Array.from({ length: 6 }, (_, i) => row(String(100 + i)))), stderr: MODEL },
   "truncated zero": { exit: 1, stdout: empty(true), stderr: MODEL.replace("hit", "no match") },
+  "unsolicited cache stamp": { exit: 0, stdout: stamped(hit(), STAMP), stderr: MODEL },
 };
 
 for (const [name, result] of Object.entries(malformed)) {
@@ -184,6 +192,33 @@ for (const [name, result] of Object.entries(malformed)) {
     assert.doesNotMatch(f.traces.join("\n"), /DO-NOT-PRINT|synthetic dispatch/);
   });
 }
+
+test("a cache stamp is accepted only on a hit with the exact two-field shape", async (t) => {
+  // Unreadable evidence keeps the accepted hit out of the optional cache write.
+  const unverified = [{ ...row(), evidence: "evidence UNKNOWN - labels not readable" }];
+  const accepted = harness(t, { exit: 0, stdout: stamped(hit(unverified), STAMP), stderr: MODEL }, CACHE);
+  assert.equal((await accepted.fetch())?.status, "hit");
+  assert.deepEqual(accepted.calls[0].slice(-2), ["--format", "recall-cache-v1"]);
+  const unstamped = harness(t, { exit: 1, stdout: empty(), stderr: NO_MATCH }, CACHE);
+  assert.equal((await unstamped.fetch())?.status, "empty");
+  for (const result of [
+    { exit: 1, stdout: stamped(empty(), STAMP), stderr: NO_MATCH },
+    { exit: 0, stdout: stamped(hit(), { ...STAMP, extra: true }), stderr: MODEL },
+    { exit: 0, stdout: stamped(hit(), { ...STAMP, binding: "A".repeat(64) }), stderr: MODEL },
+    { exit: 0, stdout: stamped(hit(), { ...STAMP, reused: "false" }), stderr: MODEL },
+    { exit: 0, stdout: stamped(hit(), null), stderr: MODEL },
+  ]) {
+    const f = harness(t, result, CACHE);
+    assert.deepEqual(await f.fetch(), { status: "unavailable", text: "KB RECALL unavailable: invalid broker result" }, result.stdout);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("a reused cache stamp without a stored ranking is not trusted", async (t) => {
+  const f = harness(t, { exit: 0, stdout: stamped(hit(), { ...STAMP, reused: true }), stderr: MODEL }, CACHE);
+  assert.deepEqual(await f.fetch(), { status: "unavailable", text: "KB RECALL unavailable: invalid broker result" });
+  assert.deepEqual(f.queries.map(query => Object.keys(JSON.parse(query))), [["version", "query"]]);
+});
 
 test("broker unavailability, timeout and process errors produce fixed reasons without raw diagnostics", async (t) => {
   for (const [result, expected] of [

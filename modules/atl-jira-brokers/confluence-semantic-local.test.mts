@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { LOCAL_RANKING, rankingBackend } from "../../codex/hooks/kb-recall-evidence.mts";
 import { ScorerError } from "./confluence-local-scorer.mts";
@@ -627,3 +627,73 @@ test("local recall refuses cached IDs when a pinned artifact changes without cha
   assert.equal(attempt.result, undefined);
   assert.equal(s.scorer.scored.length, scored);
 });
+
+// A recall that ranked once and returned its binding; `tick` replaces the
+// clock of the broker process for one scenario.
+async function primedRecall(t: TestContext) {
+  const start = Date.now();
+  const time: { clock: number; tick?: () => number } = { clock: start };
+  const s = setup({}, { env: RECALL, start, now: () => time.tick?.() ?? time.clock });
+  t.after(s.remove);
+  const first: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  s.deps.recallCache = first;
+  const ranked = await s.search();
+  assert.equal(ranked.error, undefined);
+  assert.equal(first.result?.reused, false);
+  const hint = { binding: first.result!.binding, ids: ranked.items!.map(item => item.id), truncated: false, createdAt: start };
+  const scored = s.scorer.scored.length;
+  const deadline = start + 12_000;
+  const refuse = async (cache: RecallRankingCache, expected: RegExp) => {
+    s.deps.recallCache = cache;
+    const result = await s.search();
+    assert.match(result.error ?? "", expected);
+    assert.deepEqual(result.items, []);
+    assert.equal(cache.result, undefined);
+    assert.equal(s.scorer.scored.length, scored);
+  };
+  return { s, start, time, hint, deadline, refuse };
+}
+
+test("local recall rechecks the deadline and memory before revalidating cached labels", async (t) => {
+  const p = await primedRecall(t);
+  let labelChecks = 0;
+  const revalidateLabels = async () => { labelChecks++; return true; };
+  await p.refuse({ scope: "test-scope", revalidateLabels,
+    get hint() { p.time.clock = p.deadline; return p.hint; } }, /exceeded 12 s before revalidating cached labels/);
+  p.time.clock = p.start;
+  let reads = 0;
+  p.s.deps.localRanker!.freemem = () => (++reads === 1 ? 8 : 1) * GB;
+  await p.refuse({ scope: "test-scope", hint: p.hint, revalidateLabels }, /not enough free memory/);
+  assert.equal(reads, 2);
+  assert.equal(labelChecks, 0);
+});
+
+test("local recall applies a device override and the deadline that arrive during label checks", async (t) => {
+  const p = await primedRecall(t);
+  await p.refuse({ scope: "test-scope", hint: p.hint, async revalidateLabels() {
+    p.s.deps.env!.KHEREP_LOCAL_DEVICE = "cpu";
+    return true;
+  } }, new RegExp(GPU_REQUIRED));
+  delete p.s.deps.env!.KHEREP_LOCAL_DEVICE;
+  let reads = 0, labelChecks = 0;
+  p.s.deps.localRanker!.freemem = () => {
+    if (++reads === 3) p.time.clock = p.deadline;
+    return 16 * GB;
+  };
+  await p.refuse({ scope: "test-scope", hint: p.hint, async revalidateLabels() { labelChecks++; return true; } },
+    /exceeded 12 s while revalidating cached labels/);
+  assert.deepEqual([reads, labelChecks], [3, 1]);
+});
+
+// The third cache clock read is the final freshness check before the file
+// verification; the broker clock reaches the deadline on its next calls.
+for (const [late, expected] of [[1, /before verifying cached model files/], [2, /while verifying cached model files/], [3, /before the model loaded/]] as const) {
+  test("local recall stops at the deadline around the cached model file check (" + late + ")", async (t) => {
+    const p = await primedRecall(t);
+    let cacheReads = 0, reads = 0;
+    p.time.tick = () => cacheReads >= 3 && ++reads >= late ? p.deadline : p.time.clock;
+    await p.refuse({ scope: "test-scope", hint: p.hint, now: () => { cacheReads++; return p.hint.createdAt; },
+      revalidateLabels: async () => true }, expected);
+    assert.deepEqual([cacheReads, reads], [3, late]);
+  });
+}

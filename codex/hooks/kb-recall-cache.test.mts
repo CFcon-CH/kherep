@@ -269,3 +269,65 @@ test("colliding rank slots never return another query's stored IDs", async t => 
   assert.equal(store.read(swapped.createdAt), undefined);
   assert.deepEqual(other.read(swapped.createdAt), swapped);
 });
+
+test("POSIX read rejects an unsafe slot file and a file that changes while it is read", {
+  skip: process.platform === "win32",
+}, async t => {
+  const { dir, store } = fixture(t);
+  await store.write(HINT, HINT.createdAt);
+  const [name] = fs.readdirSync(dir);
+  const slot = path.join(dir, name);
+  fs.chmodSync(slot, 0o644);
+  assert.equal(store.read(HINT.createdAt), undefined);
+  fs.chmodSync(slot, 0o600);
+  assert.deepEqual(store.read(HINT.createdAt), HINT);
+  // A second link appears after the open, then only after the read.
+  const fstat = fs.fstatSync;
+  for (const changedCall of [1, 2]) {
+    let calls = 0;
+    const changed = t.mock.method(fs, "fstatSync", ((fd: number) => {
+      const stat = fstat(fd);
+      if (++calls === changedCall) stat.nlink = 2;
+      return stat;
+    }) as typeof fs.fstatSync);
+    assert.equal(store.read(HINT.createdAt), undefined);
+    assert.equal(calls, changedCall);
+    changed.mock.restore();
+  }
+  assert.deepEqual(store.read(HINT.createdAt), HINT);
+});
+
+test("an invalid hint is never written", async t => {
+  const { dir, store } = fixture(t);
+  await store.write({ ...HINT, ids: [] }, HINT.createdAt);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test("POSIX write gives up on an over-deep home and on a failed publication, leaving no temporary file", {
+  skip: process.platform === "win32",
+}, async t => {
+  const { home, dir, store } = fixture(t);
+  const deep = path.join(home, ...Array.from({ length: 64 }, () => "d"));
+  fs.mkdirSync(deep, { recursive: true, mode: 0o700 });
+  await rankingCache(deep, SCOPE).write(HINT, HINT.createdAt);
+  assert.equal(fs.existsSync(path.join(deep, ".cache")), false);
+  await store.write(HINT, HINT.createdAt);
+  assert.deepEqual(store.read(HINT.createdAt), HINT);
+
+  const [name] = fs.readdirSync(dir);
+  const slot = path.join(dir, name);
+  fs.rmSync(slot);
+  fs.mkdirSync(slot, { mode: 0o700 });
+  await store.write(HINT, HINT.createdAt);
+  assert.deepEqual(fs.readdirSync(dir), [name]);
+  assert.equal(store.read(HINT.createdAt), undefined);
+
+  // The temporary file is already gone when its removal is attempted.
+  fs.rmdirSync(slot);
+  t.mock.method(fs, "renameSync", ((from: fs.PathLike) => {
+    fs.rmSync(from);
+    throw new Error("synthetic publication failure");
+  }) as typeof fs.renameSync);
+  await store.write(HINT, HINT.createdAt);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});

@@ -262,6 +262,27 @@ test("run preserves a report destination created after the tests start", (t) => 
   assert.doesNotMatch(result.stdout, /todo=0 ok/);
 });
 
+test("run reports a blocked report destination when the tests also fail", (t) => {
+  const { args, dir, tap } = passingRepo(t);
+  fs.writeFileSync(path.join(dir, "a", "one.test.mts"),
+    'import fs from "node:fs";\nimport { test } from "node:test";\ntest("one", () => { fs.writeFileSync("codex-run.tap", "KEEP\\n", { flag: "wx" }); throw new Error("red"); });\n');
+  const result = cli([...args, "--repo", dir, "--tap", tap], process.env, dir);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /codex-run-guard: .*EEXIST/);
+  assert.equal(fs.readFileSync(tap, "utf8"), "KEEP\n");
+  assert.doesNotMatch(result.stdout, /codex-run-guard:/);
+});
+
+test("run from its own checkout still refuses a TAP name other than codex-run.tap", (t) => {
+  const { args, dir } = passingRepo(t);
+  const elsewhere = path.join(dir, "elsewhere.tap");
+  const result = cli([...args, "--repo", repo, "--tap", elsewhere], process.env, dir);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /--tap must name codex-run\.tap/);
+  assert.equal(fs.existsSync(elsewhere), false);
+  assert.equal(fs.existsSync(path.join(dir, "ran")), false);
+});
+
 test("run accepts the exact Actions runner temp TAP name only within GitHub Actions", (t) => {
   const { args, dir, tap } = passingRepo(t);
   const runner = passingRepo(t);
