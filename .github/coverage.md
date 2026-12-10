@@ -12,7 +12,7 @@ The 15 required coverage producers are Ubuntu `unit`, `unit-macos`, ten
 producers plus one Worker producer. Windows coverage derives from `SHARDS` in
 `bootstrap/ci-shard.mts` plus `hooks`, `control-plane` and `codex`. The
 `unit-windows-codex` artifact comes from the existing Windows guard invocation
-with its assertions and 60-minute timeout. Its functional failure blocks both
+with its assertions and 120-minute timeout. Its functional failure blocks both
 the required Windows aggregate and coverage-report through the complete
 `unit-windows` dependency. The 15 required checks remain a separate set; c8
 `--all` still includes maintained Codex source.

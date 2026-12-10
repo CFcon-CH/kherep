@@ -195,9 +195,11 @@ jobs:
         # the list in codex/scripts/codex-run-expected.json. No npm ci: nothing
         # under codex/ imports a package. Default node --test concurrency, as on
         # ubuntu; the step timeout turns a hang (the #535 lock-holder class) into
-        # a failure instead of the 360-minute job default. Green runs take 36-39
-        # minutes on windows-latest, so 40 minutes failed a run that did not hang.
-        timeout-minutes: 60
+        # a failure instead of the 360-minute job default. Without coverage, green
+        # runs took 45-60 minutes on windows-latest in December 2026. With
+        # NODE_V8_COVERAGE, run 48488087948 was still running tests when it hit
+        # 60 minutes, so the step allows 120.
+        timeout-minutes: 120
         env:
           NODE_V8_COVERAGE: ${{ runner.temp }}/kherep-coverage/unit-windows-${{ matrix.suite }}/raw
         run: node codex/scripts/codex-run-guard.mts run --platform win32 --tap "${{ runner.temp }}/codex-run.tap"

@@ -90,7 +90,7 @@ test("Windows Codex collects step-local coverage with the existing functional ga
     assert.equal(uploadAllowed(upload, "success", true, suite), false);
   }
   const codex = blocks.find(block => block.startsWith("Codex projection suites and run guard (Windows"))!;
-  assert.match(codex, /timeout-minutes: 60/);
+  assert.match(codex, /timeout-minutes: 120/);
   assert.match(codex, /node codex\/scripts\/codex-run-guard\.mts run --platform win32 --tap/);
   const artifact = "${{ runner.temp }}/kherep-coverage/unit-windows-${{ matrix.suite }}";
   assert(codex.includes("\n        env:\n          NODE_V8_COVERAGE: " + artifact + "/raw\n        run: "));
