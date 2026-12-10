@@ -29,6 +29,13 @@
       { "name": "full install retires the previous Codex transport and keeps operator-edited files", "reason": "no predecessor history" }
     ],
     "linux": [
+      { "name": "a stalled Windows optional ACL write cannot hold a validated cold-cache hit", "reason": null },
+      { "name": "a Windows writer delayed during ACL verification cannot replace a newer slot", "reason": null },
+      { "name": "a Windows cache slot can refresh after the previous writer dies", "reason": null },
+      { "name": "an older Windows completion starting late leaves the newer same-key rank slot intact", "reason": null },
+      { "name": "Windows cache helper accepts a literal UTF-8 frame and rejects malformed requests", "reason": null },
+      { "name": "Windows ACL timeouts still leave the broker and optional write inside the recall deadline", "reason": null },
+      { "name": "a later hook fixture sees the original default and named child-process exports", "reason": null },
       { "name": "native cmd passes the packaged marketplace path as one benign argument", "reason": null },
       { "name": "codex execpolicy loads the Windows launcher rule and allows only msg subcommands", "reason": "codex is not on PATH" },
       { "name": "codex execpolicy loads the macOS launcher rule and allows only msg subcommands", "reason": "codex is not on PATH" },

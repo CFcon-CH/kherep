@@ -326,7 +326,7 @@ function withoutCreateGate(source: string): { rest: string; regions: string[] } 
 // loosening the exact comparison of the remaining broker implementations.
 function withoutCodexRecall(source: string): string {
   const regions: [RegExp, string][] = [
-    [/^  search: \{ required: \{ space: "<key>", query: "<terms>" \}, optional: \{ limit: "<n>", format: "recall" \} \},$/m,
+    [/^  search: \{ required: \{ space: "<key>", query: "<terms>" \}, optional: \{ limit: "<n>", format: "recall\|recall-cache-v1" \} \},$/m,
       '  search: { required: { space: "<key>", query: "<terms>" }, optional: { limit: "<n>" } },'],
     [/^async function readRecallQuery\(\): Promise<Uint8Array> \{\n[\s\S]+?\n\}\n\n(?=export async function runCli)/m, ""],
     [/^    readRecallQuery: injected\.readRecallQuery \?\? readRecallQuery,\n/m, ""],

@@ -22,7 +22,8 @@ const OBS = { sessionId: "synthetic", turnId: "turn", title: "Synthetic garden r
 
 function harness(t: TestContext, options: {
   backend?: string; platform?: string; key?: string; id?: string; site?: string; title?: string; emptyCandidates?: boolean;
-  auth?: boolean; output?: string; scope?: string | null; publishing?: boolean;
+  auth?: boolean; token?: string; catalogDenied?: boolean; principal?: string; label?: string; labelDenied?: boolean; hidden?: boolean;
+  now?: () => number; onLabels?: () => void; output?: string; scope?: string | null; publishing?: boolean;
 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kherep-terra-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -41,20 +42,22 @@ function harness(t: TestContext, options: {
   const twgArgs: string[][] = [];
   const env = { CODEX_HOME: home, [CRED]: "synthetic-binding", KHEREP_ATL_SITE: options.site ?? SITE,
     KHEREP_SEMANTIC_BACKEND: options.backend, KHEREP_TWG_BIN: 'offline-test-no-live-twg' };
-  const context: ConfluenceContext = { env, credEnv: CRED, session: {}, now: Date.now,
-    readFile: async () => "client_id: synthetic\nclient_secret: synthetic",
+  const context: ConfluenceContext = { env, credEnv: CRED, session: {}, now: options.now ?? Date.now,
+    readFile: async () => "client_id: " + (options.principal ?? "synthetic") + "\nclient_secret: synthetic",
     fetch: async (url, init) => {
       const route = new URL(url).pathname;
       calls.push(init?.method === "POST" && route !== "/oauth/token" ? "write" : route);
+      if (route.endsWith("/labels")) options.onLabels?.();
+      if (route.endsWith("/labels") && options.labelDenied) return Response.json({}, { status: 403 });
       const json = route === "/oauth/token" ? { access_token: "atlassian-synthetic", expires_in: 3600 }
         : url === SITE + "/_edge/tenant_info" ? { cloudId: "synthetic" }
         : route.endsWith("/spaces") ? { results: [{ ...SPACE, id: options.id ?? SPACE.id, key: options.key ?? SPACE.key }] }
-        : /\/spaces\/\d+\/pages$/.test(route) ? { results: [{ ...PAGE, title: options.title ?? PAGE.title, spaceId: options.id ?? SPACE.id }] }
+        : /\/spaces\/\d+\/pages$/.test(route) ? { results: options.hidden ? [] : [{ ...PAGE, title: options.title ?? PAGE.title, spaceId: options.id ?? SPACE.id }] }
         : route.endsWith("/search") ? { results: options.emptyCandidates ? [] : [
           { content: { id: PAGE.id, title: "Discarded API title" }, excerpt: "Synthetic café." },
           { content: { id: "77", title: "Out of scope" }, excerpt: "SYNTHETIC-OUT-OF-SCOPE" },
         ] }
-        : route.endsWith("/labels") ? { results: [{ name: "evidence-confirmed" }] }
+        : route.endsWith("/labels") ? { results: [{ name: options.label ?? "evidence-confirmed" }] }
         : route.endsWith("/pages/21") ? { ...PAGE, status: "current" }
         : assert.fail("unexpected synthetic Atlassian request");
       return Response.json(json);
@@ -71,18 +74,20 @@ function harness(t: TestContext, options: {
       accessToken: async () => {
         calls.push("app-auth");
         if (options.auth === false) throw new Error("sensitive-marker");
-        return "synthetic-app-token";
+        return options.token ?? "synthetic-app-token";
       },
       fetch: async (_url: string | URL | Request, init: RequestInit = {}) => {
         calls.push(init.method === "POST" ? "app-inference" : "app-catalog");
         requests.push(init);
         return init.method === "POST"
           ? stream(options.output ?? completed([message('{"ranked":[1]}')], TERRA))
+          : options.catalogDenied ? Response.json({}, { status: 403 })
           : Response.json({ models: [{ slug: TERRA, visibility: "list" }] });
       },
     },
   };
-  const run = (args = ARGS) => runCli(args, { ...context, semanticIO,
+  const run = (args = ARGS, input?: string) => runCli(args, { ...context, semanticIO,
+    ...(input !== undefined && { readRecallQuery: async () => Buffer.from(input) }),
     log: line => output.push(line), logError: line => errors.push(line) });
   const candidates = (request: unknown = OBS) => observationBroker(home, context, { semanticIO }).candidates(request);
   const providerCalls = () => calls.filter(call => call === "twg" || call.startsWith("app-"));
@@ -263,4 +268,202 @@ test("search consumes the bounded recall query from stdin marker without changin
   assert.equal(await runCli(args, { ...f.context, semanticIO: f.semanticIO,
     readRecallQuery: async () => Buffer.from(QUERY), log() {}, logError() {} }), 0);
   assert.match(String(f.requests[1].body), /Query: synthetic violet flowers/);
+});
+
+test("versioned recall reuses a positive ranking only after current catalog, pool, and labels", async t => {
+  const f = harness(t);
+  const run = (hint?: object) => f.run(
+    ["search", "--space", SPACE.key, "--query", "-", "--limit", "5", "--format", "recall-cache-v1"],
+    JSON.stringify({ version: 1, query: QUERY, ...(hint && { hint }) }),
+  );
+  assert.equal(await run(), 0);
+  const first = JSON.parse(f.output.at(-1)!);
+  assert.equal(first.status, "hit");
+  assert.equal(first.hits[0].id, PAGE.id);
+  assert.match(first.cache.binding, /^[0-9a-f]{64}$/);
+  assert.equal(first.cache.reused, false);
+
+  const hint = { binding: first.cache.binding, ids: [PAGE.id], truncated: first.truncated, createdAt: Date.now() };
+  assert.equal(await run(hint), 0);
+  const second = JSON.parse(f.output.at(-1)!);
+  assert.deepEqual(second.hits, first.hits);
+  assert.equal(second.cache.reused, true);
+  assert.equal(second.truncated, first.truncated);
+  assert.deepEqual(f.providerCalls(), ["app-auth", "app-catalog", "app-inference", "app-auth", "app-catalog"]);
+  assert.equal(f.calls.filter(call => call.endsWith("/search")).length, 2);
+  assert.equal(f.calls.filter(call => call.endsWith("/labels")).length, 2);
+});
+
+const CACHE_ARGS = ["search", "--space", SPACE.key, "--query", "-", "--limit", "5", "--format", "recall-cache-v1"];
+function recallFrame(hint?: object): string {
+  return JSON.stringify({ version: 1, query: QUERY, ...(hint && { hint }) });
+}
+
+test("recall expires at 600 seconds and rechecks labels without extending a hit", async t => {
+  let clock = 2_000_000;
+  const config: Parameters<typeof harness>[1] = { now: () => clock };
+  const f = harness(t, config);
+  assert.equal(await f.run(CACHE_ARGS, recallFrame()), 0);
+  const binding = JSON.parse(f.output.at(-1)!).cache.binding;
+  const hint = { binding, ids: [PAGE.id], truncated: false, createdAt: clock };
+  config.label = "evidence-refuted";
+  clock += 599_000;
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+  const second = JSON.parse(f.output.at(-1)!);
+  assert.equal(second.cache.reused, true);
+  assert.equal(second.hits[0].evidence, "evidence-refuted");
+  clock += 1_000;
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+  assert.equal(JSON.parse(f.output.at(-1)!).cache.reused, false);
+  assert.equal(await f.run(CACHE_ARGS, recallFrame({ ...hint, createdAt: clock + 1 })), 0);
+  assert.equal(JSON.parse(f.output.at(-1)!).cache.reused, false);
+  assert.equal(f.providerCalls().filter(call => call === "app-inference").length, 3);
+});
+
+test("recall misses when grant, principal, workspace or candidate content changes, and denies a revoked grant", async t => {
+  const config: Parameters<typeof harness>[1] = {};
+  const f = harness(t, config);
+  assert.equal(await f.run(CACHE_ARGS, recallFrame()), 0);
+  const original = JSON.parse(f.output.at(-1)!).cache.binding;
+  const hint = { binding: original, ids: [PAGE.id], truncated: false, createdAt: Date.now() };
+  const variants: Array<() => void> = [
+    () => { config.token = "synthetic-other-grant"; },
+    () => { delete config.token; config.principal = "synthetic-other-principal"; },
+    () => {
+      delete config.principal;
+      Object.assign(f.context.env, { KHEREP_WORKSPACE: f.home });
+    },
+    () => { delete f.context.env.KHEREP_WORKSPACE; config.title = PAGE.title + " changed"; },
+    () => {
+      delete config.title;
+      config.id = "11";
+      fs.writeFileSync(path.join(f.home, "kherep", "confluence.json"), JSON.stringify({ spaceKey: SPACE.key, spaceId: config.id }));
+    },
+  ];
+  for (const mutate of variants) {
+    mutate();
+    assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+    const result = JSON.parse(f.output.at(-1)!);
+    assert.equal(result.cache.reused, false);
+    assert.notEqual(result.cache.binding, original);
+  }
+  delete config.id;
+  fs.writeFileSync(path.join(f.home, "kherep", "confluence.json"), JSON.stringify({ spaceKey: SPACE.key, spaceId: SPACE.id }));
+  config.catalogDenied = true;
+  const before = f.providerCalls().filter(call => call === "app-inference").length;
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 2);
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { status: "unavailable" });
+  assert.equal(f.providerCalls().filter(call => call === "app-inference").length, before);
+  config.hidden = true;
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 1);
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { status: "no match", count: 0, truncated: false, hits: [] });
+});
+
+test("a cache hint with unreadable current labels takes the normal ranking path", async t => {
+  const config: Parameters<typeof harness>[1] = {};
+  const f = harness(t, config);
+  assert.equal(await f.run(CACHE_ARGS, recallFrame()), 0);
+  const binding = JSON.parse(f.output.at(-1)!).cache.binding;
+  config.labelDenied = true;
+  assert.equal(await f.run(CACHE_ARGS, recallFrame({ binding, ids: [PAGE.id], truncated: false, createdAt: Date.now() })), 0);
+  const result = JSON.parse(f.output.at(-1)!);
+  assert.notEqual(result.cache?.reused, true);
+  assert.equal(result.hits[0].evidence, "evidence UNKNOWN - labels not readable");
+  assert.equal(f.providerCalls().filter(call => call === "app-inference").length, 2);
+});
+
+test("recall rejects invalid format, limit or direct cache query before reading or sending a request", async t => {
+  const f = harness(t, {});
+  const invalid = [
+    ["search", "--space", SPACE.key, "--query", "-", "--format", "unsupported"],
+    ["search", "--space", SPACE.key, "--query", "-", "--format", "recall", "--limit", "6"],
+    [...ARGS, "--format", "recall-cache-v1"],
+  ];
+  for (const args of invalid) {
+    const out: string[] = [];
+    let reads = 0, ranks = 0;
+    const result = await runCli(args, {
+      ...f.context, semanticIO: f.semanticIO,
+      log: line => out.push(line), logError: line => f.errors.push(line),
+      readRecallQuery: async () => { reads++; return Buffer.from(recallFrame()); },
+      semantic: async () => { ranks++; return assert.fail("unexpected synthetic ranking"); },
+    });
+    assert.equal(result, 2);
+    assert.deepEqual(out, ['{"status":"unavailable"}']);
+    assert.deepEqual([reads, ranks, f.calls, f.errors], [0, 0, [], []]);
+  }
+});
+
+test("versioned recall rejects malformed and duplicate-key frames before any provider call", async t => {
+  const f = harness(t);
+  const invalids = [
+    '{"version":1,"query":"a","query":"b"}',
+    JSON.stringify({ version: 2, query: QUERY }),
+    recallFrame({ binding: "1".repeat(64), ids: [PAGE.id, PAGE.id], truncated: false, createdAt: Date.now() }),
+  ];
+  for (const input of invalids) {
+    assert.equal(await f.run(CACHE_ARGS, input), 2);
+    assert.deepEqual(JSON.parse(f.output.at(-1)!), { status: "unavailable" });
+  }
+  assert.deepEqual(f.calls, []);
+});
+
+test("a positive ranking expires while the broker revalidates labels", async t => {
+  let clock = 2_000_000;
+  const config: Parameters<typeof harness>[1] = { now: () => clock };
+  const f = harness(t, config);
+  assert.equal(await f.run(CACHE_ARGS, recallFrame()), 0);
+  const { binding } = JSON.parse(f.output.at(-1)!).cache;
+  const hint = { binding, ids: [PAGE.id], truncated: false, createdAt: clock };
+  clock += 599_999;
+  config.onLabels = () => { clock++; };
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+  assert.equal(JSON.parse(f.output.at(-1)!).cache.reused, false);
+  assert.equal(f.providerCalls().filter(call => call === "app-inference").length, 2);
+});
+
+test("the broker does not stamp a recall after its cache label read was denied", async t => {
+  const config: Parameters<typeof harness>[1] = {};
+  const f = harness(t, config);
+  assert.equal(await f.run(CACHE_ARGS, recallFrame()), 0);
+  const { binding } = JSON.parse(f.output.at(-1)!).cache;
+  const hint = { binding, ids: [PAGE.id], truncated: false, createdAt: Date.now() };
+  let labelChecks = 0;
+  config.onLabels = () => { config.labelDenied = ++labelChecks === 1; };
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+  const result = JSON.parse(f.output.at(-1)!);
+  assert.equal(result.hits[0].evidence, "evidence-confirmed");
+  assert.equal(result.cache, undefined);
+  assert.equal(labelChecks, 2);
+});
+
+test("a fresh ranking hint is not reused after its workspace moves", async t => {
+  const now = 2_000_000;
+  const f = harness(t, { now: () => now });
+  const workspace = path.join(f.home, "workspace");
+  fs.mkdirSync(workspace);
+  Object.assign(f.context.env, { KHEREP_WORKSPACE: workspace });
+
+  assert.equal(await f.run(CACHE_ARGS, recallFrame()), 0);
+  const first = JSON.parse(f.output.at(-1)!);
+  assert.equal(first.status, "hit");
+  assert.equal(first.hits[0].id, PAGE.id);
+  assert.match(first.cache.binding, /^[0-9a-f]{64}$/);
+  const hint = { binding: first.cache.binding, ids: [PAGE.id], truncated: first.truncated, createdAt: now };
+
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+  assert.equal(JSON.parse(f.output.at(-1)!).cache.reused, true);
+  const inferences = () => f.providerCalls().filter(call => call === "app-inference").length;
+  const before = inferences();
+  assert.equal(before, 1);
+
+  fs.renameSync(workspace, path.join(f.home, "moved-workspace"));
+  assert.equal(f.context.env.KHEREP_WORKSPACE, workspace);
+  assert.equal(await f.run(CACHE_ARGS, recallFrame(hint)), 0);
+  const after = JSON.parse(f.output.at(-1)!);
+  assert.equal(after.status, "hit");
+  assert.deepEqual(after.hits, first.hits);
+  assert.equal(Object.hasOwn(after, "cache"), false);
+  assert.equal(inferences(), before + 1);
+  assert.equal(f.twgArgs.length, 0);
 });

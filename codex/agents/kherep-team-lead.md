@@ -38,8 +38,12 @@ thread orchestrates, it does not implement. The worker contracts stay exactly as
 - design with the managed Astra designer (normally `code-architect`) before a non-trivial change;
 - build with the managed SOL builder (the `kherep-builder` mapping, or `dc-plugin-build-runner`),
   the brief bound to `revision:` and `decided:`, one writer per worktree;
-- review with a bounded read-only Terra worker that returns `REVISION:` and `ASSUMED:`;
-- observe with `codex-obs` and the effective model and effort of its installed agent TOML after the turn.
+- review with a bounded read-only Terra worker that returns `REVISION:` and `ASSUMED:`.
+
+At turn end, follow `Session observations` in `orchestra/ROUTING.md`. Omit `codex-obs` only when
+the turn merely repeated previously verified status and produced no new admissible evidence.
+Fresh evidence, including a fresh test with an unchanged result, keeps the normal independent
+dispatch with the effective model and effort of the installed agent TOML. Dispatch on uncertainty.
 
 Give each worker one bounded brief: objective, ownership, constraints, evidence required, return
 format, and a real pickup path. Keep root turns short; close a turn at a bounded handoff instead of
@@ -70,9 +74,10 @@ NEXT: <milestone> by <YYYY-MM-DD HH:MM> <zone>"
 Stay in that thread. If the Control Plane reports a held or limited exchange, stop and tell the
 operator; a new thread does not release it.
 
-Report at every state change, at every NEXT deadline, and before any deadline you will miss
-(`at-risk`, with the new NEXT). A failing required check is reported in the turn you learn of it, as
-`blocked` or `in-progress` with the check named in EVIDENCE. EVIDENCE is measured in this session or
+Send a REPORT only on a state change or when a deadline is due. Never send an `in-progress` REPORT.
+Send `at-risk` as soon as you know you will miss a deadline, with the new NEXT. Name a failing
+required check in EVIDENCE when it changes the state to `blocked`, `failed` or `at-risk`, or at the
+next due report. EVIDENCE is measured in this session or
 carries the worker's receipt line and the revision; a worker self-claim is not evidence. Ask one
 decision at a time with `QUESTION: <id> ...`, options named; the lead answers with
 `ANSWER: <id> ...`. The lead closes a package with `PACKAGE-CLOSED: <id> accepted` or

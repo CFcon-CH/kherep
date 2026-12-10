@@ -11,6 +11,7 @@
 // parseCredentialText is IMPORTED rather than reimplemented: it is security
 // relevant, already exported and already tested. Keeping it runtime-neutral
 // prevents this transport from importing either runtime's Jira broker.
+import { createHash } from "node:crypto";
 import { parseCredentialText } from "./atlassian-credentials.mts";
 import {
   ConfluenceError,
@@ -55,6 +56,7 @@ export type ReadFileLike = (path: string, encoding: "utf8") => Promise<string>;
 export interface SessionCache {
   token?: string;
   tokenExpiresAt?: number;
+  principalBinding?: string;
   cloudId?: string;
   cloudOrigin?: string;
 }
@@ -134,10 +136,16 @@ async function requestToken(
 async function accessToken(ctx: ConfluenceContext): Promise<string> {
   const { token: cached, tokenExpiresAt } = ctx.session;
   if (cached && tokenExpiresAt !== undefined && tokenExpiresAt > ctx.now() + TOKEN_SAFETY_MS) return cached;
-  const { status, token, error, expiresIn } = await requestToken(ctx, await readCredentials(ctx));
+  const credentials = await readCredentials(ctx);
+  const { status, token, error, expiresIn } = await requestToken(ctx, credentials);
+  ctx.session.principalBinding = undefined;
   // The status and the provider's error code are reported. The secret and the
   // token never are, here or anywhere below.
   if (!token) throw new ConfluenceError(`Token request failed: HTTP ${status}${error ? ` ${error}` : ""}`);
+  if (status >= 200 && status < 300 && token) {
+    // The client identity is vouched for by this invocation’s token exchange.
+    ctx.session.principalBinding = createHash("sha256").update(credentials.clientId).digest("hex");
+  }
   // Without a usable expires_in nothing is cached. One request more beats an
   // expired token in a long-lived process.
   if (expiresIn !== null && expiresIn > 0) {

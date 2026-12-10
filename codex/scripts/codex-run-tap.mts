@@ -43,10 +43,10 @@ export function unescapeTap(text: string): string {
 }
 
 // The summary block and the lines before it.
-function readSummary(lines: string[]): { summary: TapSummary; plan: number; body: string[] } {
+function readSummary(lines: string[]): { summary: TapSummary; plan: number; body: string[]; durationMs: number } {
   const block = lines.slice(-SUMMARY_LINES);
   const plan = /^1\.\.(\d+)$/.exec(block[0] ?? "");
-  const duration = /^# duration_ms \d+(?:\.\d+)?$/.test(block[block.length - 1] ?? "");
+  const duration = /^# duration_ms (\d+(?:\.\d+)?)$/.exec(block[block.length - 1] ?? "");
   if (block.length !== SUMMARY_LINES || !plan || !duration) throw malformed("no summary block at end of file");
   const summary = {} as TapSummary;
   SUMMARY_KEYS.forEach((key, index) => {
@@ -54,7 +54,7 @@ function readSummary(lines: string[]): { summary: TapSummary; plan: number; body
     if (!match) throw malformed("no summary block at end of file");
     summary[key] = Number(match[1]);
   });
-  return { summary, plan: Number(plan[1]), body: lines.slice(0, -SUMMARY_LINES) };
+  return { summary, plan: Number(plan[1]), body: lines.slice(0, -SUMMARY_LINES), durationMs: Number(duration[1]) };
 }
 
 // The YAML block that must directly follow the record at `index`: its `type:`,
@@ -78,9 +78,7 @@ function yamlBlock(lines: string[], index: number, indent: string): YamlBlock | 
 }
 
 export function parseTap(text: string): ParsedTap {
-  const lines = text.split(/\r?\n/);
-  while (lines.length && lines[lines.length - 1] === "") lines.pop();
-  const { summary, plan, body } = readSummary(lines);
+  const { summary, plan, body } = readSummary(tapLines(text));
   const records: TapRecord[] = [];
   let index = -1;
   while (++index < body.length) {
@@ -154,4 +152,51 @@ export function reconcile({ summary, plan, records }: ParsedTap): string[] {
     [records.filter((record) => record.depth === 0).length, "top-level records", plan, `1..${plan}`],
   ];
   return rows.filter(([observed, , counted]) => observed !== counted).map(([observed, what, , shown]) => `${observed} ${what} but ${shown}`);
+}
+
+function tapLines(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+// Each original phase must reconcile on its own before their real records can
+// contribute to the complete report. Only the top-level numbering is offset.
+export function combineTapReports(reports: readonly { name: string; status: number; text: string }[]): string {
+  if (reports.length !== 2) throw malformed("expected both phase reports");
+  const total: TapSummary = { tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 };
+  const body = ["TAP version 13"];
+  let records = 0, elapsed = 0;
+  for (const { name, status, text } of reports) {
+    try {
+      const lines = tapLines(text);
+      if (lines[0] !== "TAP version 13") throw malformed("missing TAP header");
+      const raw = readSummary(lines);
+      const parsed = parseTap(text);
+      const { tests, fail, cancelled, skipped } = parsed.summary;
+      if (tests === 0) throw malformed("phase produced no tests");
+      if (observedSkips(parsed).length !== skipped) throw malformed("C4 skip summaries differ");
+      const errors = reconcile(parsed);
+      if (errors.length) throw malformed("C8 " + errors.join("; "));
+      if (status !== 0 && fail + cancelled === 0) throw malformed("nonzero exit without failing or cancelled tests");
+      let phaseRecords = 0;
+      for (const line of raw.body.slice(1)) {
+        body.push(line.replace(/^(ok|not ok) (\d+)(?= |$)/, (_, verdict: string, number: string) => {
+          if (Number(number) !== ++phaseRecords) throw malformed("original top-level numbering is not sequential");
+          return verdict + " " + ++records;
+        }));
+      }
+      if (phaseRecords !== parsed.plan) throw malformed("top-level numbering differs");
+      for (const key of SUMMARY_KEYS) {
+        total[key] += parsed.summary[key];
+        if (!Number.isSafeInteger(total[key])) throw malformed("summary count exceeds safe range");
+      }
+      elapsed += raw.durationMs;
+      if (!Number.isFinite(elapsed)) throw malformed("duration exceeds finite range");
+    } catch (error) {
+      throw new Error(name + " TAP: " + (error instanceof Error ? error.message : String(error)));
+    }
+  }
+  return [...body, "1.." + records, ...SUMMARY_KEYS.map(key => "# " + key + " " + total[key]),
+    "# duration_ms " + elapsed.toFixed(6), ""].join("\n");
 }
