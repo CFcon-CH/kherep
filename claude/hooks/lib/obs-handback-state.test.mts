@@ -98,6 +98,34 @@ test("prune removes files older than 24 h and keeps young ones", () => {
   assert.equal(fs.existsSync(file(h, "young.refused")), true);
 });
 
+test("prune continues after an unlink failure and retries the retained entry on the next call", (t) => {
+  const h = home();
+  const entries = [file(h, "first.delivered"), file(h, "second.delivered")];
+  recordDelivered(h, "first", "wrote", "t1");
+  recordDelivered(h, "second", "wrote", "t1");
+  const then = new Date(Date.now() - 25 * 3_600_000);
+  for (const entry of entries) fs.utimesSync(entry, then, then);
+
+  const unlink = fs.unlinkSync;
+  let retained: string | undefined;
+  t.mock.method(fs, "unlinkSync", (target: fs.PathLike) => {
+    // Fail on the first eligible entry whichever order the filesystem returns.
+    if (retained === undefined && typeof target === "string" && entries.includes(target)) {
+      retained = target;
+      throw Object.assign(new Error("synthetic unlink failure"), { code: "EACCES" });
+    }
+    return unlink(target);
+  });
+
+  prune(h);
+  assert.ok(retained, "the first eligible unlink failed");
+  assert.deepEqual(fs.readdirSync(stateDir(h)), [path.basename(retained)]);
+  assert.equal(fs.readFileSync(retained, "utf8"), "wrote\tt1\n");
+
+  prune(h);
+  assert.deepEqual(fs.readdirSync(stateDir(h)), []);
+});
+
 test("prune does not follow a state directory that is a link", () => {
   const h = home();
   const target = path.join(TMP, `link-target-${seq}`);

@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { nodePaths, type NodePaths } from "./config.mts";
 import { deliverForHook } from "./deliver-hook.mts";
-import { MIDTURN_LOCK_STALE_MS, midTurnLock } from "./deliver-midturn.mts";
+import { MIDTURN_LOCK_STALE_MS, midTurnLock, withMidTurnLock } from "./deliver-midturn.mts";
 import { writeDirectory, writeLocalSessions } from "./exchange.mts";
 import { getMessage, storeMessage } from "./inbox.mts";
 import { CONTENTION_ATTEMPTS } from "./lock-contention.mts";
@@ -96,6 +96,34 @@ test("a mid-turn lock open failing with another code defers at once", (t) => {
   assert.equal(toolUse(paths), "");
   assert.deepEqual(seen, ["ENOSPC"]);
   assert.deepEqual(state(paths, messageId), ["accepted", undefined]);
+});
+
+test("a mid-turn lock released before stat is acquired on retry and cleaned up", (t) => {
+  const paths = setup(t);
+  const lock = midTurnLock(paths, SELF);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, "4242");
+
+  const stat = fs.statSync;
+  let released = false;
+  t.mock.method(fs, "statSync", ((...args: Parameters<typeof stat>) => {
+    if (args[0] === lock && !released) {
+      fs.unlinkSync(lock);
+      released = true;
+    }
+    return stat(...args);
+  }) as typeof stat);
+
+  let calls = 0;
+  const result = withMidTurnLock(paths, SELF, () => {
+    calls++;
+    assert.equal(fs.readFileSync(lock, "utf8"), String(process.pid));
+    return "delivered";
+  });
+  assert.equal(released, true);
+  assert.equal(result, "delivered");
+  assert.equal(calls, 1);
+  assert.equal(fs.existsSync(lock), false, "the acquired lock is released after the call");
 });
 
 test("a failed PID write after the open removes the own lock and delivers nothing", (t) => {
