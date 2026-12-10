@@ -5,11 +5,14 @@ import path from "node:path";
 import { TextDecoder } from "node:util";
 import { evaluate } from "./privacy-boundary-policy.mts";
 
+import { rankingCache, type RankingHint } from "./kb-recall-cache.mts";
 import { rankingBackend, RECALL_SUMMARY as SUMMARY } from "./kb-recall-evidence.mts";
 import { codexConfigPath, workspaceFor } from "./research-common.mts";
 
 const MAX_HITS = 5;
 const DEADLINE_MS = 15_000;
+// Leave room in the 18 s prompt hook for Windows broker cleanup and output.
+const WINDOWS_CACHED_RECALL_MS = 16_500;
 const MAX_OUTPUT_BYTES = 64_000;
 const MAX_QUERY_CHARACTERS = 600;
 const MAX_TITLE_BYTES = 240;
@@ -18,8 +21,11 @@ const PAGE_ID = /^[1-9][0-9]{0,29}$/;
 const TAGGED_PRIVATE = /(?:^|\s)(?:\[private\]|privacy\s*:\s*(?:private|local[-_ ]only))(?=\s|$)/imu;
 const SHORT_REFERENCE = /\b[A-Z][A-Z0-9]+-\d+\b|#\d+\b|\bpage\s+\d{1,30}\b|\/pages\/\d{1,30}\b|^\d{5,30}$/i;
 const ACK = /^(?:(?:ok(?:ay)?|ja|nein|danke|weiter|los|yes|no|thanks|go|done)[\s.,!?]+)*(?:ok(?:ay)?|ja|nein|danke|weiter|los|yes|no|thanks|go|done)[\s.,!?]*$/i;
-const HARNESS_START = /^(?:\[(?:harness|ci|task.notification)\b|<(?:harness|task-notification|system-reminder|user_action|turn_aborted|environment_context)\b|::(?:queue|harness)\b)/i;
-const HARNESS_ENVELOPE = /^<(system-reminder|task-notification|environment_context|turn_aborted)\b[^>]*>[\s\S]*?<\/\1>(?:\s+|$)/i;
+const HARNESS_START = /^(?:\[(?:harness|task.notification)\b|<(?:harness|task-notification|system-reminder|user_action|turn_aborted|environment_context)\b|::(?:queue|harness)\b)/i;
+const HARNESS_ENVELOPE = /^<(system-reminder|task-notification|environment_context|turn_aborted)(?:\s[^>]*)?>[\s\S]*?<\/\1>(?:\s+|$)/i;
+const QUEUE_NOTICE = /^Kherep: \d+ peer message\(s\) waiting in your inbox\.[ \t]*(?:\r?\n|$)/;
+const STOP_HOOK_OPEN = /^<hook_prompt hook_run_id="stop:[^"<>\r\n]{1,1024}">/;
+const PEER_STOP_REASON = "Kherep: New peer messages are waiting. Check this session's inbox and report any relevant update.";
 
 type RecordLike = Record<string, unknown>;
 export interface RecallInput {
@@ -87,11 +93,30 @@ export function recallInputIsPrivate(input: RecallInput, env: NodeJS.ProcessEnv 
   try { return containsPrivateInput(input, env); } catch { return true; }
 }
 
-export function recallQuery(prompt: string): string {
+function leadingPeerNotice(text: string): string | undefined {
+  const queue = QUEUE_NOTICE.exec(text);
+  if (queue) return queue[0];
+  const openingTag = STOP_HOOK_OPEN.exec(text)?.[0];
+  const stop = openingTag ? openingTag + PEER_STOP_REASON + "</hook_prompt>" : PEER_STOP_REASON;
+  if (text.startsWith(stop) && /^[ \t]*(?:\r?\n|$)/.test(text.slice(stop.length))) return stop;
+}
+
+function stripPromptNotices(prompt: string, includeFrameworkEnvelopes: boolean): string {
   let text = prompt.trim();
-  for (let envelope = HARNESS_ENVELOPE.exec(text); envelope; envelope = HARNESS_ENVELOPE.exec(text)) {
-    text = text.slice(envelope[0].length).trim();
+  while (text) {
+    const notice = leadingPeerNotice(text) ?? (includeFrameworkEnvelopes ? HARNESS_ENVELOPE.exec(text)?.[0] : undefined);
+    if (!notice) break;
+    text = text.slice(notice.length).trim();
   }
+  return text;
+}
+
+export function peerNoticeOnly(prompt: unknown): boolean {
+  return typeof prompt === "string" && Boolean(prompt.trim()) && !stripPromptNotices(prompt, false);
+}
+
+export function recallQuery(prompt: string): string {
+  const text = stripPromptNotices(prompt, true);
   if (!text || text.startsWith("/") || ACK.test(text) || HARNESS_START.test(text) || /^<\/?[\w-]+[\s>/]/.test(text)) return "";
   if (!SHORT_REFERENCE.test(text) && (text.length < 25 || (text.match(/[\p{L}\p{N}]+/gu) ?? []).length < 4)) return "";
   // Classification always sees the original prompt, including the part beyond this cap.
@@ -303,6 +328,7 @@ function titleData(value: string): string {
 function interpret(
   result: BrokerResult, space: string, expectedBackend: string, trace: (line: string) => void,
   cwd: unknown, env: NodeJS.ProcessEnv,
+  cacheInput?: { hint?: RankingHint; save: (hint: RankingHint) => void },
 ): RecallOutput {
   if (result.timedOut) return unavailable("search timed out");
   if (result.exit === null) return unavailable("broker process failed");
@@ -325,17 +351,26 @@ function interpret(
   // The machine contract is one compact JSON record. A round trip also rejects
   // duplicate keys at any depth, without accepting an attacker-selected value.
   if (!value || JSON.stringify(value) !== stdout) return invalid;
-  const { status, count, truncated, hits } = value;
+  const { status, count, truncated, hits, cache } = value;
+  const stamp = cache === undefined ? null : record(cache);
+  if (cache !== undefined && (!cacheInput || !stamp || Object.keys(stamp).length !== 2
+    || typeof stamp.binding !== "string" || !/^[0-9a-f]{64}$/.test(stamp.binding) || typeof stamp.reused !== "boolean"
+    || status !== "hit")) return invalid;
   if (status === "unavailable" && Object.keys(value).length === 1 && result.exit === 2
     && (!summary || summary[2] === status)) {
     if (summary) trace(summaries[0]);
     return unavailable("search could not run");
   }
-  if (!summary || summary[2] !== status || Object.keys(value).length !== 4
+  if (!summary || summary[2] !== status || Object.keys(value).length !== (stamp ? 5 : 4)
     || typeof truncated !== "boolean" || !Array.isArray(hits) || count !== hits.length || count > MAX_HITS
     || (result.exit === 0 ? status !== "hit" || count === 0
       : result.exit !== 1 || status !== "no match" || count !== 0 || truncated)) return invalid;
   if (!hits.every((hit) => validHit(hit, space)) || new Set(hits.map((hit) => hit.id)).size !== hits.length) return invalid;
+  if (stamp?.reused) {
+    const hint = cacheInput?.hint;
+    if (!hint || hint.binding !== stamp.binding || hint.truncated !== truncated || rankings.length !== 0
+      || hits.length !== hint.ids.length || hits.some((hit, index) => hit.id !== hint.ids[index])) return invalid;
+  }
   trace(rankings[0] || summaries[0]);
   const shown: string[] = [];
   for (const hit of hits) {
@@ -344,6 +379,11 @@ function interpret(
     if (title) shown.push(hit.id + " | " + hit.evidence + " | " + title);
   }
   trace("kherep-recall truncated=" + truncated + " withheld_titles=" + (hits.length - shown.length));
+  if (stamp?.reused) trace("kherep-recall ranking_cache=hit");
+  if (cacheInput && stamp && !stamp.reused && shown.length === hits.length
+    && hits.every(hit => hit.evidence !== "evidence UNKNOWN - labels not readable")) {
+    cacheInput.save({ binding: stamp.binding as string, ids: hits.map(hit => hit.id), truncated, createdAt: Date.now() });
+  }
   if (hits.length && !shown.length) return { status: "privacy", text: "KB RECALL skipped: privacy" };
   return !shown.length ? { status: "empty", text: "KB RECALL: no matching page (backend=" + summary[1] + ")" }
     : { status: "hit", text: ["KB RECALL (backend=" + summary[1] + ", hits=" + shown.length + "):", ...shown].join("\n") };
@@ -361,15 +401,19 @@ export function installedRecallEnvironment(env: NodeJS.ProcessEnv = process.env)
     const file = path.join(home, "orchestra", "parity-receipt.json");
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.size > 1_048_576) return;
-    const receipt = record(JSON.parse(fs.readFileSync(file, "utf8")));
-    const workspace = record(receipt?.recall)?.workspace;
+    const bytes = fs.readFileSync(file);
+    const receipt = record(JSON.parse(bytes.toString("utf8")));
+    const recall = record(receipt?.recall);
+    const workspace = recall?.workspace;
     if (receipt?.schemaVersion === 1 && typeof workspace === "string" && path.isAbsolute(workspace)) {
-      return { ...env, CODEX_HOME: home, KHEREP_WORKSPACE: workspace };
+      return { ...env, CODEX_HOME: home, KHEREP_WORKSPACE: workspace,
+        KHEREP_RECALL_CACHE_BINDING: recall?.rankingCache === 1 ? createHash("sha256").update(bytes).digest("hex") : undefined };
     }
   } catch { /* An unconfigured installation keeps the manual research path. */ }
 }
 
 export async function recall(input: RecallInput, options: RecallOptions = {}): Promise<RecallOutput | null> {
+  const started = performance.now();
   const env = options.env ?? process.env;
   if (env.KHEREP_RECALL === "off" || typeof input.prompt !== "string" || !input.prompt.trim()) return null;
   const workspace = trustedWorkspace(input, env);
@@ -386,9 +430,24 @@ export async function recall(input: RecallInput, options: RecallOptions = {}): P
   const trace = options.trace ?? ((line: string) => process.stderr.write(line + "\n"));
   try {
     const run = options.run ?? runRecallBroker;
-    const result = await run(process.execPath, [broker, "search", "--space", space, "--query", "-", "--limit", String(MAX_HITS), "--format", "recall"],
-      { cwd: workspace, env: { ...env, KHEREP_RECALL: "off", KHEREP_SEMANTIC_CONTEXT: "recall" }, timeoutMs: options.timeoutMs ?? DEADLINE_MS, query });
-    const outcome = interpret(result, space, choice === "model" ? "model:codex" : choice, trace, input.cwd, env);
+    const cacheBinding = env.KHEREP_RECALL_CACHE_BINDING;
+    const cacheEnabled = choice !== "twg" && cacheBinding && /^[0-9a-f]{64}$/.test(cacheBinding);
+    const cacheDeadline = started + Math.min(options.timeoutMs ?? WINDOWS_CACHED_RECALL_MS, WINDOWS_CACHED_RECALL_MS);
+    const remaining = cacheEnabled && process.platform === "win32"
+      ? () => Math.max(0, Math.floor(cacheDeadline - performance.now())) : undefined;
+    const cache = cacheEnabled
+      ? rankingCache(path.dirname(path.dirname(codexConfigPath(env))), [workspace, space, choice, cacheBinding, query], remaining) : undefined;
+    const hint = cache?.read();
+    const brokerTimeout = options.timeoutMs ?? DEADLINE_MS;
+    const timeoutMs = remaining ? Math.min(brokerTimeout, remaining()) : brokerTimeout;
+    if (remaining && timeoutMs <= 0) return unavailable("recall deadline expired");
+    const payload = cache ? JSON.stringify({ version: 1, query, ...(hint && { hint }) }) : query;
+    const result = await run(process.execPath, [broker, "search", "--space", space, "--query", "-", "--limit", String(MAX_HITS), "--format", cache ? "recall-cache-v1" : "recall"],
+      { cwd: workspace, env: { ...env, KHEREP_RECALL: "off", KHEREP_SEMANTIC_CONTEXT: "recall" }, timeoutMs, query: payload });
+    let fresh: RankingHint | undefined;
+    const outcome = interpret(result, space, choice === "model" ? "model:codex" : choice, trace, input.cwd, env,
+      cache && { hint, save: entry => { fresh = entry; } });
+    if (fresh) await cache?.write(fresh).catch(() => {});
     trace("kherep-recall query_sha256=" + createHash("sha256").update(query).digest("hex")
       + " query_bytes=" + Buffer.byteLength(query) + " status=" + outcome.status);
     return outcome;

@@ -9,15 +9,16 @@
 // `model` or `twg` and never a partial ranking. A GPU that fails during an
 // explicit search hands the WHOLE query to CPU; in recall it fails closed,
 // because CPU does not fit the recall budget (lead decision 4).
+import { realpath } from "node:fs/promises";
 import os from "node:os";
 
 import { connectWorker, rankOnWorker, type WorkerDeps } from "./confluence-local-client.mts";
-import { readiness, type BenchEntry, type DeviceVerdict, type Ready } from "./confluence-local-cache.mts";
+import { hashFiles, readiness, type BenchEntry, type DeviceVerdict, type Ready } from "./confluence-local-cache.mts";
 import { passageOf, rankOrder } from "./confluence-local-encode.mts";
 import type { LockDeps } from "./confluence-local-lock.mts";
 import { gpuDeviceFor, LOCAL_PIN, PIN_GATE_MS, RECALL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, short, weightsOf, type Device, type Fallback,
   type LocalManifest } from "./confluence-local-manifest.mts";
-import { buildPool } from "./confluence-semantic-pool.mts";
+import { buildPool, freshRankingHint, rankBinding, recallBinding, reuseRanking, type RecallRankingCache } from "./confluence-semantic-pool.mts";
 import type { Proposals, SemanticPool } from "./confluence-semantic.mts";
 
 // The seams a test replaces: no model process, no clock, no host memory.
@@ -34,6 +35,7 @@ export interface LocalRanker {
 export interface LocalDeps {
   env?: NodeJS.ProcessEnv;
   pool?: SemanticPool;
+  recallCache?: RecallRankingCache;
   platform?: string;
   now?: () => number;
   trace?: (line: string) => void;
@@ -117,10 +119,14 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   const timeoutError = (what: string) => `the local ranker exceeded ${Math.round(timeoutMs / 1000)} s ${what}`;
   const exceeded = (what: string) => fail(timeoutError(what));
 
-  const ready = await readiness({ env, platform, arch, home: io.home, manifest });
-  if ("error" in ready) return fail(ready.error);
-  const choice = chooseDevice(gpuDeviceFor(platform, arch), ready, freemem(), recall, env.KHEREP_LOCAL_DEVICE);
-  if ("error" in choice) return fail(choice.error);
+  const readinessOptions = { env, platform, arch, home: io.home, manifest };
+  const gpu = gpuDeviceFor(platform, arch);
+  const initialReady = await readiness(readinessOptions);
+  if ("error" in initialReady) return fail(initialReady.error);
+  const initialChoice = chooseDevice(gpu, initialReady, freemem(), recall, env.KHEREP_LOCAL_DEVICE);
+  if ("error" in initialChoice) return fail(initialChoice.error);
+  let ready = initialReady;
+  let choice = initialChoice;
   const memoryFor = (device: Device) => memoryError(ready.bench.devices?.[device], device, freemem());
   const recallBudgetError = (at?: number): string | null => {
     if (!recall) return null;
@@ -146,6 +152,53 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
     return { titles: [], items: [] };
   }
   if (now() >= deadlineAt) return exceeded("before the model loaded");
+
+  const cache = recall ? deps.recallCache : undefined;
+  const modelBinding = async (models: string, device: Device) => {
+    const directory = await realpath(models).catch(() => undefined);
+    return directory && recallBinding([directory, manifest, device]);
+  };
+  const provider = cache && await modelBinding(ready.models, choice.device);
+  const binding = cache && provider && rankBinding(cache, "local", provider, query, limit, built.entries);
+  const hint = cache?.hint;
+  if (cache && binding && hint?.binding === binding) {
+    if (now() >= deadlineAt) return exceeded("before revalidating cached labels");
+    const currentMemory = memoryFor(choice.device);
+    if (currentMemory) return fail(currentMemory);
+    const reused = await reuseRanking(cache, binding, built.entries);
+    if (now() >= deadlineAt) return exceeded("while revalidating cached labels");
+    const current = await readiness(readinessOptions);
+    if ("error" in current) return fail(current.error);
+    const free = freemem();
+    const refreshedMemory = memoryError(current.bench.devices?.[choice.device], choice.device, free);
+    if (refreshedMemory) return fail(refreshedMemory);
+    const currentChoice = chooseDevice(gpu, current, free, recall, env.KHEREP_LOCAL_DEVICE);
+    if ("error" in currentChoice) return fail(currentChoice.error);
+    if (currentChoice.device !== choice.device || await modelBinding(current.models, currentChoice.device) !== provider) {
+      return fail("the local ranker admission changed while revalidating cached labels");
+    }
+    if (now() >= deadlineAt) return exceeded("while revalidating cached labels");
+    // A stale or unreadable hint still ranks under the refreshed admission.
+    ready = current;
+    choice = currentChoice;
+    const refreshedBudget = recallBudgetError();
+    if (refreshedBudget) return fail(refreshedBudget);
+    if (reused && freshRankingHint(hint, (cache.now ?? Date.now)())) {
+      // The cache skips the worker's load-time hash, so verify the same pin here.
+      const remaining = Math.ceil(deadlineAt - now());
+      if (remaining <= 0) return exceeded("before verifying cached model files");
+      const signal = AbortSignal.timeout(Math.min(remaining, 2_147_483_647));
+      const integrity = await hashFiles(current.models, manifest, signal);
+      if (signal.aborted || now() >= deadlineAt) return exceeded("while verifying cached model files");
+      if (integrity) return fail(integrity.error);
+      const verifiedBudget = recallBudgetError();
+      if (verifiedBudget) return fail(verifiedBudget);
+      if (freshRankingHint(hint, (cache.now ?? Date.now)())) {
+        cache.result = { binding, reused: true };
+        return reused;
+      }
+    }
+  }
 
   let { device, fallback } = choice;
   let startupMemoryRefused = false;
@@ -188,6 +241,7 @@ export async function localProposals(query: string, limit = 25, deps: LocalDeps 
   if ("late" in answer) return exceeded(answer.late);
   trace(answer.device, fallback, connection.started ? "started" : "reused", connection.startMs + answer.load_ms, answer.model_ms);
   const order = rankOrder(built.entries, answer.scores);
+  if (cache && binding && order.length) cache.result = { binding, reused: false };
   const items = order.slice(0, limit).map((i) => ({ id: built.entries[i]!.id, title: built.entries[i]!.title, snippet: built.entries[i]!.excerpt }));
   return { titles: items.map((item) => item.title), items };
 }

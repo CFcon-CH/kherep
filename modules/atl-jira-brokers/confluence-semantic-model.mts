@@ -1,7 +1,8 @@
 // The `model` backend of the semantic seam (issue #1020): pool -> prompt ->
 // the small model of the calling runtime -> strict validation. The model
 // returns candidate numbers only; they map back to inventory pages, so it can
-// rank and drop but never invent a page. Nothing is persisted, and a failure is
+// rank and drop but never invent a page. Persistence is opt-in through the
+// Codex recall bridge and happens only after hook validation. A failure is
 // an error with its reason, never a fallback to twg or to the other vendor.
 import { open } from "node:fs/promises";
 import path from "node:path";
@@ -15,7 +16,7 @@ import { hasDuplicateKeys } from "./confluence-codex-metadata.mts";
 import { inferCodexResponses, codexResponsesRequest, TERRA_MODEL, type CodexResponsesTransport } from "./confluence-codex-responses.mts";
 import { codexTransportPlatform, UNSUPPORTED_CODEX_STORAGE } from "./confluence-codex-platform.mts";
 import type { Runtime } from "./confluence-runtime-label.mts";
-import { buildPool, type PoolEntry } from "./confluence-semantic-pool.mts";
+import { buildPool, rankBinding, recallBinding, reuseRanking, type PoolEntry, type RecallRankingCache } from "./confluence-semantic-pool.mts";
 import type { Proposals, SemanticPool } from "./confluence-semantic.mts";
 
 interface CodexScope {
@@ -26,6 +27,7 @@ interface CodexScope {
 export interface ModelDeps extends BinaryLookup {
   runtime?: Runtime;
   pool?: SemanticPool;
+  recallCache?: RecallRankingCache;
   // Seams for tests: no process, no clock, no filesystem.
   gateExec?: GateExec;
   spawn?: SpawnModel;
@@ -185,12 +187,23 @@ async function codexProposals(query: string, limit: number, deps: ModelDeps, fai
   const pooled = now();
   const transport = deps.codexTransport ?? { accessToken: (signal: AbortSignal) => codexAccessToken({ store: platform.store() }, signal) };
   try {
-    const answer = await inferCodexResponses(body, transport);
+    const cache = deps.recallCache;
+    let binding: string | undefined;
+    const answer = cache ? await inferCodexResponses(body, transport, async (grant) => {
+      binding = rankBinding(cache, "model:codex", recallBinding([TERRA_MODEL, RANKING_INSTRUCTION, grant]), query, limit, built.entries);
+      const reused = await reuseRanking(cache, binding, built.entries);
+      return reused && { cached: reused, binding };
+    }) : await inferCodexResponses(body, transport);
+    if ("cached" in answer) {
+      if (cache) cache.result = { binding: answer.binding, reused: true };
+      return answer.cached;
+    }
     // The Claude reader predates this direct path. Codex accepts the literal
     // one-key JSON grammar, including [] and excluding duplicate keys.
     const grammar = /^[ \t\r\n]*\{[ \t\r\n]*"ranked"[ \t\r\n]*:[ \t\r\n]*\[[ \t\r\n]*(?:[1-9][0-9]*[ \t\r\n]*(?:,[ \t\r\n]*[1-9][0-9]*[ \t\r\n]*)*)?\][ \t\r\n]*\}[ \t\r\n]*$/;
     const ranked = grammar.test(answer.text) ? validateRanking(answer.text, built.entries.length) : null;
     if (!ranked) return fail("Codex inference: invalid ranking");
+    if (cache && binding && ranked.length) cache.result = { binding, reused: false };
     (deps.trace ?? console.error)(
       `semantic-trace\tbackend=model:codex\tmodel=${answer.model}\tcandidates=${built.entries.length}\tpool_ms=${pooled - started}`
       + `\tmodel_ms=${now() - pooled}\tinput_tokens=${answer.inputTokens ?? "unknown"}\toutput_tokens=${answer.outputTokens ?? "unknown"}`);

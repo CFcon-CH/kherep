@@ -2,12 +2,13 @@
 // scorer: selection, the unchanged pool, the deterministic order, the trace
 // grammar, and one test per fail-closed reason. Synthetic text only.
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
 import { LOCAL_RANKING, rankingBackend } from "../../codex/hooks/kb-recall-evidence.mts";
 import { ScorerError } from "./confluence-local-scorer.mts";
+import type { RecallRankingCache } from "./confluence-semantic-pool.mts";
 import { semanticSearch } from "./confluence-semantic.mts";
 import { GPU_REQUIRED, LOCAL_TRACE, localProposals, type LocalDeps } from "./confluence-semantic-local.mts";
 import { fakeCache, fakeScorer, inProcessWorkers, type CacheOptions } from "./local-ranker.fixture.mts";
@@ -460,4 +461,169 @@ test("a late GPU load failure cannot fall back to an unverified CPU", async (t) 
   assert.deepEqual(s.workers.launches, ["dml"]);
   assert.deepEqual(s.scorer.scored, []);
   assert.deepEqual(s.traces, []);
+});
+
+test("local recall checks the current pool and labels before reusing positive IDs", async (t) => {
+  const s = setup({}, { env: { KHEREP_SEMANTIC_CONTEXT: "recall" } });
+  t.after(s.remove);
+  const cache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  s.deps.recallCache = cache;
+  const first = await s.search();
+  assert.equal(first.error, undefined);
+  assert.equal(cache.result?.reused, false);
+  cache.hint = { binding: cache.result!.binding, ids: [first.items![0]!.id], truncated: true, createdAt: Date.now() };
+  let labelChecks = 0;
+  cache.revalidateLabels = async (ids) => {
+    labelChecks++;
+    assert.deepEqual(ids, cache.hint!.ids);
+    return true;
+  };
+  const scored = s.scorer.scored.length;
+  assert.deepEqual((await s.search()).items, first.items!.slice(0, 1));
+  assert.equal(cache.result?.reused, true);
+  assert.equal(s.session.specs.length, 2);
+  assert.equal(s.scorer.scored.length, scored);
+  assert.equal(s.traces.length, 1);
+
+  const fresh = await s.search(QUERY + " rotation");
+  assert.equal(fresh.error, undefined);
+  assert.equal(cache.result?.reused, false);
+  assert.notEqual(cache.result?.binding, cache.hint.binding);
+  assert.equal(labelChecks, 1);
+  assert.ok(s.scorer.scored.length > scored);
+});
+
+test("local recall misses on a different admitted model directory or GPU", async (t) => {
+  const recall = { KHEREP_SEMANTIC_CONTEXT: "recall" };
+  const first = setup({}, { env: recall });
+  const second = setup({}, { env: recall });
+  t.after(first.remove);
+  t.after(second.remove);
+  const firstCache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  first.deps.recallCache = firstCache;
+  const ranked = await first.search();
+  assert.equal(ranked.error, undefined);
+  assert.equal(firstCache.result?.reused, false);
+  const hint = { binding: firstCache.result!.binding, ids: ranked.items!.map(item => item.id), truncated: false, createdAt: Date.now() };
+  const unexpectedLabels = async () => { assert.fail("a mismatched binding must not validate labels"); };
+  const secondCache: RecallRankingCache = { scope: "test-scope", hint, revalidateLabels: unexpectedLabels };
+  second.deps.recallCache = secondCache;
+  assert.equal((await second.search()).error, undefined);
+  assert.equal(secondCache.result?.reused, false);
+  assert.notEqual(secondCache.result?.binding, hint.binding);
+  assert.ok(second.scorer.scored.length > 0);
+
+  const before = first.session.specs.length;
+  first.deps.env!.KHEREP_LOCAL_DEVICE = "cpu";
+  firstCache.hint = hint;
+  firstCache.revalidateLabels = unexpectedLabels;
+  assert.match((await first.search()).error ?? "", new RegExp(GPU_REQUIRED));
+  assert.equal(first.session.specs.length, before);
+});
+
+for (const scenario of ["approval", "memory", "deadline", "benchmark"] as const) {
+  test("local recall rechecks " + scenario + " after waiting for current labels", async (t) => {
+    const start = Date.now();
+    let clock = start, free = 8 * GB;
+    const s = setup({}, { env: { KHEREP_SEMANTIC_CONTEXT: "recall" }, start, now: () => clock });
+    t.after(s.remove);
+    s.deps.localRanker!.freemem = () => free;
+    const firstCache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+    s.deps.recallCache = firstCache;
+    const first = await s.search();
+    assert.equal(first.error, undefined);
+    assert.equal(firstCache.result?.reused, false);
+    const scored = s.scorer.scored.length;
+    const cache: RecallRankingCache = {
+      scope: firstCache.scope,
+      hint: { binding: firstCache.result!.binding, ids: first.items!.map(item => item.id), truncated: false, createdAt: clock },
+      async revalidateLabels() {
+        if (scenario === "approval") writeFileSync(path.join(s.box.home, "approval.json"), "{}");
+        if (scenario === "memory") free = GB;
+        if (scenario === "deadline") clock += 12_000;
+        if (scenario === "benchmark") {
+          bench(s, { dml: benchEntry(9_900, 5_288) });
+          clock += 3_000;
+        }
+        return true;
+      },
+    };
+    s.deps.recallCache = cache;
+    const result = await s.search();
+    const expected = { approval: /not the pinned one/, memory: /not enough free memory/, deadline: /exceeded.*revalidating/, benchmark: new RegExp(GPU_REQUIRED) };
+    assert.match(result.error ?? "", expected[scenario]);
+    assert.deepEqual(result.items, []);
+    assert.equal(cache.result, undefined);
+    assert.equal(s.scorer.scored.length, scored);
+  });
+}
+
+test("local recall refuses cached IDs if the admitted model directory changes during label checks", async t => {
+  const clock = Date.now();
+  const s = setup({}, { env: RECALL, start: clock, now: () => clock });
+  const replacement = fakeCache();
+  t.after(s.remove);
+  t.after(replacement.remove);
+  assert.equal(replacement.id, s.box.id);
+  assert.notEqual(replacement.models, s.box.models);
+  const env = { ...s.deps.env, KHEREP_LOCAL_RANKER_HOME: s.box.home };
+  s.deps.env = env;
+  delete s.deps.localRanker!.home;
+
+  const firstCache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  s.deps.recallCache = firstCache;
+  const first = await s.search();
+  assert.equal(first.error, undefined);
+  assert.equal(firstCache.result?.reused, false);
+  const ids = first.items!.map(item => item.id);
+  const scored = s.scorer.scored.length;
+  let labelChecks = 0;
+  const secondCache: RecallRankingCache = {
+    scope: firstCache.scope, now: () => clock,
+    hint: { binding: firstCache.result!.binding, ids, truncated: false, createdAt: clock },
+    async revalidateLabels(currentIds) {
+      labelChecks++;
+      assert.deepEqual(currentIds, ids);
+      env.KHEREP_LOCAL_RANKER_HOME = replacement.home;
+      return true;
+    },
+  };
+  s.deps.recallCache = secondCache;
+
+  const result = await s.search();
+  assert.equal(result.error, "semantic search did not run: the local ranker admission changed while revalidating cached labels");
+  assert.deepEqual(result.items, []);
+  assert.deepEqual([labelChecks, s.scorer.scored.length, secondCache.result], [1, scored, undefined]);
+});
+
+test("local recall refuses cached IDs when a pinned artifact changes without changing size", async (t) => {
+  const s = setup({}, { env: { KHEREP_SEMANTIC_CONTEXT: "recall" } });
+  t.after(s.remove);
+  const firstCache: RecallRankingCache = { scope: "test-scope", revalidateLabels: async () => true };
+  s.deps.recallCache = firstCache;
+  const first = await s.search();
+  assert.equal(first.error, undefined);
+  assert.equal(firstCache.result?.reused, false);
+  const scored = s.scorer.scored.length;
+  const file = path.join(s.box.models, "model.onnx_data");
+  const pinned = readFileSync(file);
+  const altered = Buffer.from(pinned);
+  altered[0] = altered[0]! ^ 1;
+  const attempt: RecallRankingCache = {
+    scope: firstCache.scope,
+    hint: { binding: firstCache.result!.binding, ids: first.items!.map(item => item.id), truncated: false, createdAt: Date.now() },
+    async revalidateLabels() {
+      writeFileSync(file, altered);
+      assert.equal(statSync(file).size, pinned.length);
+      return true;
+    },
+  };
+  s.deps.recallCache = attempt;
+
+  const result = await s.search();
+  assert.match(result.error ?? "", /^semantic search did not run: the local ranker file model\.onnx_data is missing or does not match its pin$/);
+  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.titles, []);
+  assert.equal(attempt.result, undefined);
+  assert.equal(s.scorer.scored.length, scored);
 });

@@ -39,7 +39,8 @@ CONTEXT: <refs; decided: ... | none>"
 ```
 
 Deadlines are in the operator's zone. Put decisions already made into CONTEXT. Do not prescribe
-steps; the owner delegates inside its session.
+steps; the owner delegates inside its session. As lead, propose `/compact` at milestones and use
+a fresh, operator-authorized Codex session for each new package.
 
 ## Evaluate
 
@@ -53,7 +54,8 @@ BLOCKER: none | <what, who can lift it>
 NEXT: <milestone> by <YYYY-MM-DD HH:MM> <zone>
 ```
 
-Read it against the ACCEPT line and the EVIDENCE given: a measured value, a revision `<name>@<sha>`,
+Senders REPORT only on a state change or when a deadline is due. `in-progress` remains valid in
+received REPORTs for compatibility. Read it against the ACCEPT line and the EVIDENCE given: a measured value, a revision `<name>@<sha>`,
 a PR with its CI state. A worker self-claim, a build or a commit is not evidence. Close with
 `PACKAGE-CLOSED: <id> accepted` or `PACKAGE-CLOSED: <id> rejected <which ACCEPT line failed>`, sent
 `--reply-to` the report; a rejection is followed by a new PACKAGE or the NEXT the owner proposes.
@@ -70,9 +72,13 @@ one package go to the operator.
 For packages you keep, act as a session team lead under the root boundary of `orchestra/ROUTING.md`:
 the root thread orchestrates, it does not implement. Delegate design to the managed Astra designer,
 implementation to the managed SOL builder (the `kherep-builder` mapping, brief bound to `revision:`
-and `decided:`), review to a bounded Terra worker, and spawn `codex-obs` after the turn. Read compact
-evidence and the final diff, accept C1-C4 yourself, and hold your own results to the same REPORT
-fields.
+and `decided:`), and review to a bounded Terra worker. Read compact evidence and the final diff,
+accept C1-C4 yourself, and hold your own results to the same REPORT fields.
+
+At turn end, follow `Session observations` in `orchestra/ROUTING.md`. Omit `codex-obs` only when
+the turn merely repeated previously verified status and produced no new admissible evidence.
+Fresh evidence, including a fresh test with an unchanged result, keeps the normal independent
+dispatch with the effective model and effort of the installed agent TOML. Dispatch on uncertainty.
 
 ## Stay reachable
 
