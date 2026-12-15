@@ -430,6 +430,11 @@ increments the minor version; every other release increments the patch version.
 
 ### Fixed
 
+- A Claude prompt that holds only harness blocks such as `<system-reminder>`
+  and the app's `<side-sessions-event>` notice no longer starts a
+  knowledge-space recall (#1044). The recall gate now strips
+  `side-sessions-event` like the other harness payloads, so such a prompt is
+  banal; operator text outside the block is still searched.
 - A Windows recall whose tree kill outlasts its grace period no longer leaves
   the broker's child running (#1109). After the grace period the result was
   released and the broker root killed while `taskkill /T` still ran, so
